@@ -9,7 +9,8 @@
 const fs = require('fs');
 const readline = require('readline');
 
-const SUBAGENT_SPAWN_TOOL_NAMES = new Set(['Agent', 'Task']);
+// `subagent` is the Pi delegation tool (pi-light); Agent/Task are Claude Code's.
+const SUBAGENT_SPAWN_TOOL_NAMES = new Set(['Agent', 'Task', 'subagent']);
 
 function isSubagentSpawnTool(toolName) {
   return SUBAGENT_SPAWN_TOOL_NAMES.has(toolName);
@@ -174,9 +175,9 @@ function processEntry(entry, toolMap, agentMap, latestTodos, result) {
         // Agent spawn
         agentMap.set(block.id, {
           id: block.id,
-          type: block.input?.subagent_type ?? 'unknown',
+          type: block.input?.subagent_type ?? block.input?.agent ?? 'unknown',
           model: block.input?.model ?? null,
-          description: block.input?.description ?? null,
+          description: block.input?.description ?? block.input?.name ?? null,
           status: 'running',
           startTime: timestamp,
           endTime: null

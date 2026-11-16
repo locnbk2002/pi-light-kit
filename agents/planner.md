@@ -98,7 +98,7 @@ After creating the plan folder, update session state so subagents receive the la
 script is installed beside the runtime's hook tree, at a location that differs per runtime and
 install mode (Claude Code native project: `.claude/scripts/`; Claude Code native global:
 `~/.claude/scripts/`; Claude Code plugin: `<plugin-dir>/scripts/`; Pi:
-`.pi/extensions/agentkit-hooks-<kit>/scripts/`), so locate it instead of hardcoding one path:
+the pi-light-kit package's `extensions/kit-runtime/scripts/`), so locate it instead of hardcoding one path:
 ```bash
 node "$(find . -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -name set-active-plan.cjs -print 2>/dev/null | head -1)" {plan-dir}
 ```

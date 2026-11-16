@@ -8,7 +8,7 @@
  *   3. AgentKit config  locale.responseLanguage
  *   4. default "en"
  *
- * The config value arrives from `ak config prefs resolve`, which merges the
+ * The config value arrives from the resolved kit preferences, which merge the
  * project file over the user file. This module used to scrape both YAML files
  * with a regex, which only ever understood the two shapes it was written for
  * and silently returned nothing for a config that expressed the same setting

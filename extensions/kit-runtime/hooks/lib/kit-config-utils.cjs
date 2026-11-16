@@ -494,7 +494,7 @@ function sanitizeConfig(config, projectRoot) {
 /**
  * Load config with cascading resolution: DEFAULT → resolved AgentKit prefs
  *
- * The preference values come from `ak config prefs resolve --json`, which reads
+ * The preference values come from the resolved kit preferences, which read
  * the user config and deep-merges the project config over it. Defaults stay
  * here rather than in the binary: hooks and the binary update on separate
  * schedules, so each side owning its own defaults keeps a newer hook's unknown
