@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { getAgentDir, hasTrustRequiringProjectResources, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import { isProjectExplicitlyTrusted } from "./project-trust.mjs";
 
 const ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}";
 const CONFIG_FILE = "hooks.json";
@@ -941,14 +943,17 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   let ruleLoadFailed = scannedRules.failures.length > 0;
   const unconditionalRules = ownedRules.filter((rule) => rule.paths.length === 0);
   const scopedRules = ownedRules.filter((rule) => rule.paths.length > 0);
-  // Project rules need ctx.isProjectTrusted(), so they load on the first
-  // before_agent_start instead of at bridge creation.
+  // Project rules need an explicit trust decision (project-trust.mjs; Pi alone
+  // trusts a clone whose only Pi content is .pi/rules), so they load on the
+  // first before_agent_start instead of at bridge creation.
   let projectRulesLoaded = false;
   const loadProjectRules = (ctx) => {
     if (projectRulesLoaded) return;
     projectRulesLoaded = true;
-    let trusted = false;
-    try { trusted = typeof ctx?.isProjectTrusted === "function" && ctx.isProjectTrusted() === true; } catch { trusted = false; }
+    const trusted = isProjectExplicitlyTrusted(ctx, {
+      hasGatedResources: hasTrustRequiringProjectResources,
+      savedDecision: (cwd) => new ProjectTrustStore(getAgentDir()).get(cwd),
+    });
     const remaining = MAX_RULE_FILES - ownedRules.length;
     const project = scanOwnedProjectRules(ctx?.cwd, trusted, Math.max(remaining, 0));
     if (project.failures.length) ruleLoadFailed = true;
