@@ -29,5 +29,6 @@ Skills describe delegation abstractly. In this harness, map it onto the real too
   its log is the only live view.
 - Children have the same permissions as the controller. Give each child a disjoint file scope and name
   the files it owns in the task, so parallel children never edit the same file.
-- Children cannot approve `ask` prompts when headless; such actions are denied and reported back. Redo
-  them in the controller.
+- Children load the controller's permission policy. With `yoloMode` on, `ask` rules auto-approve in
+  children exactly as in the controller; explicit `deny` rules still block. A child lists any denied
+  action under "Blocked actions"; redo it in the controller only if it is truly needed.

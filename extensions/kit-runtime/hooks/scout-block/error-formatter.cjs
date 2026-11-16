@@ -63,7 +63,7 @@ function formatConfigPath(claudeDir, configPath) {
   if (claudeDir) {
     return path.join(claudeDir, '.pikitignore');
   }
-  return '.claude/.pikitignore';
+  return '<git-root>/.pikitignore';
 }
 
 /**

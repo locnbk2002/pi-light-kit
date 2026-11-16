@@ -2,8 +2,8 @@
 /**
  * scout-block.cjs - Cross-platform hook for blocking directory access
  *
- * Blocks access to directories listed in the shipped .claude/.pikitignore baseline
- * plus an optional project-local .claude/.pikitignore override at the git root.
+ * Blocks access to directories listed in the shipped <extension-root>/.pikitignore baseline
+ * plus an optional project-local <git-root>/.pikitignore override ([scout] section).
  * Uses gitignore-spec compliant pattern matching via 'ignore' package
  *
  * Blocking Rules:
@@ -13,8 +13,8 @@
  *   - Allowed: npm build, go build, cargo build, make, mvn, gradle, docker build, kubectl, terraform
  *
  * Configuration:
- * - Edit .claude/.pikitignore to customize shipped baseline patterns
- * - Add <project-root>/.claude/.pikitignore to override locally without changing the baseline
+ * - Edit <extension-root>/.pikitignore to customize shipped baseline patterns
+ * - Add <git-root>/.pikitignore to override locally without changing the baseline
  * - Supports negation patterns (!) to allow specific paths
  *
  * Exit Codes:

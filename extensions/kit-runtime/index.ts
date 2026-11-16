@@ -1235,8 +1235,19 @@ function agentKitRuntimeInstalled() {
 export default function agentKitHookExtension(pi) {
   // Transition guard: never run a second hook bridge next to AgentKit's own.
   if (agentKitRuntimeInstalled()) {
+    // Visible without a UI too: headless children swallow ui.notify, and a
+    // silently disabled kit means no kit privacy/scout hooks are running.
+    const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+    const notice = `pi-light-kit hooks are OFF: the AgentKit Pi runtime directory ${join(agentDir, "extensions/agentkit-hooks-engineer")} exists, so the kit defers to it. Remove that directory to enable pi-light-kit.`;
+    try { process.stderr.write(`${notice}\n`); } catch { /* best-effort */ }
+    let announced = false;
     pi.on("session_start", (_event, ctx) => {
-      try { ctx.ui.notify("pi-light-kit disabled: AgentKit Pi runtime still installed", "warning"); } catch { /* best-effort */ }
+      try { ctx.ui.notify(notice, "warning"); } catch { /* best-effort */ }
+    });
+    pi.on("before_agent_start", () => {
+      if (announced) return;
+      announced = true;
+      return { message: { customType: "pi-kit-hook", content: notice, display: false } };
     });
     return;
   }
