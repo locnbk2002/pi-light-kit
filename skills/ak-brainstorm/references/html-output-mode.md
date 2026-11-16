@@ -26,10 +26,10 @@ next workflow.
   1. Activate `ak-frontend-design` first for layout, tokens, responsive shell, and design critique.
   2. Activate `ak-diagram` second (when installed) to compile typed JSON IR for the implementation workflow diagram.
   3. If `ak-diagram` is absent, produce a clean semantic inline SVG/CSS fallback with `<title>/<desc>`.
+<!-- pi-light-kit: ak-optional -->
 - **Editorial visual layer (on by default, additive):** for approach comparisons, prefer the
-  diagram-design Quadrant vernacular over a plain 2×2 table when
-  `.prefs.visual.diagramDesign.enabled` (read from
-  `ak config prefs resolve --json`). For KPI-shaped tiles (approach
+  diagram-design Quadrant vernacular over a plain 2×2 table (on by default; no
+  preference lookup in this kit). For KPI-shaped tiles (approach
   effort/impact scoring), prefer AntV Infographic `CandyCardLite` /
   `CompactCard` when `.prefs.visual.antv.enabled`. Nested keys arrive in
   the hook-facing camelCase spelling — `diagram_design` in `config.yaml`

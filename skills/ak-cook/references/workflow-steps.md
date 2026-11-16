@@ -32,13 +32,18 @@ maxFile=$(echo "$totals" | awk 'BEGIN{m=0} {if ($1>m) m=$1} END {print m+0}')
 modified=$(git diff --name-only HEAD)
 ```
 
-Read thresholds from the `simplify` section of `ak config prefs resolve --json`
-(`simplify.threshold.{locDelta,fileCount,singleFileLoc}`), defaulting to 400 / 8 / 200.
+<!-- pi-light-kit: ak-optional -->
+Use the default thresholds 400 changed lines / 8 files / 200 lines in a single file
+(`simplify.threshold.{locDelta,fileCount,singleFileLoc}`; no preference lookup in this kit).
 If any threshold is breached, spawn the simplifier scoped to the modified files:
 
 ```
 delegate_agent capability(subagent_type="code-simplifier", prompt="Simplify these files while preserving behavior exactly: [file-list]", description="Simplify recent edits")
 ```
+
+<!-- pi-light-kit: subagent -->
+In pi-light `subagent` is fire-and-forget: end the turn or continue independent work, and
+log the outcome only after the simplifier's result message has arrived.
 
 Afterwards, log only (never re-run or block): "simplifier made scoped edits" when
 `git diff --shortstat HEAD -- [file-list]` changed, otherwise "simplifier ran clean".

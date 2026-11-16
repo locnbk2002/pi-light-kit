@@ -56,9 +56,10 @@ Engineer-only skill blocks a local fix. Commit or publish only when already auth
 
 ### Journal step — opt-out
 
-Skip the automatic `/ak-journal` step when either applies:
-- The invocation includes the `--skip-journal` flag, OR
-- `ak config prefs resolve --json | jq -r 'if .prefs.journal.auto == false then "false" else "true" end'` returns `false`. If the command errors or prints anything other than the exact string `false`, treat as `true` (default) — corrupt or missing config never suppresses the automatic journal.
+<!-- pi-light-kit: ak-optional -->
+Skip the automatic `/ak-journal` step when this applies:
+- The invocation includes the `--skip-journal` flag.
+- (pi-light-kit has no preference lookup, so only the flag above skips the step.)
 
 Precedence: flag > project config > user config > default (`true`).
 When skipped, print one line:
@@ -96,6 +97,8 @@ Specialized workflows: `references/workflow-ci.md` (CI failures), `references/wo
 
 ## Optional workflow shadow experiment
 
+<!-- pi-light-kit: ak-optional -->
+`ak eval` is optional; skip it when `ak` is not on PATH.
 Only when explicitly requested, inspect `ak eval workflow --help` and prepare
 its bounded, reviewed request with workflow `fix`. Default `off` validates locally.
 `--mode shadow` additionally requires user-scope master and provider configuration,

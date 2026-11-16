@@ -13,6 +13,9 @@ metadata:
 
 # Debugging & System Investigation
 
+<!-- pi-light-kit: ak-optional -->
+`ak eval` is optional; skip it when `ak` is not on PATH.
+
 ## Iron laws
 
 **No fixes without root cause investigation first.** Find the root cause, fix at the source,

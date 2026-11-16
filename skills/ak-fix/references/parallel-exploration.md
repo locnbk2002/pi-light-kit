@@ -20,7 +20,8 @@ under `--parallel`. For a small fix, scout and verify in the main agent with `se
 - Create separate plan items per independent issue.
 - Mark each issue's debug item as blocking its fix item.
 - Add a final integration-verify item blocked by all issue fixes.
-- Spawn agents per issue tree through `delegate_agent` when permitted.
+<!-- pi-light-kit: subagent -->
+- Spawn agents per issue tree through `delegate_agent` when permitted. Spawn all, end the turn or continue independent work, and merge when every result message has arrived.
 
 Agents claim work through the live task-management surface when supported. Otherwise, the
 orchestrator assigns non-overlapping scopes from the active plan and advances blocked work only

@@ -12,7 +12,8 @@ The AgentKit CLI (`ak`) owns plan file scaffolding and phase state mutations.
 
 - Run `ak plan --help`, then the selected scaffolding subcommand with `--help`. Live help owns syntax and flags; do not copy a command schema into the plan.
 - Default scope is project-local (`plans/` under current workspace root).
-- Markdown plan creation goes through the CLI. If the selected scaffolding operation fails, report the error; do not fall back to direct Markdown file scaffolding.
+<!-- pi-light-kit: ak-optional -->
+- Markdown plan creation goes through the CLI when `ak` is on PATH. If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth. If `ak` is present but the scaffolding operation fails, report the error.
 - Do not edit the Phases table directly when it is CLI-owned; the CLI rewrites it from its own state, so a hand edit is silently discarded. Use the status and structure operations exposed by live help.
 - In `--html` mode, write `plan.html` after the planning gates finish so it reflects the reviewed plan; `plan.md` stays the concise index.
 

@@ -389,7 +389,7 @@ function buildLanguageSection({ thinkingLanguage, responseLanguage }) {
 		if (hasResponse) {
 			lines.push(`- Response: Respond in ${responseLanguage} (natural, fluent).`);
 			lines.push(
-				`- The response language is configured in the AgentKit config file (locale.response_language). Every agent and subagent MUST comply, including prose in delegated subagent prompts and reports. Resolve it with \`ak config prefs resolve --json\` (.prefs.locale.responseLanguage) or read the AgentKit config file directly when the CLI is unavailable.`,
+				`- The response language is configured in the kit config file (locale.response_language). Every agent and subagent MUST comply, including prose in delegated subagent prompts and reports. If \`ak\` is on PATH, \`ak config prefs resolve --json\` (.prefs.locale.responseLanguage) resolves it; otherwise read the kit config file directly.`,
 			);
 		}
 		lines.push(``);

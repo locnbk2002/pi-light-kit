@@ -1,5 +1,8 @@
 # Archive Workflow
 
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
 Journal and archive specific plans, or all plans in the `plans` directory.
 
 ## Plan Resolution
@@ -9,7 +12,8 @@ Journal and archive specific plans, or all plans in the `plans` directory.
 ## Workflow (in order)
 
 1. **Read** each `plan.md` and the first 20 lines of each `phase-*.md` to learn progress and status.
-2. **Journal** with `/ak-journal`. Apply the shared "Journal step — opt-out" block in SKILL.md first: when it skips, print its one-line notice and go to step 3 without asking. Otherwise ask via `ask_user capability` whether to write journal entries; on "Yes", delegate to `journal-writer` agents (delegate_agent capability, `subagent_type="journal-writer"`) in parallel, one per plan. Entries go in `./plans/journals/`, stay concise (key events, changes, impacts, decisions), and serve as chronological records; durable rules belong in current docs or ADRs.
+<!-- pi-light-kit: subagent -->
+2. **Journal** with `/ak-journal`. Apply the shared "Journal step — opt-out" block in SKILL.md first: when it skips, print its one-line notice and go to step 3 without asking. Otherwise ask via `ask_user capability` whether to write journal entries; on "Yes", delegate to `journal-writer` agents (delegate_agent capability, `subagent_type="journal-writer"`) in parallel, one per plan (spawn all, then end the turn or continue independent work until every result message has arrived). Entries go in `./plans/journals/`, stay concise (key events, changes, impacts, decisions), and serve as chronological records; durable rules belong in current docs or ADRs.
 3. **Confirm** via `ask_user capability`: archive these plans, select specific plans, or archive only completed plans.
 4. **Archive** by changing index visibility, never by touching files:
    - Run `ak plan archive <plan-dir>` (and/or `ak plan cleanup` for a retention

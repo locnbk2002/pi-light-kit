@@ -1,5 +1,8 @@
 # Ultra Verifier Mode (`--ultra`)
 
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
 Best-of-5 independent candidate plans → single strongest-model verifier selection → materialize winner unchanged.
 
 Follows the shared Ultra Verifier protocol in `../../ak-brainstorm/references/ultra-verifier-mode.md` (evidence packet, usable-candidate gate, anonymization, reject-all, receipt). Plan-specific steps:

@@ -1,5 +1,8 @@
 # Optional semantic finding triage
 
+<!-- pi-light-kit: ak-optional -->
+`ak eval` is optional; skip it when `ak` is not on PATH.
+
 Run only when the user explicitly opts into a finding-triage experiment after
 candidate discovery. Do not add a startup check or provider lookup to ordinary
 review. Inspect installed `ak eval triage --help`; default mode is off.

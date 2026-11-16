@@ -1,5 +1,8 @@
 # Merge PR Workflow (`merge-pr`)
 
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
 Merge a GitHub pull request via `gh`, then watch post-merge CI on the target branch until green and verify the result before stopping.
 
 ## Variables

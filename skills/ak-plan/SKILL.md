@@ -64,7 +64,7 @@ presentation, not a replacement for phase state.
 
 1. **Intake & Scope Challenge**: see `references/scope-challenge.md`.
 2. **Research & Scout** (when the mode calls for it): see `references/research-phase.md`, `references/codebase-understanding.md`.
-3. **Plan Drafting**: scaffold with `ak plan` per `references/cli-integration.md`, then write the plan per `references/plan-organization.md`, `references/output-standards.md`, `references/solution-design.md`, and the Extension trace below.
+3. **Plan Drafting**: scaffold with `ak plan` per `references/cli-integration.md` (if `ak` is not on PATH, create `plan.md` and `phase-NN-*.md` directly with the same templates), then write the plan per `references/plan-organization.md`, `references/output-standards.md`, `references/solution-design.md`, and the Extension trace below.
 4. **Red-Team Gate (when selected mode requires it)**: resolve all blockers (see `references/red-team-workflow.md`).
 5. **Validation Gate**: see `references/validate-workflow.md`.
 6. **Whole-Plan Sweep**: verify links, frontmatter, and invariants across all phase files.
@@ -82,8 +82,9 @@ During Plan Drafting, when the plan creates or changes a boundary that evidenced
 
 ### Journal step — opt-out
 
-Skip the automatic `/ak-journal` step when either applies:
-- The invocation includes the `--skip-journal` flag, OR
-- `ak config prefs resolve --json | jq -r 'if .prefs.journal.auto == false then "false" else "true" end'` returns `false`. If the command errors or prints anything other than the exact string `false`, treat as `true` (default) — corrupt or missing config never suppresses the automatic journal.
+<!-- pi-light-kit: ak-optional -->
+Skip the automatic `/ak-journal` step when this applies:
+- The invocation includes the `--skip-journal` flag.
+- (pi-light-kit has no preference lookup, so only the flag above skips the step.)
 
 Precedence: flag > project config > user config > default (`true`). When skipped, print one line: `journal skipped by --skip-journal` (flag) or `journal skipped by preference` (config). Explicit `/ak-journal` and `ak journal create` are unaffected.

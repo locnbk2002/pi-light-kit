@@ -1,5 +1,8 @@
 # Debate Mode (`--debate`)
 
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
 Shared evidence → 3 independent candidate plans → synthesize one final plan → Red Team → Validate → Hydrate Tasks.
 
 Unlike `--two` (2 approaches drafted by the same planning pass, user picks one), `--debate` runs 3 fully independent `planner` subagents with no cross-reading, and the orchestrator synthesizes one plan from all 3, recording agreements/disagreements explicitly.

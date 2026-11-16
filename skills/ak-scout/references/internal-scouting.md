@@ -19,6 +19,9 @@ If any condition is false, scout in the main agent with `search_files`,
 Spawn multiple `Explore` subagents through the runtime's `delegate_agent`
 capability to search codebase segments in parallel.
 
+<!-- pi-light-kit: subagent -->
+Spawn all, end the turn or continue independent work, and merge when every result message has arrived.
+
 ## Runtime Tool Mapping
 
 ### Claude Code

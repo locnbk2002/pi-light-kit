@@ -1,5 +1,8 @@
 # Plan State: Files-First Model
 
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
 Shared by every skill that creates, resolves, or mutates a plan (`ak-plan`,
 `ak-issue-to-plan`, `ak-cook`, and any other skill referencing this file).
 This is the single description of where plan state lives — do not restate a

@@ -75,7 +75,7 @@ process.stdin.on('end', () => {
         warnings.push(
           '\n[Plan Status Warning] Direct status edit detected in phases table.',
           'Canonical format: | Phase | Name | Status | (3-column table)',
-          'Run `ak plan --help`, then use the current CLI status command.',
+          'If `ak` is on PATH, run `ak plan --help` and use its status command; otherwise edit the Status cell keeping the canonical format.',
           'Direct edits may break canonical format.'
         );
       }

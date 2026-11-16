@@ -39,7 +39,8 @@ explicit `--ultra` retains its separate five-candidate contract.
 1. Analyze user prompt to identify search targets
 2. Use a wide range of `search_files` patterns to find relevant files and estimate scale of the codebase
 3. Spawn parallel agents with divided directories only when the active runtime permits delegate_agent usage
-4. Collect results into concise report
+<!-- pi-light-kit: subagent -->
+4. Spawn all, end the turn or continue independent work, and merge when every result message has arrived. Then collect results into a concise report
 
 ## Runtime Tooling
 
@@ -98,6 +99,9 @@ Load appropriate reference based on decision tree:
 - If runtime policy blocks subagents because the user did not explicitly request delegation, continue with main-agent scouting instead of forcing a spawn.
 
 ### 5. Collect Results
+<!-- pi-light-kit: subagent -->
+Collect only after every spawned agent's result message has arrived; never summarize a result you have not received.
+
 Invoke "the engineer project-organization skill" skill to organize the outputs.
 
 - Timeout: 3 minutes per agent (skip non-responders)

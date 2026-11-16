@@ -191,6 +191,9 @@ applying suite or CI workflow changes (pass the proposed change list); and when
 stuck. Invoke with
 `delegate_agent capability(subagent_type="kongming", prompt="<task, evidence, approaches tried, the exact question>", description="advice: <checkpoint>")`.
 `--advice` never bypasses the failing-test rules or CI safety gates.
+<!-- pi-light-kit: subagent -->
+The spawn is fire-and-forget: end the turn or continue independent work, and act on the
+advice only after its result message has arrived.
 
 ## Ultra Verifier Mode (`--ultra`)
 

@@ -1016,7 +1016,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
     }
     return {
       block: true,
-      reason: `AgentKit rule ${matches[0].fileName} applies to this path; retry after the rule is in context`,
+      reason: `pi-light-kit rule ${matches[0].fileName} applies to this path; retry after the rule is in context`,
     };
   };
   const optionsFor = (ctx, sessionId, extraSignal) => ({

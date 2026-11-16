@@ -61,9 +61,10 @@ For cross-skill sequence decisions use `references/workflow-routing.md`.
 
 ## Journal step — opt-out
 
-Skip the automatic `/ak-journal` step when either applies:
-- The invocation includes the `--skip-journal` flag, OR
-- `ak config prefs resolve --json | jq -r 'if .prefs.journal.auto == false then "false" else "true" end'` returns `false`. If the command errors or prints anything other than the exact string `false`, treat as `true` (default) — corrupt or missing config never suppresses the automatic journal.
+<!-- pi-light-kit: ak-optional -->
+Skip the automatic `/ak-journal` step when this applies:
+- The invocation includes the `--skip-journal` flag.
+- (pi-light-kit has no preference lookup, so only the flag above skips the step.)
 
 Precedence: flag > project config > user config > default (`true`).
 When skipped, print one line:

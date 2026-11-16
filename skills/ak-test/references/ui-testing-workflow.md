@@ -1,5 +1,8 @@
 # UI Testing Workflow
 
+<!-- pi-light-kit: ak-optional -->
+`ak eval` is optional; skip it when `ak` is not on PATH.
+
 Use `ak-agent-browser` for live browser interaction when a fresh/tool-managed browser is enough. Use `ak-chrome-profile` only when the test needs the user's real Chrome profile, cookies, or already-logged-in state. Use `ak-web-testing` or project-native Playwright/Vitest/k6 commands for repeatable test runs.
 
 ## Purpose

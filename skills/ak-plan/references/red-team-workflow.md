@@ -20,7 +20,8 @@ Adversarially review an implementation plan with parallel reviewer subagents, ea
    | 6+ phases | 4 | + Scope & Complexity Critic (all lenses) |
 
 3. **Spawn reviewers** simultaneously via delegate_agent capability with `subagent_type: "code-reviewer"`, each built from the reviewer prompt template in `red-team-personas.md` with the plan file paths so they read the originals.
-4. **Collect**: deduplicate overlapping findings, sort by severity (Critical → High → Medium), and cap at 15.
+<!-- pi-light-kit: subagent -->
+4. **Collect** (spawn all reviewers, end the turn or continue independent work, and start only when every reviewer's result message has arrived): deduplicate overlapping findings, sort by severity (Critical → High → Medium), and cap at 15.
 5. **Evidence filter**: a finding whose `Evidence:` field has no `file:line` citation (pattern `path/to/file.ext:NNN`) is set to **Reject** with rationale "No codebase evidence." without evaluating its merit.
 6. **Adjudicate** each remaining finding as **Accept** or **Reject**, with a specific evidence-based rationale.
 7. **User review** via `ask_user capability`: "Looks good, apply accepted findings" | "Let me review each one" | "Reject all, plan is fine". For "Let me review each one", ask per accepted finding: "Yes, apply" | "No, reject" | "Modify suggestion"; for a modification, record the user's free text and set the disposition to "Accept (modified)".

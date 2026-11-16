@@ -20,7 +20,9 @@ Journals are work history under `<project>/plans/journals/`. They are not durabl
 
 1. Gather the important events: root cause, key changes, impacts, decisions, and next steps.
 2. Draft a short title and body (markdown). Prefer concrete errors, paths, and outcomes over vague summaries.
-3. Persist with the CLI (scriptable; no `$EDITOR`):
+3. Persist with the CLI (scriptable; no `$EDITOR`).
+<!-- pi-light-kit: ak-optional -->
+   If `ak` is absent, write the Markdown journal file directly (the project's journals directory, e.g. `docs/journals/YYMMDD-<slug>.md`) and skip the `ak journal validate` / `list` steps:
 
 ```bash
 ak journal create "<title>" --summary "<one-line summary>" --stdin <<'EOF'
@@ -72,8 +74,8 @@ unaffected by any preference or flag.
 The **automatic** journal step at the end of the `ak-plan`, `/ak-cook`,
 `/ak-fix`, `ak-ship`, and `ak-bootstrap` skills honors:
 - The `--skip-journal` flag on the invoking skill.
-- The `journal.auto` config preference (default: `true`).
-  Set with: `ak config prefs set journal.auto false` (or `true` to re-enable).
+<!-- pi-light-kit: ak-optional -->
+- Journal auto-run is on unless the user passes `--skip-journal` (no preference lookup in this kit).
 
 Precedence when a workflow decides whether to run the automatic step: flag >
 project config > user config > default (`true`). When the automatic step is
