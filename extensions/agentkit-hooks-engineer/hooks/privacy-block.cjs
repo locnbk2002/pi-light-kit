@@ -14,8 +14,8 @@
  *    returns the call with the marker removed (updatedInput), so the tool sees
  *    the real path. A second retry, or a marker without a grant, is denied.
  *
- * `.akignore` (lib/akignore.cjs) lists paths the guard skips. User-scope rules
- * in AGENTKIT_HOME apply directly. Project rules arrive with a clone, so until
+ * `.pikitignore` (lib/akignore.cjs) lists paths the guard skips. User-scope rules
+ * in PI_KIT_HOME apply directly. Project rules arrive with a clone, so until
  * the user trusts their exact content the access stays denied and the approval
  * question also offers that trust; an approved retry records it. Every access
  * a trusted project rule opens prints a notice.
@@ -96,7 +96,7 @@ function grantsDirectory(environment = process.env) {
 }
 
 /**
- * Load the `.akignore` rules for the session directory. Any failure loads no
+ * Load the `.pikitignore` rules for the session directory. Any failure loads no
  * rules, so it can only keep a path guarded.
  */
 function loadAkignoreRules(cwd) {
@@ -272,7 +272,7 @@ function buildApprovedOutput({ runtime, updatedInput, reason }) {
 }
 
 /**
- * The notice for sensitive paths a trusted project .akignore opened, or null.
+ * The notice for sensitive paths a trusted project .pikitignore opened, or null.
  * Repository-supplied rules opened them, so the user is told every time.
  * Claude Code shows the stderr of an allowed call only in verbose mode, so
  * there it also goes out as a systemMessage.
@@ -280,7 +280,7 @@ function buildApprovedOutput({ runtime, updatedInput, reason }) {
 function projectSkipNotice(result) {
   if (!result.projectSkipped?.length) return null;
   const files = result.projectSkipped.map(access => displayPath(access.filePath)).join(', ');
-  return `Privacy guard skipped ${files} because a trusted project .akignore allows it.`;
+  return `Privacy guard skipped ${files} because a trusted project .pikitignore allows it.`;
 }
 
 module.exports = {
@@ -299,7 +299,7 @@ module.exports = {
 async function main() {
   const { createHookTimer } = require('./lib/hook-logger.cjs');
   const { asciiJson, blockToolUse } = require('./lib/hook-block.cjs');
-  const { isHookEnabled } = require('./lib/ck-config-utils.cjs');
+  const { isHookEnabled } = require('./lib/kit-config-utils.cjs');
   const {
     checkPrivacy,
     extractPaths,
@@ -381,7 +381,7 @@ async function main() {
     const consumed = !markerSurvives && grants.length === result.accesses.length;
     if (consumed) {
       // The user answered the question that offered trust in the project
-      // .akignore: record it, but only for the content they were shown, and
+      // .pikitignore: record it, but only for the content they were shown, and
       // only where the question could offer it.
       const trust = grants.find(grant => grant.projectIgnoreTrust)?.projectIgnoreTrust;
       const trustUnrecorded = Boolean(
@@ -390,7 +390,7 @@ async function main() {
         && !recordProjectTrust({ projectRoot: trust.projectRoot, digest: trust.digest })
       );
       if (trustUnrecorded) {
-        note('WARN: Could not record trust in the project .akignore; it will be asked again.');
+        note('WARN: Could not record trust in the project .pikitignore; it will be asked again.');
       }
       const reason = `Privacy: one-time ${result.operation} of ${displayPath(path.basename(result.filePath))} approved in chat`;
       if (result.suspicious) {

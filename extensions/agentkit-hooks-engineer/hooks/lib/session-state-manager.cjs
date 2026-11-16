@@ -12,7 +12,7 @@ const {
 const {
   readSessionState,
   updateSessionState
-} = require('./ck-config-utils.cjs');
+} = require('./kit-config-utils.cjs');
 const {
   createEmptyActivitySnapshot,
   sanitizeActivitySnapshot
@@ -49,7 +49,7 @@ function providerHome(context, environment = process.env) {
   const home = environment.HOME || environment.USERPROFILE || os.homedir();
   const candidate = context.runtime === 'codex'
     ? environment.CODEX_HOME || path.join(home, '.codex')
-    : environment.AGENTKIT_CLAUDE_HOME || path.join(home, '.claude');
+    : environment.PI_KIT_CLAUDE_HOME || path.join(home, '.claude');
   try {
     return fs.realpathSync.native(candidate);
   } catch {

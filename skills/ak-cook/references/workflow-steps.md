@@ -42,7 +42,7 @@ delegate_agent capability(subagent_type="code-simplifier", prompt="Simplify thes
 
 Afterwards, log only (never re-run or block): "simplifier made scoped edits" when
 `git diff --shortstat HEAD -- [file-list]` changed, otherwise "simplifier ran clean".
-Skip the step when `CK_SIMPLIFY_DISABLED=1` or `simplify.gate.enabled` is `false`.
+Skip the step when `PI_KIT_SIMPLIFY_DISABLED=1` or `simplify.gate.enabled` is `false`.
 
 ## Verify and review
 

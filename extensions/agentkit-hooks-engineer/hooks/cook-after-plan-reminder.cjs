@@ -13,7 +13,7 @@
 try {
   const fs = require('fs');
   const path = require('path');
-  const { createSessionStateContext, isHookEnabled, readSessionState, toDisplayPath } = require('./lib/ck-config-utils.cjs');
+  const { createSessionStateContext, isHookEnabled, readSessionState, toDisplayPath } = require('./lib/kit-config-utils.cjs');
 
   // Early exit if hook disabled in config
   if (!isHookEnabled('cook-after-plan-reminder')) {
@@ -36,7 +36,7 @@ try {
     // Get active plan path from the explicit hook ownership context.
     const sessionContext = createSessionStateContext({
       sessionId: payload.session_id,
-      cwd: process['env'].CK_PROJECT_ROOT || payload.cwd || process.cwd(),
+      cwd: process['env'].PI_KIT_PROJECT_ROOT || payload.cwd || process.cwd(),
       requireBinding: true
     });
     let planPath = null;

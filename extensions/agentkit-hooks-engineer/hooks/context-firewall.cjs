@@ -25,7 +25,7 @@
 try {
   const fs = require('fs');
 
-  const { loadConfig, createSessionStateContext } = require('./lib/ck-config-utils.cjs');
+  const { loadConfig, createSessionStateContext } = require('./lib/kit-config-utils.cjs');
 
   const { computeSignals } = require('./lib/context-firewall/signals.cjs');
   const { decide } = require('./lib/context-firewall/policy.cjs');

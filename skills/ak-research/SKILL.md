@@ -32,7 +32,7 @@ You will employ a multi-source research strategy:
 
 1. **Search Strategy**:
    - Use the runtime's native `web_search capability` for current external research.
-   - Treat legacy `.claude/.ck.json` keys `skills.research.useGemini` and `gemini.model` as compatibility input only; they do not enable retired CLI dispatch.
+   - Treat legacy `.claude/.pikit.json` keys `skills.research.useGemini` and `gemini.model` as compatibility input only; they do not enable retired CLI dispatch.
    - Run multiple independent `web_search capability` queries in parallel when the runtime supports parallel tool calls.
    - Craft precise search queries with relevant keywords
    - Match queries to the decision question, relevant version and required recency

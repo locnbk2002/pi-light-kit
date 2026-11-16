@@ -38,7 +38,7 @@ function resolveHome(environment) {
  * @returns {string}
  */
 function claudeHome(environment) {
-  return environment.AGENTKIT_CLAUDE_HOME || path.join(resolveHome(environment), '.claude');
+  return environment.PI_KIT_CLAUDE_HOME || path.join(resolveHome(environment), '.claude');
 }
 
 /**
@@ -194,7 +194,7 @@ function sweepTarget(target, maxAgeMs, minAgeFloorMs, dryRun, now) {
  *   the four Claude aux + Codex sessions targets.
  * @param {number} [options.maxAgeDays] - Defaults to 30.
  * @param {boolean} [options.dryRun] - When true (or when
- *   `AGENTKIT_STORAGE_GC_DRY_RUN=1` is set in `environment`), reports the
+ *   `PI_KIT_STORAGE_GC_DRY_RUN=1` is set in `environment`), reports the
  *   deletion plan without touching disk.
  * @param {NodeJS.ProcessEnv} [options.environment] - Defaults to process.env.
  * @param {number} [options.now] - Defaults to Date.now(); injectable for tests.
@@ -204,7 +204,7 @@ function sweep(options = {}) {
   const environment = options.environment || process.env;
   const now = options.now != null ? options.now : Date.now();
   const maxAgeDays = options.maxAgeDays != null ? options.maxAgeDays : DEFAULT_MAX_AGE_DAYS;
-  const dryRun = Boolean(options.dryRun) || environment.AGENTKIT_STORAGE_GC_DRY_RUN === '1';
+  const dryRun = Boolean(options.dryRun) || environment.PI_KIT_STORAGE_GC_DRY_RUN === '1';
   const targets = options.targets && options.targets.length ? options.targets : defaultTargets(environment);
   const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
 

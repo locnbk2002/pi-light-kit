@@ -30,7 +30,7 @@ function isTimeoutError(error) {
 }
 
 function getExecTimeoutMs() {
-  const parsed = Number.parseInt(process.env.CK_GIT_TIMEOUT_MS || '', 10);
+  const parsed = Number.parseInt(process.env.PI_KIT_GIT_TIMEOUT_MS || '', 10);
   if (Number.isFinite(parsed) && parsed > 0) return parsed;
   return 3000;
 }

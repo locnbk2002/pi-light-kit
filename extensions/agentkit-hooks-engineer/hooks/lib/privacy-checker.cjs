@@ -62,7 +62,7 @@ const PRIVACY_PATTERNS = [
   /id_ed25519/,           // SSH keys
 ];
 
-// A command whose paths `.akignore` may skip: one program that only reads
+// A command whose paths `.pikitignore` may skip: one program that only reads
 // the files named as its operands, with arguments only, so every path is read
 // relative to the hook's working directory. Operators, redirection, grouping,
 // substitution and PowerShell's comma lists are refused, because a command
@@ -1018,7 +1018,7 @@ function isPrivacyBlockDisabled(options) {
  * @param {string} [cwd] - Directory the path is relative to; when given, the
  *   question names the resolved absolute path so the user sees which file it is.
  * @param {{files: string[], patterns: string[]}} [projectIgnore] - Untrusted
- *   project `.akignore` rules that would skip this path; the question then
+ *   project `.pikitignore` rules that would skip this path; the question then
  *   shows them and also asks to trust them.
  * @returns {Object} Prompt data object
  */
@@ -1028,7 +1028,7 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
   const trustOffer = Boolean(projectIgnore?.files?.length);
   const text = trustOffer
     ? `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). `
-      + `This project's .akignore (${projectIgnore.files.join(', ')}) allows it, but those rules come with the repository and are not trusted yet. `
+      + `This project's .pikitignore (${projectIgnore.files.join(', ')}) allows it, but those rules come with the repository and are not trusted yet. `
       + `Approving also trusts these rules, which skip the privacy check for every project path they match until the files change: ${formatIgnoreRules(projectIgnore.patterns)}. `
       + 'Do you approve this access and trust these rules?'
     : `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve this one time?`;
@@ -1043,7 +1043,7 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
       text,
       options: [
         trustOffer
-          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename} and apply this project's .akignore rules until they change` }
+          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename} and apply this project's .pikitignore rules until they change` }
           : { label: 'Yes, approve once', description: `Allow one ${operation} of ${basename}` },
         { label: 'No, skip this file', description: 'Continue without accessing this file' }
       ]
@@ -1116,7 +1116,7 @@ function collectSensitiveAccesses(toolName, paths) {
  * @param {(access: {filePath: string, operation: string}) => boolean} [params.options.isGranted]
  *   Reports whether a pending allow-once grant matches the access. Defaults to
  *   no grant, so a marker without a grant is blocked.
- * @param {Object} [params.options.akignore] - Loaded `.akignore` rules
+ * @param {Object} [params.options.pikitignore] - Loaded `.pikitignore` rules
  *   (lib/akignore.cjs). Accesses they skip are dropped; a skip by untrusted
  *   project rules keeps the access guarded and adds `projectIgnoreTrust` to
  *   the result, and a skip by trusted project rules is listed in
@@ -1212,7 +1212,7 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
 }
 
 /**
- * Drop the accesses `.akignore` rules skip. User-scope rules apply directly;
+ * Drop the accesses `.pikitignore` rules skip. User-scope rules apply directly;
  * project-scope rules apply only once the user trusted their content, and
  * until then the access stays guarded and is marked so the approval question
  * can offer that trust. A path written with the approval marker keeps the

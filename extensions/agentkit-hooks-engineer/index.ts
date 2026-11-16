@@ -28,9 +28,9 @@ const MAX_PENDING_PROMPTS = 64;
 const MAX_PENDING_CONTEXT_BYTES = 128 * 1024;
 const MAX_TERMINATION_WAIT_MS = 2000;
 const MAX_STATUSLINE_OUTPUT_BYTES = 16 * 1024;
-const FOOTER_GUARD = Symbol.for("agentkit.pi.footerGuard");
-const ASK_REGISTER_GUARD = Symbol.for("agentkit.pi.askUserRegistered");
-const AGENTKIT_FOOTER_OWNER = "agentkit";
+const FOOTER_GUARD = Symbol.for("pi-light-kit.footerGuard");
+const ASK_REGISTER_GUARD = Symbol.for("pi-light-kit.askUserRegistered");
+const PI_KIT_FOOTER_OWNER = "agentkit";
 const MAX_ASK_QUESTION_BYTES = 4 * 1024;
 const MAX_ASK_OPTIONS = 32;
 const MAX_ASK_OPTION_BYTES = 512;
@@ -315,16 +315,16 @@ function childEnvironment(handler, sessionId) {
   // Fail-closed child env: pass only reviewed environment variables. Do not spread
   // full process.env. Specifically exclude GIT_*, NODE_OPTIONS, credentials, and
   // other potentially-poisoned variables. Pass through AgentKit-specific overrides
-  // (AGENTKIT_BIN, AK_INSTALL_DIR, CK_HOOK_LOG_DIR) to support hook instrumentation.
+  // (AGENTKIT_BIN, AK_INSTALL_DIR, PI_KIT_HOOK_LOG_DIR) to support hook instrumentation.
   const env = {};
   const names = process.platform === "win32"
     ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"]
     : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
-  for (const name of [...names, "HOME", "AGENTKIT_HOME"]) copyEnv(name, env);
-  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "CK_HOOK_LOG_DIR"]) copyEnv(name, env);
+  for (const name of [...names, "HOME", "PI_KIT_HOME"]) copyEnv(name, env);
+  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "PI_KIT_HOOK_LOG_DIR"]) copyEnv(name, env);
   if (handler.failureMode === "open") copyEnv("PATH", env);
   else env.PATH = minimalPath();
-  if (handler.id === "simplify-gate.cjs") copyEnv("CK_SIMPLIFY_DISABLED", env);
+  if (handler.id === "simplify-gate.cjs") copyEnv("PI_KIT_SIMPLIFY_DISABLED", env);
   env.PI_SESSION_ID = sessionId;
   return env;
 }
@@ -568,7 +568,7 @@ function basePayload(eventName, ctx, sessionId) {
 
 function sendContexts(pi, contexts) {
   for (const content of contexts) {
-    if (content) pi.sendMessage({ customType: "agentkit-hook", content, display: false }, { deliverAs: "steer" });
+    if (content) pi.sendMessage({ customType: "pi-kit-hook", content, display: false }, { deliverAs: "steer" });
   }
 }
 
@@ -590,8 +590,8 @@ function statuslineChildEnvironment(sessionId) {
   const names = process.platform === "win32"
     ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"]
     : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
-  for (const name of [...names, "HOME", "AGENTKIT_HOME", "PATH", "NO_COLOR", "FORCE_COLOR", "COLUMNS"]) copyEnv(name, env);
-  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "CK_HOOK_LOG_DIR"]) copyEnv(name, env);
+  for (const name of [...names, "HOME", "PI_KIT_HOME", "PATH", "NO_COLOR", "FORCE_COLOR", "COLUMNS"]) copyEnv(name, env);
+  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "PI_KIT_HOOK_LOG_DIR"]) copyEnv(name, env);
   env.PI_SESSION_ID = sessionId;
   return env;
 }
@@ -817,7 +817,7 @@ export function installAgentKitStatuslineFooter(ctx, options = {}) {
   const ui = ctx.ui;
   const state = watchFooterRegistration(ui);
   if (!state) return { installed: false, reason: "no-setFooter" };
-  if (state.occupied && state.owner !== AGENTKIT_FOOTER_OWNER) {
+  if (state.occupied && state.owner !== PI_KIT_FOOTER_OWNER) {
     return { installed: false, reason: "foreign" };
   }
   let scriptPath = options.scriptPath || "";
@@ -827,13 +827,13 @@ export function installAgentKitStatuslineFooter(ctx, options = {}) {
     try { scriptPath = containedStatuslinePath(options.root, scriptPath); }
     catch { return { installed: false, reason: "unsafe-script" }; }
   }
-  footerInstallOwner = AGENTKIT_FOOTER_OWNER;
+  footerInstallOwner = PI_KIT_FOOTER_OWNER;
   try {
     ui.setFooter((tui) => createStatuslineFooter(ctx, scriptPath, tui, options));
   } finally {
     footerInstallOwner = undefined;
   }
-  state.owner = AGENTKIT_FOOTER_OWNER;
+  state.owner = PI_KIT_FOOTER_OWNER;
   return { installed: true };
 }
 
@@ -1257,7 +1257,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
     if (!MUTATING_RULE_TOOLS.has(toolName)) return;
     const formatted = formatRuleInjection(matches);
     if (formatted.content) {
-      pi.sendMessage({ customType: "agentkit-rules", content: formatted.content, display: false }, { deliverAs: "steer" });
+      pi.sendMessage({ customType: "pi-kit-rules", content: formatted.content, display: false }, { deliverAs: "steer" });
     }
     return {
       block: true,
@@ -1462,7 +1462,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
       if (!content) return;
       return {
         message: {
-          customType: ruleContent && !hookContent ? "agentkit-rules" : "agentkit-hook",
+          customType: ruleContent && !hookContent ? "pi-kit-rules" : "pi-kit-hook",
           content,
           display: false,
         },

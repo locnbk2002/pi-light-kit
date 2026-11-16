@@ -6,7 +6,7 @@
 
 try {
   const fs = require('fs');
-  const { isHookEnabled } = require('./lib/ck-config-utils.cjs');
+  const { isHookEnabled } = require('./lib/kit-config-utils.cjs');
   const { createHookTimer, logHookCrash } = require('./lib/hook-logger.cjs');
   const { containsSecretKeyword } = require('./lib/secret-keywords.cjs');
 

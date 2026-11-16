@@ -1,16 +1,15 @@
 /**
- * akignore.cjs - `.akignore` path allowlist for the privacy guard
+ * akignore.cjs - `.pikitignore` path allowlist for the privacy guard
  *
- * A `.akignore` file lists, in `.gitignore` syntax, the paths the privacy
+ * A `.pikitignore` file lists, in `.gitignore` syntax, the paths the privacy
  * guard skips. A path the rules match ("ignore") is not treated as sensitive;
  * a `!` negation protects it again. Rules are matched against the path
  * relative to the project root (the git root of the working directory), and
  * nothing is skipped outside a git repository or outside the project.
  *
  * Scopes, read in this order so later rules win:
- *   1. `<AGENTKIT_HOME>/.akignore`      - user scope, trusted
- *   2. `<project>/.akignore`            - project scope
- *   3. `<project>/.agentkit/.akignore`  - project scope
+ *   1. `<PI_KIT_HOME>/.pikitignore`      - user scope, trusted
+ *   2. `<project>/.pikitignore`        - project scope
  *
  * Project files arrive with a clone, so a project rule that skips a sensitive
  * path takes effect only after the user trusts that exact file content once.
@@ -28,7 +27,7 @@ const path = require('path');
 const { createMatcher, matchPath, parsePatterns } = require('../scout-block/pattern-matcher.cjs');
 const { findGitRoot } = require('./scout-checker.cjs');
 
-const AKIGNORE_FILE = '.akignore';
+const AKIGNORE_FILE = '.pikitignore';
 const TRUST_SCHEMA_VERSION = 1;
 const MAX_TRUST_BYTES = 4096;
 const MAX_IGNORE_BYTES = 64 * 1024;
@@ -47,11 +46,11 @@ function isQualifiedPath(word) {
 }
 
 function agentkitHome(environment = process.env) {
-  return path.resolve(environment.AGENTKIT_HOME || path.join(os.homedir(), '.agentkit'));
+  return path.resolve(environment.PI_KIT_HOME || path.join(os.homedir(), '.pi', 'agent', 'pi-light-kit'));
 }
 
 function trustDirectory(environment = process.env) {
-  return path.join(agentkitHome(environment), 'state', 'akignore-trust');
+  return path.join(agentkitHome(environment), 'state', 'privacyignore-trust');
 }
 
 function trustFilePath(directory, projectRoot) {
@@ -116,11 +115,11 @@ function readTrust(filePath) {
 }
 
 /**
- * Load the `.akignore` rules that apply to a working directory.
+ * Load the `.pikitignore` rules that apply to a working directory.
  *
  * @param {Object} [options]
  * @param {string} [options.cwd] - Directory the tool paths are relative to
- * @param {Object} [options.environment] - Environment carrying AGENTKIT_HOME
+ * @param {Object} [options.environment] - Environment carrying PI_KIT_HOME
  * @returns {{
  *   projectRoot: string,
  *   projectFiles: string[],
@@ -137,7 +136,6 @@ function loadAkignore({ cwd = process.cwd(), environment = process.env } = {}) {
   const userSource = readSource(path.join(agentkitHome(environment), AKIGNORE_FILE));
   const projectSources = [
     path.join(projectRoot, AKIGNORE_FILE),
-    path.join(projectRoot, '.agentkit', AKIGNORE_FILE),
   ].map(readSource).filter(Boolean);
 
   const userPatterns = userSource ? userSource.patterns : [];
@@ -178,7 +176,7 @@ function loadAkignore({ cwd = process.cwd(), environment = process.env } = {}) {
 }
 
 /**
- * Record that the user trusts the project `.akignore` content with this
+ * Record that the user trusts the project `.pikitignore` content with this
  * digest. Returns false when the record could not be written.
  */
 function recordProjectTrust({ projectRoot, digest, environment = process.env, now = Date.now() }) {

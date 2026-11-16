@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "$id": "https://claudekit.cc/schemas/ck-config.schema.json",
+  "$id": "https://claudekit.cc/schemas/kit-config.schema.json",
   "title": "AgentKit Configuration",
-  "description": "Configuration schema for AgentKit Engineer .ck.json files",
+  "description": "Configuration schema for AgentKit Engineer .pikit.json files",
   "type": "object",
   "properties": {
     "$schema": {
@@ -559,7 +559,7 @@
             "enabled": {
               "type": "boolean",
               "default": false,
-              "description": "Master toggle. Off by default (opt-in). Set true to activate the gate; env CK_SIMPLIFY_DISABLED=1 always bypasses."
+              "description": "Master toggle. Off by default (opt-in). Set true to activate the gate; env PI_KIT_SIMPLIFY_DISABLED=1 always bypasses."
             },
             "hardVerbs": {
               "type": "array",

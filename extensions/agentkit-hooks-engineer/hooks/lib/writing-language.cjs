@@ -3,8 +3,8 @@
  * ak-ship and ak-review-pr.
  *
  * Precedence (first non-empty wins):
- *   1. AGENTKIT_LANGUAGE
- *   2. CK_RESPONSE_LANGUAGE
+ *   1. PI_KIT_LANGUAGE
+ *   2. PI_KIT_RESPONSE_LANGUAGE
  *   3. AgentKit config  locale.responseLanguage
  *   4. default "en"
  *
@@ -73,8 +73,8 @@ function resolveWritingLanguage(options = {}) {
 
   /** @type {Array<{ source: string, raw: unknown }>} */
   const candidates = [
-    { source: 'env:AGENTKIT_LANGUAGE', raw: env.AGENTKIT_LANGUAGE },
-    { source: 'env:CK_RESPONSE_LANGUAGE', raw: env.CK_RESPONSE_LANGUAGE },
+    { source: 'env:PI_KIT_LANGUAGE', raw: env.PI_KIT_LANGUAGE },
+    { source: 'env:PI_KIT_RESPONSE_LANGUAGE', raw: env.PI_KIT_RESPONSE_LANGUAGE },
     { source: 'config:locale.responseLanguage', raw: locale.responseLanguage }
   ];
 

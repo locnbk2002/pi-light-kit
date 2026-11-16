@@ -53,7 +53,7 @@ function runAgentBehaviorLinterHook() {
 
   let isHookEnabled;
   try {
-    ({ isHookEnabled } = require('./lib/ck-config-utils.cjs'));
+    ({ isHookEnabled } = require('./lib/kit-config-utils.cjs'));
   } catch {
     emitContinue();
     return;

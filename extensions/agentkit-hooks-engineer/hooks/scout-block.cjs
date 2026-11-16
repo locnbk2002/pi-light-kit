@@ -2,8 +2,8 @@
 /**
  * scout-block.cjs - Cross-platform hook for blocking directory access
  *
- * Blocks access to directories listed in the shipped .claude/.ckignore baseline
- * plus an optional project-local .claude/.ckignore override at the git root.
+ * Blocks access to directories listed in the shipped .claude/.pikitignore baseline
+ * plus an optional project-local .claude/.pikitignore override at the git root.
  * Uses gitignore-spec compliant pattern matching via 'ignore' package
  *
  * Blocking Rules:
@@ -13,8 +13,8 @@
  *   - Allowed: npm build, go build, cargo build, make, mvn, gradle, docker build, kubectl, terraform
  *
  * Configuration:
- * - Edit .claude/.ckignore to customize shipped baseline patterns
- * - Add <project-root>/.claude/.ckignore to override locally without changing the baseline
+ * - Edit .claude/.pikitignore to customize shipped baseline patterns
+ * - Add <project-root>/.claude/.pikitignore to override locally without changing the baseline
  * - Supports negation patterns (!) to allow specific paths
  *
  * Exit Codes:
@@ -36,7 +36,7 @@ try {
     isVenvExecutable,
     isAllowedCommand
   } = require('./lib/scout-checker.cjs');
-  const { isHookEnabled } = require('./lib/ck-config-utils.cjs');
+  const { isHookEnabled } = require('./lib/kit-config-utils.cjs');
 
   // Early exit if hook disabled in config
   if (!isHookEnabled('scout-block')) {
@@ -96,7 +96,7 @@ try {
         claudeDir,
         cwd: payloadCwd,
         projectConfigDirName: '.claude',
-        ckignorePath: path.join(claudeDir, '.ckignore'),
+        ckignorePath: path.join(claudeDir, '.pikitignore'),
         checkBroadPatterns: true
       }
     });

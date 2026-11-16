@@ -20,16 +20,10 @@ try {
     loadConfig,
     createSessionStateContext,
     readSessionState,
-    writeEnv,
-    readEnv,
     updateSessionState,
     resolvePlanPath,
-    getReportsPath,
-    resolveNamingPattern,
-    toDisplayPath,
-    extractTaskListId,
     isHookEnabled
-  } = require('./lib/ck-config-utils.cjs');
+  } = require('./lib/kit-config-utils.cjs');
   const { LOG_FILE: HOOK_LOG_FILE, createHookTimer, logHook, logHookCrash } = require('./lib/hook-logger.cjs');
   const { loadProjectCheckpoint, refreshStatuslineSnapshot } = require('./lib/session-state-manager.cjs');
   const { createEmptyActivitySnapshot } = require('./lib/statusline-session-cache.cjs');
@@ -276,12 +270,12 @@ function resolveStorageGcModule() {
  */
 function runStorageGc(environment) {
   const home = environment.HOME || environment.USERPROFILE || os.homedir();
-  const agentkitHome = environment.AGENTKIT_HOME || path.join(home, '.agentkit');
+  const agentkitHome = environment.PI_KIT_HOME || path.join(home, '.pi', 'agent', 'pi-light-kit');
 
   // Dry-run must NOT consume today's O_EXCL claim. If it did, a single
   // diagnostic run would silently disable real sweeps for the next 23h
   // (the winning claim file blocks every subsequent SessionStart today).
-  const dryRunRequested = environment.AGENTKIT_STORAGE_GC_DRY_RUN === '1';
+  const dryRunRequested = environment.PI_KIT_STORAGE_GC_DRY_RUN === '1';
   if (!dryRunRequested) {
     const claimedLockPath = claimDailyStorageGcLock(agentkitHome);
     if (!claimedLockPath) return;
@@ -342,7 +336,6 @@ async function main() {
     const shadowedCleanup = cleanupOrphanedShadowedSkills();
     const stdin = fs.readFileSync(0, 'utf-8').trim();
     const data = stdin ? JSON.parse(stdin) : {};
-    const envFile = process.env.CLAUDE_ENV_FILE;
     const source = data.source || 'unknown';
     const sessionId = data.session_id || null;
 
@@ -362,15 +355,7 @@ async function main() {
     });
     const existingSession = sessionContext ? readSessionState(sessionContext) : null;
 
-    // One project root for the whole session. SessionStart re-fires on resume,
-    // clear and compact with the process in whatever directory the agent last
-    // changed into; reading config and markers from there would flip the
-    // project's locale and stack detection mid-session. The root an earlier run
-    // of this session exported wins, which also holds outside a git repository
-    // where the session binding follows the current directory.
-    const exportedRoot = readEnv(envFile, 'CK_PROJECT_ROOT');
-    const baseDir = (exportedRoot && fs.existsSync(exportedRoot) ? exportedRoot : null) ||
-      sessionContext?.sessionLaunchRoot || data.cwd || process.cwd();
+    const baseDir = sessionContext?.sessionLaunchRoot || data.cwd || process.cwd();
 
     const config = loadConfig({ cwd: baseDir });
     const sessionStateEnabled = config.hooks?.['session-state'] !== false;
@@ -400,12 +385,6 @@ async function main() {
       await refreshStatuslineSnapshot(sessionContext, data);
     }
 
-    // Reports path only uses active plans, not suggested ones
-    const reportsPath = getReportsPath(resolved.path, resolved.resolvedBy, config.plan, config.paths);
-
-    // Extract task list ID for Claude Code Tasks coordination (shared helper)
-    const taskListId = extractTaskListId(resolved);
-
     // Keep startup metadata cheap. Expensive enrichment is intentionally deferred.
     const staticEnv = {
       nodeVersion: process.version,
@@ -418,93 +397,8 @@ async function main() {
       claudeSettingsDir: path.resolve(__dirname, '..')
     };
 
-    // Compute resolved naming pattern (date + issue resolved, {slug} kept as placeholder)
-    const namePattern = resolveNamingPattern(config.plan, staticEnv.gitBranch);
-
-    if (envFile) {
-      // Session & plan config
-      writeEnv(envFile, 'CK_SESSION_ID', sessionId || '');
-      writeEnv(envFile, 'CK_PLAN_NAMING_FORMAT', config.plan.namingFormat);
-      writeEnv(envFile, 'CK_PLAN_DATE_FORMAT', config.plan.dateFormat);
-      writeEnv(envFile, 'CK_PLAN_ISSUE_PREFIX', config.plan.issuePrefix || '');
-      writeEnv(envFile, 'CK_PLAN_REPORTS_DIR', config.plan.reportsDir);
-
-      // NEW: Resolved naming pattern for DRY file naming in agents
-      // Example: "251212-1830-GH-88-{slug}" or "251212-1830-{slug}"
-      // Agents use: `{agent-type}-$CK_NAME_PATTERN.md` and substitute {slug}
-      writeEnv(envFile, 'CK_NAME_PATTERN', namePattern);
-
-      // Plan resolution
-      writeEnv(envFile, 'CK_ACTIVE_PLAN', resolved.resolvedBy === 'session' ? resolved.path : '');
-      writeEnv(envFile, 'CK_SUGGESTED_PLAN', resolved.resolvedBy === 'branch' ? resolved.path : '');
-
-      // Claude Code Tasks integration - enables multi-session/subagent coordination
-      // Task list ID = plan directory name (shared across all sessions working on same plan)
-      if (taskListId) {
-        writeEnv(envFile, 'CLAUDE_CODE_TASK_LIST_ID', taskListId);
-      }
-
-      // Use absolute paths based on CWD for subdirectory workflow support.
-      // Rendered with forward slashes: a shell interpolates these, and a
-      // backslash path loses its separators the moment it is used unquoted.
-      writeEnv(envFile, 'CK_GIT_ROOT', staticEnv.gitRoot || '');
-      // Resolve each configured path against baseDir only when it is relative.
-      // An absolute override (ak init --docs-dir/--plans-dir persists one into
-      // the project preference file) must be used verbatim: path.join concatenates
-      // rather than resolves, so joining baseDir onto an absolute value yields a
-      // bogus /<baseDir>/Users/x/docs location. Mirrors the guards the read path
-      // already uses in kits/core/hooks/lib/ck-config-utils.cjs.
-      const resolveUnderBase = (p) => (path.isAbsolute(p) ? p : path.join(baseDir, p));
-      writeEnv(envFile, 'CK_REPORTS_PATH', toDisplayPath(resolveUnderBase(reportsPath)));
-      writeEnv(envFile, 'CK_DOCS_PATH', toDisplayPath(resolveUnderBase(config.paths.docs)));
-      writeEnv(envFile, 'CK_PLANS_PATH', toDisplayPath(resolveUnderBase(config.paths.plans)));
-      writeEnv(envFile, 'CK_PROJECT_ROOT', toDisplayPath(baseDir));
-
-      // Project detection
-      writeEnv(envFile, 'CK_PROJECT_TYPE', detections.type || '');
-      writeEnv(envFile, 'CK_PACKAGE_MANAGER', detections.pm || '');
-      writeEnv(envFile, 'CK_FRAMEWORK', detections.framework || '');
-
-      // NEW: Static environment info (so other hooks don't need to recompute)
-      writeEnv(envFile, 'CK_NODE_VERSION', staticEnv.nodeVersion);
-      writeEnv(envFile, 'CK_OS_PLATFORM', staticEnv.osPlatform);
-      writeEnv(envFile, 'CK_GIT_BRANCH', staticEnv.gitBranch || '');
-      writeEnv(envFile, 'CK_USER', staticEnv.user);
-      writeEnv(envFile, 'CK_LOCALE', staticEnv.locale);
-      writeEnv(envFile, 'CK_TIMEZONE', staticEnv.timezone);
-      writeEnv(envFile, 'CK_CLAUDE_SETTINGS_DIR', staticEnv.claudeSettingsDir);
-
-      // Locale config
-      if (config.locale?.thinkingLanguage) {
-        writeEnv(envFile, 'CK_THINKING_LANGUAGE', config.locale.thinkingLanguage);
-      }
-      if (config.locale?.responseLanguage) {
-        writeEnv(envFile, 'CK_RESPONSE_LANGUAGE', config.locale.responseLanguage);
-      }
-
-      // Plan validation config (for /ak-plan validate, /ak-plan --hard, /ak-plan --parallel)
-      const validation = config.plan?.validation || {};
-      writeEnv(envFile, 'CK_VALIDATION_MODE', validation.mode || 'prompt');
-      writeEnv(envFile, 'CK_VALIDATION_MIN_QUESTIONS', validation.minQuestions || 3);
-      writeEnv(envFile, 'CK_VALIDATION_MAX_QUESTIONS', validation.maxQuestions || 8);
-      writeEnv(envFile, 'CK_VALIDATION_FOCUS_AREAS', (validation.focusAreas || ['assumptions', 'risks', 'tradeoffs', 'architecture']).join(','));
-
-      // Coding level config (for output style selection)
-      // -1 (the default) disables coding-level output styles; it has no style
-      // name, so export an empty one rather than the mapper's level-5 fallback.
-      const codingLevel = config.codingLevel ?? -1;
-      writeEnv(envFile, 'CK_CODING_LEVEL', codingLevel);
-      writeEnv(envFile, 'CK_CODING_LEVEL_STYLE', codingLevel >= 0 ? getCodingLevelStyleName(codingLevel) : '');
-
-    }
-
-    // Agent Teams detection — detect once, used for env vars and console output
+    // Agent Teams detection, used for console output
     const teamInfo = detectAgentTeam(sessionId);
-    // Clear a team an earlier run exported once it no longer applies.
-    if (envFile && (teamInfo || readEnv(envFile, 'CK_AGENT_TEAM'))) {
-      writeEnv(envFile, 'CK_AGENT_TEAM', teamInfo ? teamInfo.teamName : '');
-      writeEnv(envFile, 'CK_AGENT_TEAM_MEMBERS', teamInfo ? teamInfo.memberCount : '');
-    }
 
     const displaySource = ['startup', 'resume', 'clear', 'compact'].includes(source) ? source : 'unknown';
     console.log(`Session ${displaySource}. ${safeDisplayValue(buildContextOutput(config, detections, resolved, staticEnv.gitRoot), 4096)}`);

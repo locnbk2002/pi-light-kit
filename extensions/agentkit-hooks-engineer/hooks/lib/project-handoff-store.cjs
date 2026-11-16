@@ -36,10 +36,10 @@ function homeDirectory(environment) {
 
 function resolveAgentKitHome(environment = process.env) {
   const home = homeDirectory(environment);
-  const candidate = canonicalCandidate(environment.AGENTKIT_HOME || path.join(home, '.agentkit'));
+  const candidate = canonicalCandidate(environment.PI_KIT_HOME || path.join(home, '.pi', 'agent', 'pi-light-kit'));
   if (!candidate) return null;
   const providerCandidates = [
-    environment.AGENTKIT_CLAUDE_HOME,
+    environment.PI_KIT_CLAUDE_HOME,
     environment.CODEX_HOME,
     path.join(home, '.claude'),
     path.join(home, '.codex')

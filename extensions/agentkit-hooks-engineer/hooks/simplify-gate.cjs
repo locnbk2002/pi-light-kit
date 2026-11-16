@@ -5,14 +5,14 @@
  *
  * Stateless: signals are computed live from `git diff HEAD` at fire time.
  * Hard-blocks ship/merge/pr/deploy/publish, soft-warns commit/finalize/release.
- * Bypass via env CK_SIMPLIFY_DISABLED=1 or hooks.simplify-gate=false in the
+ * Bypass via env PI_KIT_SIMPLIFY_DISABLED=1 or hooks.simplify-gate=false in the
  * AgentKit config.
  */
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isHookEnabled } = require('./lib/ck-config-utils.cjs');
+const { isHookEnabled } = require('./lib/kit-config-utils.cjs');
 const { resolvePrefsSection } = require('./lib/ak-prefs-client.cjs');
 const { blockPrompt } = require('./lib/hook-block.cjs');
 
@@ -168,7 +168,7 @@ function formatMessage(signals, breaches, severity) {
     `Unsimplified diff detected: ${breaches.join(', ')}.`,
     `Run code-simplifier on the modified files before ${noun}:`,
     `  Task(subagent_type="code-simplifier", prompt="Simplify keeping behavior identical: <files>")`,
-    `Bypass: set CK_SIMPLIFY_DISABLED=1 or reply 'force' to override.`
+    `Bypass: set PI_KIT_SIMPLIFY_DISABLED=1 or reply 'force' to override.`
   ].join('\n');
 }
 
@@ -179,7 +179,7 @@ function emitSoft(message) {
 }
 
 function main() {
-  if (process.env.CK_SIMPLIFY_DISABLED === '1') process.exit(0);
+  if (process.env.PI_KIT_SIMPLIFY_DISABLED === '1') process.exit(0);
 
   const payload = readPayload();
   const prompt = String(payload.prompt || payload.user_prompt || '').trim();

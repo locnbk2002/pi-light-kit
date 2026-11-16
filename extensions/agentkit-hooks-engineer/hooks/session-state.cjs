@@ -6,7 +6,7 @@ try {
   const {
     createSessionStateContext,
     isHookEnabled
-  } = require('./lib/ck-config-utils.cjs');
+  } = require('./lib/kit-config-utils.cjs');
   const {
     persistProjectCheckpoint,
     refreshStatuslineSnapshot
@@ -22,7 +22,7 @@ try {
     const eventType = data.hook_event_name || null;
     const context = createSessionStateContext({
       sessionId: data.session_id,
-      cwd: process['env'].CK_PROJECT_ROOT || data.cwd || process.cwd(),
+      cwd: process['env'].PI_KIT_PROJECT_ROOT || data.cwd || process.cwd(),
       requireBinding: true
     });
     if (!context) process.exit(0);

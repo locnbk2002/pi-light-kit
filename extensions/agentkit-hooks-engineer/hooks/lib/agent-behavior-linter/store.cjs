@@ -38,7 +38,7 @@ function sessionStore() {
  */
 function createContext(options = {}) {
   try {
-    const { createSessionStateContext } = require('../ck-config-utils.cjs');
+    const { createSessionStateContext } = require('../kit-config-utils.cjs');
     return createSessionStateContext(options);
   } catch {
     return null;

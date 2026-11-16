@@ -600,67 +600,6 @@ function getDefaultConfig(includeProject = true, includeAssertions = true, inclu
 }
 
 /**
- * Escape shell special characters for env file values
- * Handles: backslash, double quote, dollar sign, backtick
- */
-function escapeShellValue(str) {
-  if (typeof str !== 'string') return str;
-  return str
-    .replace(/\\/g, '\\\\')   // Backslash first
-    .replace(/"/g, '\\"')     // Double quotes
-    .replace(/\$/g, '\\$')    // Dollar sign
-    .replace(/`/g, '\\`');    // Backticks (command substitution)
-}
-
-const ENV_ASSIGNMENT = /^export ([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"\r?$/;
-
-/**
- * Read the value a key was last exported with in CLAUDE_ENV_FILE, as an
- * escaped shell string, or null when the file or key is absent.
- */
-function readEscapedEnv(envFile, key) {
-  let contents;
-  try {
-    contents = fs.readFileSync(envFile, 'utf8');
-  } catch (_) {
-    return null;
-  }
-  const lines = contents.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const match = ENV_ASSIGNMENT.exec(lines[i]);
-    if (match && match[1] === key) return match[2];
-  }
-  return null;
-}
-
-/**
- * Read the value a key was last exported with in CLAUDE_ENV_FILE, unescaped,
- * or null when the file or key is absent.
- */
-function readEnv(envFile, key) {
-  if (!envFile) return null;
-  const escaped = readEscapedEnv(envFile, key);
-  return escaped === null ? null : escaped.replace(/\\(.)/g, '$1');
-}
-
-/**
- * Export an environment variable through CLAUDE_ENV_FILE (with escaping).
- *
- * The env file lives for the whole session and SessionStart fires again on
- * every resume/clear/compact, so appending every key on every run grows it
- * without bound. Append only when the value differs from the one the file
- * already exports. The file is shared with other hooks that run in parallel,
- * so it is only ever appended to, never rewritten: a rewrite could drop or
- * tear another writer's lines.
- */
-function writeEnv(envFile, key, value) {
-  if (!envFile || value === null || value === undefined) return;
-  const escaped = escapeShellValue(String(value));
-  if (readEscapedEnv(envFile, key) === escaped) return;
-  fs.appendFileSync(envFile, `export ${key}="${escaped}"\n`);
-}
-
-/**
  * Get reports path based on plan resolution
  * Only uses plan-specific path for 'session' resolved plans (explicitly active)
  * Branch-matched (suggested) plans use default path to avoid pollution
@@ -825,8 +764,8 @@ function resolveNamingPattern(planConfig, gitBranch) {
   const validation = validateNamingPattern(pattern);
   if (!validation.valid) {
     // Log warning but return pattern anyway (fail-safe)
-    if (process.env.CK_DEBUG) {
-      console.error(`[ck-config] Warning: ${validation.error}`);
+    if (process.env.PI_KIT_DEBUG) {
+      console.error(`[kit-config] Warning: ${validation.error}`);
     }
   }
 
@@ -901,9 +840,6 @@ module.exports = {
   sanitizePath,
   sanitizeSlug,
   sanitizeConfig,
-  escapeShellValue,
-  writeEnv,
-  readEnv,
   normalizeSessionId,
   createSessionStateContext,
   describeSessionStateContext,

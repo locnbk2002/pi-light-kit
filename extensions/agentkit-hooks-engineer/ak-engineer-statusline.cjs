@@ -17,7 +17,7 @@ const {
   loadConfig,
   readSessionState,
   writeContextState
-} = require('./hooks/lib/ck-config-utils.cjs');
+} = require('./hooks/lib/kit-config-utils.cjs');
 const { getGitInfo } = require('./hooks/lib/git-info-cache.cjs');
 const { readActivitySnapshot } = require('./hooks/lib/statusline-session-cache.cjs');
 const {
@@ -42,12 +42,12 @@ function expandHome(filePath) {
   return filePath.startsWith(homeDir) ? filePath.replace(homeDir, '~') : filePath;
 }
 
-// Read stdin with optional inactivity timeout (CK_STATUSLINE_STDIN_TIMEOUT_MS)
+// Read stdin with optional inactivity timeout (PI_KIT_STATUSLINE_STDIN_TIMEOUT_MS)
 async function readStdin() {
   return new Promise((resolve, reject) => {
     const chunks = [];
     stdin.setEncoding('utf8');
-    const parsedTimeout = Number.parseInt(env.CK_STATUSLINE_STDIN_TIMEOUT_MS || '', 10);
+    const parsedTimeout = Number.parseInt(env.PI_KIT_STATUSLINE_STDIN_TIMEOUT_MS || '', 10);
     const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 0;
     let timer = null;
     const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
@@ -112,7 +112,7 @@ async function main() {
     const data = JSON.parse(input);
     const sessionContext = createSessionStateContext({
       sessionId: data.session_id,
-      cwd: process['env'].CK_PROJECT_ROOT || data.workspace?.current_dir || data.cwd || process.cwd(),
+      cwd: process['env'].PI_KIT_PROJECT_ROOT || data.workspace?.current_dir || data.cwd || process.cwd(),
       requireBinding: true
     });
 

@@ -4,7 +4,7 @@
  * live agent session, and relays the last auto-update result once.
  *
  * Each session keeps one marker at
- *   <AGENTKIT_HOME>/state/session-heartbeats/<sha256(realpath cwd)[:16]>/<session>.json
+ *   <PI_KIT_HOME>/state/session-heartbeats/<sha256(realpath cwd)[:16]>/<session>.json
  * holding {cwd, session_id, runtime, updated_at}. SessionStart, UserPromptSubmit
  * and Stop refresh it; SessionEnd removes it. The updater treats a fresh marker
  * as "in use" and skips that project, and markers a runtime never cleans up
@@ -271,7 +271,7 @@ function main() {
   const event = EVENTS.get(String(payload.hook_event_name || '').toLowerCase());
   if (!event) return;
 
-  const home = path.resolve(process.env.AGENTKIT_HOME || path.join(os.homedir(), '.agentkit'));
+  const home = path.resolve(process.env.PI_KIT_HOME || path.join(os.homedir(), '.agentkit'));
   const stateDir = path.join(home, 'state');
   const heartbeatsDir = path.join(stateDir, 'session-heartbeats');
   const sessionId = sessionIdFrom(payload);

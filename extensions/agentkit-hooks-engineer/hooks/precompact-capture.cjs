@@ -43,7 +43,7 @@ try {
     describeSessionStateContext,
     updateSessionState,
     isHookEnabled
-  } = require('./lib/ck-config-utils.cjs');
+  } = require('./lib/kit-config-utils.cjs');
   const { createHookTimer } = require('./lib/hook-logger.cjs');
 
   const timer = createHookTimer(HOOK_NAME, { event: 'PreCompact' });
@@ -124,7 +124,7 @@ try {
   }
 
   const piRuntime = data.runtime === 'pi';
-  const cwd = (piRuntime ? data.cwd : process.env.CK_PROJECT_ROOT || data.cwd) || process.cwd();
+  const cwd = (piRuntime ? data.cwd : process.env.PI_KIT_PROJECT_ROOT || data.cwd) || process.cwd();
   // Logged, so it has to be one of ours: bounding an untrusted string is not
   // the same as closing it, and this field reaches the same diagnostics
   // surfaces as the note. The raw value still reaches session state below,

@@ -24,7 +24,7 @@ try {
     markRecentlyInjected,
     clearPendingInjection
   } = require('./lib/context-builder.cjs');
-  const { createSessionStateContext, isHookEnabled } = require('./lib/ck-config-utils.cjs');
+  const { createSessionStateContext, isHookEnabled } = require('./lib/kit-config-utils.cjs');
 
   // Early exit if hook disabled in config
   if (!isHookEnabled('dev-rules-reminder')) {
@@ -52,7 +52,7 @@ async function main() {
     const baseDir = payload.cwd || process.cwd();
     sessionContext = createSessionStateContext({
       sessionId: payload.session_id,
-      cwd: process['env'].CK_PROJECT_ROOT || baseDir,
+      cwd: process['env'].PI_KIT_PROJECT_ROOT || baseDir,
       requireBinding: true
     });
 

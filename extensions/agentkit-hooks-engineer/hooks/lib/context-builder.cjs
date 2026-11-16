@@ -29,14 +29,14 @@ const {
 	getGitBranch,
 	readSessionState,
 	updateSessionState,
-} = require("./ck-config-utils.cjs");
+} = require("./kit-config-utils.cjs");
 
 // Each Claude config directory (CLAUDE_CONFIG_DIR, as profile launchers such
 // as CCS set it) caches its own account's quota; the default directory keeps
 // the original file name. The engineer usage-limits-cache writer derives the
 // same path.
 function getUsageCachePath(envObj = process["env"]) {
-	if (envObj.CK_USAGE_CACHE_PATH) return envObj.CK_USAGE_CACHE_PATH;
+	if (envObj.PI_KIT_USAGE_CACHE_PATH) return envObj.PI_KIT_USAGE_CACHE_PATH;
 	const dir = typeof envObj.CLAUDE_CONFIG_DIR === "string" ? envObj.CLAUDE_CONFIG_DIR.trim() : "";
 	const name = dir
 		? `ck-usage-limits-cache-${crypto.createHash("sha256").update(path.resolve(dir)).digest("hex").slice(0, 12)}.json`

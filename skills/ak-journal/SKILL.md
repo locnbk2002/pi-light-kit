@@ -81,12 +81,9 @@ skipped, workflows print one line so the intent stays visible in output:
 - `journal skipped by --skip-journal` (flag), or
 - `journal skipped by preference` (config).
 
-## Local or social
+## Local only
 
-Local journal creation is the default. Load `references/social-publishing-workflow.md` only
-when the user explicitly requests social publishing or social media. A configured channel
-or key is not publication authorization. Preview the exact target/content and require a
-provider receipt before claiming a post succeeded. Local journaling calls no publisher.
+Journals are written locally. Publishing is not supported in this kit.
 
 Reuse `journal.auto` already resolved by the calling workflow in this session; resolve it
 only if missing or configuration changed. Explicit journal invocation remains unaffected.

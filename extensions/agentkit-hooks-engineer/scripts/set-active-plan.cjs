@@ -31,7 +31,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const HOOK_HELPERS = ['ck-config-utils.cjs', 'runtime-state-identity.cjs'];
+const HOOK_HELPERS = ['kit-config-utils.cjs', 'runtime-state-identity.cjs'];
 
 // Kit source and most installs keep scripts/ beside hooks/, so the shared hook
 // helpers live at ../hooks/lib. Grok emits this script to hooks/scripts/ while
@@ -59,7 +59,7 @@ const {
   updateSessionState,
   loadConfig,
   getReportsPath
-} = require(path.join(hookLibDir, 'ck-config-utils.cjs'));
+} = require(path.join(hookLibDir, 'kit-config-utils.cjs'));
 const { pathContains } = require(path.join(hookLibDir, 'runtime-state-identity.cjs'));
 
 function usage() {
@@ -93,14 +93,14 @@ if (!clear && args[0].startsWith('-')) {
 }
 
 const { context: sessionContext, reason } = describeSessionStateContext({
-  sessionId: process['env'].CK_SESSION_ID,
-  cwd: process['env'].CK_PROJECT_ROOT || process.cwd(),
+  sessionId: process['env'].PI_KIT_SESSION_ID,
+  cwd: process['env'].PI_KIT_PROJECT_ROOT || process.cwd(),
   requireBinding: true
 });
 
 if (!sessionContext) {
   fail(`no bound session state (${reason}); the active plan was not changed. ` +
-    'Run this from a session started in the project, with CK_SESSION_ID set.');
+    'Run this from a session started in the project, with PI_KIT_SESSION_ID set.');
 }
 
 // The session belongs to the project it was bound in. Invoking the script from

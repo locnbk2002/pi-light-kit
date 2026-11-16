@@ -641,7 +641,7 @@ function findGitRoot(startDir) {
 }
 
 /**
- * Find an optional project-local .ckignore at the git root config directory.
+ * Find an optional project-local .pikitignore at the git root config directory.
  * This keeps overrides stable regardless of the caller cwd inside the repo.
  *
  * @param {string} startDir - Directory to start searching from
@@ -652,7 +652,7 @@ function findProjectCkignore(startDir, configDirName) {
   if (!configDirName || typeof configDirName !== 'string') return null;
   const gitRoot = findGitRoot(startDir);
   if (!gitRoot) return null;
-  const candidate = path.join(gitRoot, configDirName, '.ckignore');
+  const candidate = path.join(gitRoot, configDirName, '.pikitignore');
   return fs.existsSync(candidate) ? candidate : null;
 }
 
@@ -667,10 +667,10 @@ function findProjectCkignore(startDir, configDirName) {
  * @param {string} params.toolName - Name of tool (Bash, PowerShell, Glob, Read, etc.)
  * @param {Object} params.toolInput - Tool input with file_path, path, pattern, command
  * @param {Object} [params.options]
- * @param {string} [params.options.ckignorePath] - Path to .ckignore file
- * @param {string} [params.options.projectCkignorePath] - Explicit project-local .ckignore path
+ * @param {string} [params.options.ckignorePath] - Path to .pikitignore file
+ * @param {string} [params.options.projectCkignorePath] - Explicit project-local .pikitignore path
  * @param {string} [params.options.claudeDir] - Path to .claude or .opencode directory
- * @param {string} [params.options.cwd] - Working directory used to discover a project .ckignore
+ * @param {string} [params.options.cwd] - Working directory used to discover a project .pikitignore
  * @param {string} [params.options.projectConfigDirName] - Git-root config dir for project-local overrides
  * @param {boolean} [params.options.checkBroadPatterns] - Check for overly broad glob patterns (default: true)
  * @returns {{
@@ -742,8 +742,8 @@ function checkScoutBlock({ toolName, toolInput, options = {} }) {
     }
   }
 
-  // Resolve .ckignore path
-  const resolvedCkignorePath = ckignorePath || path.join(claudeDir, '.ckignore');
+  // Resolve .pikitignore path
+  const resolvedCkignorePath = ckignorePath || path.join(claudeDir, '.pikitignore');
   const discoveredProjectCkignorePath = projectCkignorePath || findProjectCkignore(cwd, projectConfigDirName);
   const resolvedProjectCkignorePath = discoveredProjectCkignorePath
     && path.resolve(discoveredProjectCkignorePath) !== path.resolve(resolvedCkignorePath)

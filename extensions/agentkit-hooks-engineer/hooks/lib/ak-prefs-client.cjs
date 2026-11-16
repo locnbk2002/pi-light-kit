@@ -122,12 +122,12 @@ function resolveAkBinary() {
  * reporting it here would put a line on every hook of every turn for a
  * condition the user cannot act on mid-session. `ak doctor` owns that report.
  *
- * Set AGENTKIT_HOOK_DEBUG to trace a resolve that is not behaving.
+ * Set PI_KIT_HOOK_DEBUG to trace a resolve that is not behaving.
  *
  * @param {string} message
  */
 function debugOnce(message) {
-  if (debugOnce.reported || !process.env.AGENTKIT_HOOK_DEBUG) return;
+  if (debugOnce.reported || !process.env.PI_KIT_HOOK_DEBUG) return;
   debugOnce.reported = true;
   try {
     process.stderr.write(`[agentkit] ${message}\n`);
@@ -167,7 +167,7 @@ function resolvePrefs(options = {}) {
       encoding: 'utf8',
       timeout: RESOLVE_TIMEOUT_MS,
       cwd,
-      // The environment carries AGENTKIT_HOME and friends, which decide which
+      // The environment carries PI_KIT_HOME and friends, which decide which
       // config the binary reads; stripping them would send it at another host's
       // state, including a test's.
       env: process.env,
@@ -238,7 +238,7 @@ function acknowledgeAutoUpdate() {
     stdout = execFileSync(binary, AK_OPERATIONS['update-status-ack'], {
       encoding: 'utf8',
       timeout: ACK_TIMEOUT_MS,
-      // AGENTKIT_HOME decides which state file the binary acknowledges.
+      // PI_KIT_HOME decides which state file the binary acknowledges.
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true

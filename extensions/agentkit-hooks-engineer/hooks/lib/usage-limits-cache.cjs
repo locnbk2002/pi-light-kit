@@ -28,7 +28,7 @@ function sha256Hex(value) {
 // directory keeps the original file name. The core context builder and the
 // marketing statusline derive the same path.
 function getUsageCachePath(envObj = process.env) {
-  if (envObj?.CK_USAGE_CACHE_PATH) return envObj.CK_USAGE_CACHE_PATH;
+  if (envObj?.PI_KIT_USAGE_CACHE_PATH) return envObj.PI_KIT_USAGE_CACHE_PATH;
   const dir = claudeConfigDir(envObj);
   const name = dir
     ? `ck-usage-limits-cache-${sha256Hex(path.resolve(dir)).slice(0, 12)}.json`
@@ -37,7 +37,7 @@ function getUsageCachePath(envObj = process.env) {
 }
 
 function getQuotaEligibilityCachePath(envObj = process.env) {
-  return envObj?.CK_USAGE_ELIGIBILITY_CACHE_PATH || `${getUsageCachePath(envObj)}.eligibility`;
+  return envObj?.PI_KIT_USAGE_ELIGIBILITY_CACHE_PATH || `${getUsageCachePath(envObj)}.eligibility`;
 }
 
 function readUsageCache(cachePath = getUsageCachePath()) {
