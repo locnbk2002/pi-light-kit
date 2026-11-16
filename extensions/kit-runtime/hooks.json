@@ -24,14 +24,6 @@
         ],
         "handlers": [
           {
-            "id": "usage-quota-cache-refresh.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
-            ],
-            "failureMode": "open"
-          },
-          {
             "id": "agent-behavior-linter.cjs",
             "command": "node",
             "args": [
@@ -141,21 +133,6 @@
         ],
         "handlers": [
           {
-            "id": "session-heartbeat.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
-            ],
-            "failureMode": "open"
-          }
-        ]
-      },
-      {
-        "matcher": [
-          "*"
-        ],
-        "handlers": [
-          {
             "id": "session-init.cjs",
             "command": "node",
             "args": [
@@ -167,21 +144,6 @@
       }
     ],
     "Stop": [
-      {
-        "matcher": [
-          "*"
-        ],
-        "handlers": [
-          {
-            "id": "session-heartbeat.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
-            ],
-            "failureMode": "open"
-          }
-        ]
-      },
       {
         "matcher": [
           "*"
@@ -200,14 +162,6 @@
             "command": "node",
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/session-state.cjs"
-            ],
-            "failureMode": "open"
-          },
-          {
-            "id": "usage-quota-cache-refresh.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
             ],
             "failureMode": "open"
           },
@@ -249,29 +203,6 @@
             "command": "node",
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/simplify-gate.cjs"
-            ],
-            "failureMode": "open"
-          },
-          {
-            "id": "session-heartbeat.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
-            ],
-            "failureMode": "open"
-          }
-        ]
-      },
-      {
-        "matcher": [
-          "*"
-        ],
-        "handlers": [
-          {
-            "id": "usage-quota-cache-refresh.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
             ],
             "failureMode": "open"
           }

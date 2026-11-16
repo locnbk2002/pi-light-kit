@@ -46,13 +46,48 @@ function parsePatterns(content) {
     .filter(line => line && !line.startsWith('#'));
 }
 
+const SECTION_HEADER = /^\[([A-Za-z][A-Za-z0-9_-]*)\]$/;
+const KNOWN_SECTIONS = new Set(['scout', 'privacy']);
+
+/**
+ * Split a sectioned `.pikitignore` into its `[scout]` and `[privacy]` pattern
+ * lists. Lines before any header belong to `[scout]` (legacy headerless
+ * files). An unknown header sends the rest of the file to no section and logs
+ * one warning, so a typo never widens either list.
+ * @param {string} text
+ * @returns {{scout: string[], privacy: string[]}}
+ */
+function parseSections(text) {
+  const sections = { scout: [], privacy: [] };
+  let current = 'scout';
+  let warned = false;
+  for (const line of parsePatterns(text)) {
+    const header = SECTION_HEADER.exec(line);
+    if (header) {
+      const name = header[1].toLowerCase();
+      if (KNOWN_SECTIONS.has(name)) {
+        current = name;
+      } else {
+        current = null;
+        if (!warned) {
+          console.error(`WARN: .pikitignore has unknown section [${header[1]}]; its lines are ignored`);
+          warned = true;
+        }
+      }
+      continue;
+    }
+    if (current) sections[current].push(line);
+  }
+  return sections;
+}
+
 function readPatternsFromFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) {
     return [];
   }
 
   try {
-    return parsePatterns(fs.readFileSync(filePath, 'utf-8'));
+    return parseSections(fs.readFileSync(filePath, 'utf-8')).scout;
   } catch (error) {
     console.error('WARN: Failed to read .pikitignore:', error.message);
     return [];
@@ -212,6 +247,7 @@ function findMatchingPattern(originalPatterns, path) {
 
 module.exports = {
   parsePatterns,
+  parseSections,
   loadPatterns,
   createMatcher,
   matchPath,

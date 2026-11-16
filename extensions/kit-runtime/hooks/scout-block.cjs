@@ -95,7 +95,8 @@ try {
       options: {
         claudeDir,
         cwd: payloadCwd,
-        projectConfigDirName: '.claude',
+        // Project overrides come from the [scout] section of <git-root>/.pikitignore.
+        projectConfigDirName: '.',
         ckignorePath: path.join(claudeDir, '.pikitignore'),
         checkBroadPatterns: true
       }

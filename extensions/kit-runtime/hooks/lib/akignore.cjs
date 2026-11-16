@@ -1,8 +1,9 @@
 /**
  * akignore.cjs - `.pikitignore` path allowlist for the privacy guard
  *
- * A `.pikitignore` file lists, in `.gitignore` syntax, the paths the privacy
- * guard skips. A path the rules match ("ignore") is not treated as sensitive;
+ * The `[privacy]` section of a `.pikitignore` file lists, in `.gitignore`
+ * syntax, the paths the privacy guard skips (the `[scout]` section is
+ * scout-block's). A path the rules match ("ignore") is not treated as sensitive;
  * a `!` negation protects it again. Rules are matched against the path
  * relative to the project root (the git root of the working directory), and
  * nothing is skipped outside a git repository or outside the project.
@@ -24,7 +25,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createMatcher, matchPath, parsePatterns } = require('../scout-block/pattern-matcher.cjs');
+const { createMatcher, matchPath, parseSections } = require('../scout-block/pattern-matcher.cjs');
 const { findGitRoot } = require('./scout-checker.cjs');
 
 const AKIGNORE_FILE = '.pikitignore';
@@ -69,7 +70,9 @@ function readSource(filePath) {
     if (!info.isFile() || info.size > MAX_IGNORE_BYTES) return null;
     const content = fs.readFileSync(filePath, 'utf8');
     if (Buffer.byteLength(content) > MAX_IGNORE_BYTES) return null;
-    return { path: filePath, content, patterns: parsePatterns(content) };
+    // Only the [privacy] section applies here; [scout] lines belong to scout-block.
+    const patterns = parseSections(content).privacy;
+    return { path: filePath, content: patterns.join('\n'), patterns };
   } catch {
     return null;
   }
@@ -96,8 +99,8 @@ function realPath(target) {
 }
 
 /**
- * Digest of the project files' names and content, so trust follows the exact
- * rules the user acknowledged.
+ * Digest of the project files' names and `[privacy]` section rules, so trust
+ * follows the exact rules the user acknowledged and scout edits never need it.
  */
 function projectDigest(projectRoot, sources) {
   const entries = sources.map(source => [path.relative(projectRoot, source.path), source.content]);
@@ -136,7 +139,7 @@ function loadAkignore({ cwd = process.cwd(), environment = process.env } = {}) {
   const userSource = readSource(path.join(agentkitHome(environment), AKIGNORE_FILE));
   const projectSources = [
     path.join(projectRoot, AKIGNORE_FILE),
-  ].map(readSource).filter(Boolean);
+  ].map(readSource).filter(source => source && source.patterns.length > 0);
 
   const userPatterns = userSource ? userSource.patterns : [];
   const projectPatterns = projectSources.flatMap(source => source.patterns);

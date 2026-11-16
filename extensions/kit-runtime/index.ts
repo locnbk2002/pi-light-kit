@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -27,10 +28,7 @@ const MAX_PROMPT_BYTES = 128 * 1024;
 const MAX_PENDING_PROMPTS = 64;
 const MAX_PENDING_CONTEXT_BYTES = 128 * 1024;
 const MAX_TERMINATION_WAIT_MS = 2000;
-const MAX_STATUSLINE_OUTPUT_BYTES = 16 * 1024;
-const FOOTER_GUARD = Symbol.for("pi-light-kit.footerGuard");
 const ASK_REGISTER_GUARD = Symbol.for("pi-light-kit.askUserRegistered");
-const PI_KIT_FOOTER_OWNER = "agentkit";
 const MAX_ASK_QUESTION_BYTES = 4 * 1024;
 const MAX_ASK_OPTIONS = 32;
 const MAX_ASK_OPTION_BYTES = 512;
@@ -66,25 +64,19 @@ export const EVENT_POLICY = Object.freeze({
     "agent-behavior-linter.cjs": { failureMode: "open", matchers: ["*"] },
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["write", "edit"] },
     "plan-format-kanban.cjs": { failureMode: "open", matchers: ["edit", "write"] },
-    "usage-quota-cache-refresh.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   UserPromptSubmit: Object.freeze({
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["*"] },
     "secret-output-guardrail.cjs": { failureMode: "open", matchers: ["*"] },
-    "session-heartbeat.cjs": { failureMode: "open", matchers: ["*"] },
     "simplify-gate.cjs": { failureMode: "open", matchers: ["*"] },
-    "usage-quota-cache-refresh.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   SessionStart: Object.freeze({
-    "session-heartbeat.cjs": { failureMode: "open", matchers: ["*"] },
     "session-init.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   Stop: Object.freeze({
     "agent-behavior-linter.cjs": { failureMode: "open", matchers: ["*"] },
     "cook-after-plan-reminder.cjs": { failureMode: "open", matchers: ["*"] },
-    "session-heartbeat.cjs": { failureMode: "open", matchers: ["*"] },
     "session-state.cjs": { failureMode: "open", matchers: ["*"] },
-    "usage-quota-cache-refresh.cjs": { failureMode: "open", matchers: ["*"] },
   }),
 });
 
@@ -315,13 +307,13 @@ function childEnvironment(handler, sessionId) {
   // Fail-closed child env: pass only reviewed environment variables. Do not spread
   // full process.env. Specifically exclude GIT_*, NODE_OPTIONS, credentials, and
   // other potentially-poisoned variables. Pass through AgentKit-specific overrides
-  // (AGENTKIT_BIN, AK_INSTALL_DIR, PI_KIT_HOOK_LOG_DIR) to support hook instrumentation.
+  // (PI_KIT_HOOK_LOG_DIR) to support hook instrumentation.
   const env = {};
   const names = process.platform === "win32"
     ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"]
     : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
   for (const name of [...names, "HOME", "PI_KIT_HOME"]) copyEnv(name, env);
-  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "PI_KIT_HOOK_LOG_DIR"]) copyEnv(name, env);
+  copyEnv("PI_KIT_HOOK_LOG_DIR", env);
   if (handler.failureMode === "open") copyEnv("PATH", env);
   else env.PATH = minimalPath();
   if (handler.id === "simplify-gate.cjs") copyEnv("PI_KIT_SIMPLIFY_DISABLED", env);
@@ -585,266 +577,6 @@ function sessionStartSource(reason) {
   return "unknown";
 }
 
-function statuslineChildEnvironment(sessionId) {
-  const env = {};
-  const names = process.platform === "win32"
-    ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"]
-    : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
-  for (const name of [...names, "HOME", "PI_KIT_HOME", "PATH", "NO_COLOR", "FORCE_COLOR", "COLUMNS"]) copyEnv(name, env);
-  for (const name of ["AGENTKIT_BIN", "AK_INSTALL_DIR", "PI_KIT_HOOK_LOG_DIR"]) copyEnv(name, env);
-  env.PI_SESSION_ID = sessionId;
-  return env;
-}
-
-function containedStatuslinePath(root, candidate) {
-  const cleanRoot = resolve(root);
-  const name = basename(String(candidate));
-  if (!/^ak-[a-z0-9]+(?:-[a-z0-9]+)*-statusline\.cjs$/.test(name)) {
-    throw new Error("statusline script name is not owned");
-  }
-  const absolute = resolve(cleanRoot, name);
-  if (!isAbsolute(absolute) || (absolute !== cleanRoot && !absolute.startsWith(cleanRoot + sep))) {
-    throw new Error("statusline script escaped the extension root");
-  }
-  const info = lstatSync(absolute);
-  if (!info.isFile() || info.isSymbolicLink()) throw new Error("statusline script must be a regular non-symlink file");
-  return absolute;
-}
-
-export function resolveOwnedStatuslineScript(root) {
-  const dirName = basename(resolve(root));
-  if (!dirName.startsWith("agentkit-hooks-")) return "";
-  const kit = dirName.slice("agentkit-hooks-".length);
-  if (!kit || kit.includes("\0") || kit.includes("/") || kit.includes("\\") || kit.includes("..")) return "";
-  try {
-    return containedStatuslinePath(root, join(root, `ak-${kit}-statusline.cjs`));
-  } catch {
-    return "";
-  }
-}
-
-export function synthesizeClaudeStatuslinePayload(ctx) {
-  let sessionId = "";
-  try { sessionId = boundedSessionID(ctx?.sessionManager?.getSessionId?.()); } catch { sessionId = ""; }
-  const model = ctx?.model && typeof ctx.model === "object" ? ctx.model : {};
-  let tokens = 0;
-  try {
-    const usage = typeof ctx?.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
-    if (usage && typeof usage.tokens === "number") tokens = usage.tokens;
-    else if (usage && typeof usage.input_tokens === "number") tokens = usage.input_tokens;
-  } catch { tokens = 0; }
-  const cwd = typeof ctx?.cwd === "string" ? ctx.cwd : "";
-  return {
-    session_id: sessionId,
-    cwd,
-    workspace: { current_dir: cwd },
-    model: {
-      id: typeof model.id === "string" ? model.id : "",
-      display_name: typeof model.displayName === "string" ? model.displayName :
-        (typeof model.id === "string" && model.id ? model.id : "Pi"),
-    },
-    context_window: {
-      context_window_size: typeof model.contextWindow === "number" ? model.contextWindow : 0,
-      current_usage: { input_tokens: tokens },
-    },
-  };
-}
-
-export function executeStatuslineScript(scriptPath, payload, options = {}) {
-  const encoded = serializePayload(payload ?? {});
-  const timeoutMs = boundedOption(options.timeoutMs, MAX_CHILD_TIMEOUT_MS, MAX_CHILD_TIMEOUT_MS, "statusline timeout");
-  const maxOutputBytes = boundedOption(options.maxOutputBytes, MAX_STATUSLINE_OUTPUT_BYTES, MAX_STATUSLINE_OUTPUT_BYTES, "statusline output limit");
-  const sessionId = typeof payload?.session_id === "string" ? payload.session_id : "";
-  const cwd = options.cwd || dirname(scriptPath);
-  return new Promise((resolveResult, reject) => {
-    let stdout = "";
-    let stderr = "";
-    let childOutputBytes = 0;
-    let pendingError;
-    let terminating = false;
-    let settled = false;
-    let terminationPromise = Promise.resolve();
-    let terminationTimer;
-    let closed = false;
-    const stdoutDecoder = new StringDecoder("utf8");
-    const stderrDecoder = new StringDecoder("utf8");
-    const child = spawn(process.execPath, [scriptPath], {
-      shell: false,
-      cwd,
-      env: statuslineChildEnvironment(sessionId),
-      detached: process.platform !== "win32",
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const cleanup = () => {
-      clearTimeout(timer);
-      clearTimeout(terminationTimer);
-    };
-    const requestTermination = (error) => {
-      if (!pendingError) pendingError = error;
-      if (terminating) return;
-      terminating = true;
-      child.stdout.pause();
-      child.stderr.pause();
-      terminationPromise = terminateProcessTree(child);
-      terminationTimer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        reject(pendingError);
-      }, MAX_TERMINATION_WAIT_MS);
-    };
-    const append = (stream, chunk) => {
-      childOutputBytes += chunk.length;
-      if (childOutputBytes > maxOutputBytes) {
-        requestTermination(new Error("statusline output exceeded limit"));
-        return;
-      }
-      if (stream === "stdout") stdout += stdoutDecoder.write(chunk);
-      else stderr += stderrDecoder.write(chunk);
-    };
-    child.stdout.on("data", (chunk) => append("stdout", chunk));
-    child.stderr.on("data", (chunk) => append("stderr", chunk));
-    child.once("error", (error) => requestTermination(error));
-    child.once("close", async (code, signal) => {
-      closed = true;
-      if (settled) return;
-      stdout += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      await terminationPromise;
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (pendingError) reject(pendingError);
-      else resolveResult({ stdout, stderr, code: code ?? -1, signal });
-    });
-    const timer = setTimeout(() => requestTermination(new Error(`statusline timed out after ${timeoutMs}ms`)), timeoutMs);
-    child.stdin.on("error", (error) => {
-      if (!closed && error?.code !== "EPIPE" && error?.code !== "ECONNRESET" && error?.code !== "EOF") {
-        requestTermination(error);
-      }
-    });
-    child.stdin.end(encoded);
-  });
-}
-
-function splitFooterLines(text) {
-  return String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter((line, index, lines) => {
-    return line.length > 0 || index < lines.length - 1;
-  }).filter((line, index, lines) => !(index === lines.length - 1 && line === ""));
-}
-
-function truncateFooterLine(line, width) {
-  if (!Number.isInteger(width) || width < 1 || line.length <= width) return line;
-  return line.slice(0, width);
-}
-
-const STATUSLINE_MODES = new Set(["full", "compact", "minimal", "none"]);
-
-/** Normalize AgentKit statusline mode; unknown values keep Pi's native footer. */
-export function normalizeStatuslineMode(value) {
-  if (typeof value !== "string") return "none";
-  const mode = value.trim().toLowerCase();
-  return STATUSLINE_MODES.has(mode) ? mode : "none";
-}
-
-/**
- * Resolve AgentKit statusline mode for Pi footer install.
- * Default is `none`: skip setFooter so Pi keeps its native footer.
- * AgentKit only takes over when the caller passes an explicit non-none mode.
- */
-export function resolveAgentKitStatuslineMode(options = {}) {
-  if (typeof options.statuslineMode === "string" && options.statuslineMode.trim()) {
-    return normalizeStatuslineMode(options.statuslineMode);
-  }
-  return "none";
-}
-
-let footerInstallOwner;
-
-export function watchFooterRegistration(ui) {
-  if (!ui || typeof ui.setFooter !== "function") return null;
-  if (ui[FOOTER_GUARD]) return ui[FOOTER_GUARD];
-  const original = ui.setFooter.bind(ui);
-  const state = { occupied: false, owner: undefined };
-  ui.setFooter = (factory) => {
-    if (factory) {
-      if (state.occupied && state.owner && state.owner !== footerInstallOwner) return;
-      state.occupied = true;
-      if (!state.owner) state.owner = footerInstallOwner || "foreign";
-    } else {
-      state.occupied = false;
-      state.owner = undefined;
-    }
-    return original(factory);
-  };
-  Object.defineProperty(ui, FOOTER_GUARD, { value: state, enumerable: false });
-  return state;
-}
-
-function createStatuslineFooter(ctx, scriptPath, tui, options) {
-  let lines = [];
-  let inflight = false;
-  const refresh = () => {
-    if (inflight) return;
-    inflight = true;
-    executeStatuslineScript(scriptPath, synthesizeClaudeStatuslinePayload(ctx), options)
-      .then((result) => {
-        lines = result?.code === 0 ? splitFooterLines(result.stdout) : [];
-        if (typeof tui?.requestRender === "function") tui.requestRender();
-      })
-      .catch(() => { lines = []; })
-      .finally(() => { inflight = false; });
-  };
-  refresh();
-  return {
-    render(width) { return lines.map((line) => truncateFooterLine(line, width)); },
-    invalidate() { refresh(); },
-    dispose() {},
-  };
-}
-
-export function installAgentKitStatuslineFooter(ctx, options = {}) {
-  if (!ctx || ctx.mode !== "tui") return { installed: false, reason: "not-tui" };
-  const mode = resolveAgentKitStatuslineMode({
-    ...options,
-    cwd: typeof options.cwd === "string" && options.cwd ? options.cwd : ctx.cwd,
-  });
-  if (mode === "none") return { installed: false, reason: "disabled" };
-  const ui = ctx.ui;
-  const state = watchFooterRegistration(ui);
-  if (!state) return { installed: false, reason: "no-setFooter" };
-  if (state.occupied && state.owner !== PI_KIT_FOOTER_OWNER) {
-    return { installed: false, reason: "foreign" };
-  }
-  let scriptPath = options.scriptPath || "";
-  if (!scriptPath && options.root) scriptPath = resolveOwnedStatuslineScript(options.root);
-  if (!scriptPath) return { installed: false, reason: "missing-script" };
-  if (options.root) {
-    try { scriptPath = containedStatuslinePath(options.root, scriptPath); }
-    catch { return { installed: false, reason: "unsafe-script" }; }
-  }
-  footerInstallOwner = PI_KIT_FOOTER_OWNER;
-  try {
-    ui.setFooter((tui) => createStatuslineFooter(ctx, scriptPath, tui, options));
-  } finally {
-    footerInstallOwner = undefined;
-  }
-  state.owner = PI_KIT_FOOTER_OWNER;
-  return { installed: true };
-}
-
-function scheduleStatuslineFooter(ctx, options) {
-  if (ctx?.mode !== "tui") return;
-  watchFooterRegistration(ctx.ui);
-  queueMicrotask(() => {
-    try { installAgentKitStatuslineFooter(ctx, options); } catch { /* footer is best-effort */ }
-  });
-}
-
 const ASK_OR_QUESTION_TOOL_ALIASES = new Set([
   "ask",
   "askuser",
@@ -1022,21 +754,11 @@ const MAX_RULE_INJECTION_CHARS = 40 * 1024;
 const OWNED_RULE_STEM = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MUTATING_RULE_TOOLS = new Set(["edit", "write"]);
 
-function kitNameFromExtensionRoot(root) {
-  const dirName = basename(extensionRoot(root));
-  if (!dirName.startsWith("agentkit-hooks-")) return "";
-  const kit = dirName.slice("agentkit-hooks-".length);
-  if (!kit || kit.includes("\0") || kit.includes("/") || kit.includes("\\") || kit.includes("..")) return "";
-  return kit;
+function kitNameFromExtensionRoot(_root) {
+  return "engineer";
 }
 
-function projectRulesDir(root) {
-  const extensionsDir = dirname(extensionRoot(root));
-  if (basename(extensionsDir) !== "extensions") return "";
-  const piDir = dirname(extensionsDir);
-  if (basename(piDir) !== ".pi") return "";
-  return join(piDir, "rules");
-}
+const PACKAGE_RULES_DIR = fileURLToPath(new URL("../../rules/", import.meta.url));
 
 export function isOwnedRuleFileName(kit, fileName) {
   if (typeof kit !== "string" || typeof fileName !== "string" || !kit || fileName.includes("\0")) return false;
@@ -1097,12 +819,14 @@ function inspectOwnedRuleFile(dir, fileName) {
   };
 }
 
-export function scanOwnedProjectRules(rootDir) {
+/**
+ * Scan one rules directory for owned `ak-<kit>-*.md` rule files. `limit` caps
+ * how many rules this directory may add so several directories share the
+ * MAX_RULE_FILES budget.
+ */
+export function scanOwnedRulesDir(dir, kit = kitNameFromExtensionRoot(), limit = MAX_RULE_FILES) {
   const empty = { rules: [], failures: [] };
-  const kit = kitNameFromExtensionRoot(rootDir);
-  if (!kit) return empty;
-  const dir = projectRulesDir(rootDir);
-  if (!dir) return empty;
+  if (!kit || !dir) return empty;
   let dirInfo;
   try { dirInfo = lstatSync(dir); } catch { return empty; }
   if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) return empty;
@@ -1110,17 +834,31 @@ export function scanOwnedProjectRules(rootDir) {
   try { entries = readdirSync(dir); } catch { return empty; }
   const rules = [];
   const failures = [];
-  for (const name of entries) {
+  for (const name of entries.sort()) {
     if (!isOwnedRuleFileName(kit, name)) continue;
-    if (rules.length >= MAX_RULE_FILES) {
+    if (rules.length >= limit) {
       failures.push({ fileName: name, reason: "too-many" });
       continue;
     }
-    const inspected = inspectOwnedRuleFile(dir, name);
+    const inspected = inspectOwnedRuleFile(resolve(dir), name);
     if (inspected.error) failures.push({ fileName: name, reason: inspected.error });
     else if (inspected.rule) rules.push(inspected.rule);
   }
   return { rules, failures };
+}
+
+/** Rules shipped with the package; loaded in every session. */
+export function scanOwnedPackageRules(dir = PACKAGE_RULES_DIR) {
+  return scanOwnedRulesDir(dir);
+}
+
+/**
+ * Project rules from `<cwd>/.pi/rules`, only for a trusted project: a clone
+ * must not be able to inject instructions on its own.
+ */
+export function scanOwnedProjectRules(cwd, trusted, limit = MAX_RULE_FILES) {
+  if (!trusted || typeof cwd !== "string" || !cwd) return { rules: [], failures: [] };
+  return scanOwnedRulesDir(join(cwd, ".pi", "rules"), kitNameFromExtensionRoot(), limit);
 }
 
 function globToRegExp(pattern) {
@@ -1198,11 +936,28 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   let pendingBytes = 0;
   let pendingLifecycle = [];
   let pendingLifecycleBytes = 0;
-  const scannedRules = scanOwnedProjectRules(root);
-  const ownedRules = scannedRules.rules;
-  const ruleLoadFailed = scannedRules.failures.length > 0;
+  const scannedRules = supplied.rulesDir === undefined ? scanOwnedPackageRules() : scanOwnedRulesDir(supplied.rulesDir);
+  const ownedRules = [...scannedRules.rules];
+  let ruleLoadFailed = scannedRules.failures.length > 0;
   const unconditionalRules = ownedRules.filter((rule) => rule.paths.length === 0);
   const scopedRules = ownedRules.filter((rule) => rule.paths.length > 0);
+  // Project rules need ctx.isProjectTrusted(), so they load on the first
+  // before_agent_start instead of at bridge creation.
+  let projectRulesLoaded = false;
+  const loadProjectRules = (ctx) => {
+    if (projectRulesLoaded) return;
+    projectRulesLoaded = true;
+    let trusted = false;
+    try { trusted = typeof ctx?.isProjectTrusted === "function" && ctx.isProjectTrusted() === true; } catch { trusted = false; }
+    const remaining = MAX_RULE_FILES - ownedRules.length;
+    const project = scanOwnedProjectRules(ctx?.cwd, trusted, Math.max(remaining, 0));
+    if (project.failures.length) ruleLoadFailed = true;
+    for (const rule of project.rules) {
+      if (ownedRules.some((item) => item.id === rule.id)) continue;
+      ownedRules.push(rule);
+      (rule.paths.length ? scopedRules : unconditionalRules).push(rule);
+    }
+  };
   const injectedRuleIds = new Map();
   const queuedScopedRules = new Map();
   const sessionRuleSet = (store, sessionId) => {
@@ -1356,13 +1111,13 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
       resetRulesOnCompact(ctx);
     });
   }
-  if (ownedRules.length) {
+  {
     pi.on("session_compact", (_event, ctx) => {
       resetRulesOnCompact(ctx);
     });
   }
 
-  if (config.hooks.PreToolUse?.length || scopedRules.length || ruleLoadFailed) {
+  {
     pi.on("tool_call", async (event, ctx) => {
       const toolName = String(event.toolName || "").toLowerCase();
       if (!TOOL_NAMES[toolName]) return;
@@ -1402,17 +1157,9 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
     });
   }
 
-  const statuslineOptions = {
-    root,
-    scriptPath: typeof supplied.statuslineScriptPath === "string" ? supplied.statuslineScriptPath : "",
-    statuslineMode: typeof supplied.statuslineMode === "string" ? supplied.statuslineMode : "",
-    timeoutMs,
-  };
-
   if (config.hooks.SessionStart?.length) {
     pi.on("session_start", async (event, ctx) => {
       scheduleAskUserRegistration(pi, ctx);
-      scheduleStatuslineFooter(ctx, statuslineOptions);
       let sessionId;
       try { sessionId = boundedSessionID(ctx.sessionManager.getSessionId()); } catch { return; }
       const payload = { ...basePayload("SessionStart", ctx, sessionId), source: sessionStartSource(event?.reason) };
@@ -1422,7 +1169,6 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   } else {
     pi.on("session_start", async (_event, ctx) => {
       scheduleAskUserRegistration(pi, ctx);
-      scheduleStatuslineFooter(ctx, statuslineOptions);
     });
   }
 
@@ -1452,8 +1198,9 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
     });
   }
 
-  if (config.hooks.UserPromptSubmit?.length || config.hooks.SessionStart?.length || config.hooks.Stop?.length || ownedRules.length) {
+  {
     pi.on("before_agent_start", (_event, ctx) => {
+      loadProjectRules(ctx);
       let sessionId;
       try { sessionId = boundedSessionID(ctx.sessionManager.getSessionId()); } catch { return; }
       const hookContent = consumeTurnContext(sessionId);
@@ -1477,7 +1224,26 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   }
 }
 
+const PACKAGE_AGENTS_DIR = fileURLToPath(new URL("../../agents/", import.meta.url));
+
+/** True while the AgentKit Pi runtime is still installed in the active profile. */
+function agentKitRuntimeInstalled() {
+  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+  return existsSync(join(agentDir, "extensions/agentkit-hooks-engineer"));
+}
+
 export default function agentKitHookExtension(pi) {
+  // Transition guard: never run a second hook bridge next to AgentKit's own.
+  if (agentKitRuntimeInstalled()) {
+    pi.on("session_start", (_event, ctx) => {
+      try { ctx.ui.notify("pi-light-kit disabled: AgentKit Pi runtime still installed", "warning"); } catch { /* best-effort */ }
+    });
+    return;
+  }
+  // Answer agent-directory queries so subagent discovery finds the kit agents.
+  pi.events.on("pi-light:agent-dirs:query", (query) => {
+    if (query && typeof query.reply === "function") query.reply(PACKAGE_AGENTS_DIR);
+  });
   try {
     createAgentKitHookBridge(pi);
   } catch {

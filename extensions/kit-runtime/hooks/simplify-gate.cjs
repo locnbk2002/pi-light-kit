@@ -167,7 +167,7 @@ function formatMessage(signals, breaches, severity) {
   return [
     `Unsimplified diff detected: ${breaches.join(', ')}.`,
     `Run code-simplifier on the modified files before ${noun}:`,
-    `  Task(subagent_type="code-simplifier", prompt="Simplify keeping behavior identical: <files>")`,
+    `  subagent(agent: "code-simplifier", task: "Simplify keeping behavior identical: <files>")`,
     `Bypass: set PI_KIT_SIMPLIFY_DISABLED=1 or reply 'force' to override.`
   ].join('\n');
 }

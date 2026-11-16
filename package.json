@@ -1,0 +1,10 @@
+{
+  "name": "pi-light-kit",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./extensions/kit-runtime/index.ts"],
+    "skills": ["./skills"]
+  }
+}
