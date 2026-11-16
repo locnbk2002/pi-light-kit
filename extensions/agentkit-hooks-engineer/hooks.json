@@ -1,0 +1,282 @@
+{
+  "version": 1,
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": [
+          "edit",
+          "write"
+        ],
+        "handlers": [
+          {
+            "id": "plan-format-kanban.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/plan-format-kanban.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "usage-quota-cache-refresh.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "agent-behavior-linter.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/agent-behavior-linter.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "precompact-capture.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/precompact-capture.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "agent-behavior-linter.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/agent-behavior-linter.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": [
+          "write"
+        ],
+        "handlers": [
+          {
+            "id": "descriptive-name.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/descriptive-name.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "read",
+          "write",
+          "edit",
+          "bash"
+        ],
+        "handlers": [
+          {
+            "id": "privacy-block.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/privacy-block.cjs"
+            ],
+            "failureMode": "closed"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "bash",
+          "read"
+        ],
+        "handlers": [
+          {
+            "id": "scout-block.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/scout-block.cjs"
+            ],
+            "failureMode": "closed"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "bash",
+          "read"
+        ],
+        "handlers": [
+          {
+            "id": "context-firewall.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/context-firewall.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "session-heartbeat.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "session-init.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/session-init.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "session-heartbeat.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "cook-after-plan-reminder.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/cook-after-plan-reminder.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "session-state.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/session-state.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "usage-quota-cache-refresh.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "agent-behavior-linter.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/agent-behavior-linter.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "secret-output-guardrail.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/secret-output-guardrail.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "dev-rules-reminder.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/dev-rules-reminder.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "simplify-gate.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/simplify-gate.cjs"
+            ],
+            "failureMode": "open"
+          },
+          {
+            "id": "session-heartbeat.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/session-heartbeat.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
+          "*"
+        ],
+        "handlers": [
+          {
+            "id": "usage-quota-cache-refresh.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/usage-quota-cache-refresh.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      }
+    ]
+  }
+}

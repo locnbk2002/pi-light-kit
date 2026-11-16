@@ -1,0 +1,15 @@
+# Scout-block patterns. A non-empty file REPLACES the hook's built-in defaults,
+# so the defaults are restated here; node_modules is allowlisted (user request 2026-11-08).
+node_modules
+dist
+build
+.next
+.nuxt
+__pycache__
+.venv
+venv
+vendor
+target
+.git
+coverage
+!node_modules
