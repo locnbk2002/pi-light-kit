@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
@@ -1236,50 +1236,71 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
 }
 
 const requireCjs = createRequire(import.meta.url);
+const SELF_IMPROVE_LIFECYCLE = fileURLToPath(new URL("./self-improve/self-improve-lifecycle.cjs", import.meta.url));
+const SELF_IMPROVE_JOB_VARIABLE = "PI_KIT_SELF_IMPROVE_JOB";
+const SELF_IMPROVE_NUDGE_TIMEOUT_MS = 5000;
+const MAX_NUDGE_LINE_CHARS = 600;
 
 /**
  * Skill self-improve: record content-free skill events when a session ends
  * (subagent sessions too), nudge once at session start, and serve the
- * /self-improve command. Off until the user enables it; every failure is
- * silent because none of it may delay or break a session.
+ * /self-improve command. Off until the user enables it.
+ *
+ * A session start or end only reads the small consent setting and starts a
+ * short process (self-improve-lifecycle.cjs). The transcript, the screening
+ * and the store lock are that process's work, so none of it can delay or
+ * break the session. Every failure is silent.
  */
 export function registerSkillSelfImprove(pi, supplied = {}) {
-  const env = supplied.env || process.env;
-  let screening;
+  const environment = supplied.env || process.env;
+  let store;
   let cli;
   try {
-    screening = requireCjs("./self-improve/self-improve-screening.cjs");
+    store = requireCjs("./self-improve/self-improve-store.cjs");
     cli = requireCjs("./self-improve/self-improve-cli.cjs");
   } catch {
     return;
   }
-  const isSubagent = () => Boolean(env.PI_SUBAGENT_ID);
+  const isSubagent = () => Boolean(environment.PI_SUBAGENT_ID);
+  const consented = (cwd) => store.readConsent({ cwd, env: environment }).enabled;
+  const jobEnvironment = (job) => ({ ...environment, [SELF_IMPROVE_JOB_VARIABLE]: JSON.stringify(job) });
   pi.on("session_shutdown", (_event, ctx) => {
     try {
-      screening.recordSessionFile({
-        file: ctx.sessionManager.getSessionFile(),
-        sessionId: ctx.sessionManager.getSessionId(),
-        cwd: ctx.cwd,
-        sessionKind: isSubagent() ? "subagent" : "main",
-        env,
+      if (!consented(ctx.cwd)) return;
+      const file = ctx.sessionManager.getSessionFile();
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (typeof file !== "string" || !file || typeof sessionId !== "string" || !sessionId) return;
+      const job = { mode: "record", file, sessionId, cwd: ctx.cwd, sessionKind: isSubagent() ? "subagent" : "main" };
+      // Detached: the recorder outlives a session that is quitting.
+      const child = spawn(process.execPath, [SELF_IMPROVE_LIFECYCLE], {
+        detached: true, stdio: "ignore", windowsHide: true, env: jobEnvironment(job),
       });
+      child.on("error", () => { /* best-effort */ });
+      child.unref();
     } catch { /* best-effort */ }
   });
   pi.on("session_start", (_event, ctx) => {
-    // A child session has no user to nudge, and a headless run has no place to show it.
-    if (isSubagent() || !ctx?.hasUI) return;
     try {
-      const nudge = screening.pendingNudge({ cwd: ctx.cwd, env });
-      if (!nudge) return;
-      ctx.ui.notify(nudge.line, "info");
-      nudge.markShown();
+      // A child session has no user to nudge, and a headless run has no place to show it.
+      if (isSubagent() || !ctx?.hasUI || !consented(ctx.cwd)) return;
+      execFile(process.execPath, [SELF_IMPROVE_LIFECYCLE], {
+        env: jobEnvironment({ mode: "nudge", cwd: ctx.cwd }), timeout: SELF_IMPROVE_NUDGE_TIMEOUT_MS,
+        maxBuffer: 16 * 1024, windowsHide: true, encoding: "utf8",
+      }, (error, stdout) => {
+        try {
+          if (error) return;
+          const line = JSON.parse(stdout).line;
+          if (typeof line !== "string" || !line || line.length > MAX_NUDGE_LINE_CHARS || /[\r\n]/.test(line)) return;
+          ctx.ui.notify(line, "info");
+        } catch { /* best-effort */ }
+      });
     } catch { /* best-effort */ }
   });
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("self-improve", {
       description: "Skill self-improve: enable | disable | status | history | evidence | review",
       handler: async (args, ctx) => {
-        const result = cli.run(cli.splitArguments(args), { cwd: ctx.cwd, env });
+        const result = cli.run(cli.splitArguments(args), { cwd: ctx.cwd, env: environment });
         if (ctx?.hasUI) ctx.ui.notify(result.text, result.code === 0 ? "info" : "error");
         else process.stdout.write(`${result.text}\n`);
       },

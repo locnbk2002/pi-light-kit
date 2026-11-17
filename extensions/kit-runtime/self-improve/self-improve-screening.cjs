@@ -6,13 +6,12 @@
  *
  * No model runs here and nothing is changed in a skill. A skill qualifies on
  * one strong signal, or on the same weak fingerprint in at least two sessions,
- * within the last seven days, for a digest that is still installed.
+ * within the last seven days, for a digest that is still installed where the
+ * session loaded it.
  */
 
 const crypto = require('crypto');
-const os = require('os');
-const path = require('path');
-const { DOGFOOD_SKILL_ID, SKILL_ID, extractSessionEvents, sessionRef, skillDigest } = require('./self-improve-events.cjs');
+const { DOGFOOD_SKILL_ID, extractSessionEvents, sessionRef, skillDigest, skillVersionKey } = require('./self-improve-events.cjs');
 const store = require('./self-improve-store.cjs');
 
 const WINDOW_DAYS = 7;
@@ -22,30 +21,6 @@ const MAX_COMMAND_EVENT_IDS = 8;
 const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 const DEFAULT_DEFER_DAYS = 14;
 const DECISIONS = Object.freeze(['approve', 'reject', 'defer']);
-const PACKAGE_SKILLS_DIR = path.join(__dirname, '..', '..', '..', 'skills');
-
-function agentDirectory(env) {
-  return path.resolve(env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent'));
-}
-
-/** Directories a skill named in an event can be installed in. */
-function skillRoots(cwd, env = process.env) {
-  const roots = [PACKAGE_SKILLS_DIR, path.join(agentDirectory(env), 'skills'), path.join(os.homedir(), '.agents', 'skills')];
-  const project = new Set([path.resolve(cwd || process.cwd()), store.projectDirectory(cwd)]);
-  for (const dir of project) roots.push(path.join(dir, '.pi', 'skills'), path.join(dir, '.agents', 'skills'));
-  return [...new Set(roots)];
-}
-
-/** Digests of every installed copy of `skillId`. */
-function installedDigests(skillId, roots) {
-  const digests = new Set();
-  if (!SKILL_ID.test(skillId)) return digests;
-  for (const root of roots) {
-    const digest = skillDigest(path.join(root, skillId, 'SKILL.md'));
-    if (digest !== 'unresolved') digests.add(digest);
-  }
-  return digests;
-}
 
 function candidateKey(skillId, digest, fingerprints) {
   return crypto.createHash('sha256').update([skillId, digest, ...fingerprints].join('\0')).digest('hex').slice(0, 16);
@@ -57,17 +32,19 @@ function reviewCommand(skillId, eventIds) {
 
 /** The stored decision that still applies to `candidate`, or null. */
 function activeDecision(review, candidate, now) {
-  const entry = review.skills[candidate.skill];
+  const entry = Object.prototype.hasOwnProperty.call(review.skills, candidate.skill) ? review.skills[candidate.skill] : null;
   if (!entry || typeof entry !== 'object' || !DECISIONS.includes(entry.decision)) return null;
   if (entry.decision === 'defer') {
     const until = Date.parse(entry.until);
-    return !Number.isNaN(until) && until > now.getTime() ? { decision: 'defer', until: entry.until } : null;
+    return !Number.isNaN(until) && until > now.getTime() ? { decision: 'defer', until: new Date(until).toISOString() } : null;
   }
   return entry.digest === candidate.digest ? { decision: entry.decision } : null;
 }
 
 /**
- * Skills whose recent events crossed the threshold.
+ * Skills whose recent events crossed the threshold. An event counts only when
+ * its digest is resolved and the skill file the session loaded still has it,
+ * so a removed, replaced or edited skill never qualifies on old trouble.
  * @returns {object[]} candidates, most recently troubled first
  */
 function screen(options = {}) {
@@ -75,22 +52,20 @@ function screen(options = {}) {
   const now = options.now || new Date();
   const events = options.events || store.readEvents(env).events;
   const review = options.review || store.readState(env, 'review');
-  const roots = skillRoots(options.cwd, env);
+  const locations = store.readState(env, 'locations').files;
   const cutoff = now.getTime() - WINDOW_DAYS * store.DAY_MS;
-  const groups = new Map(); // "skill\0digest" -> events
+  const groups = new Map(); // "<skill>@<digest>" -> events
   for (const event of events) {
-    if (Date.parse(event.recorded_at) < cutoff || event.signal.strength === 'observation') continue;
-    const key = `${event.skill.id}\0${event.skill.digest}`;
+    if (Date.parse(event.recorded_at) < cutoff || event.signal.strength === 'observation' || event.skill.digest === 'unresolved') continue;
+    const key = skillVersionKey(event.skill.id, event.skill.digest);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(event);
   }
-  const installed = new Map();
   const candidates = [];
-  for (const group of groups.values()) {
+  for (const [versionKey, group] of groups) {
     const { id, digest } = group[0].skill;
-    if (!installed.has(id)) installed.set(id, installedDigests(id, roots));
-    const current = installed.get(id);
-    if (digest !== 'unresolved' && current.size > 0 && !current.has(digest)) continue;
+    const file = Object.prototype.hasOwnProperty.call(locations, versionKey) ? locations[versionKey] : null;
+    if (typeof file !== 'string' || skillDigest(file) !== digest) continue;
     const byFingerprint = new Map();
     for (const event of group) {
       if (!byFingerprint.has(event.fingerprint)) byFingerprint.set(event.fingerprint, []);
@@ -126,27 +101,31 @@ function screen(options = {}) {
 }
 
 /**
- * The session-start nudge: up to three screened skills that have no decision
- * and were not shown before at this digest and set of reasons.
- * @returns {{ line: string, skills: string[], markShown: () => void } | null}
+ * Claim the session-start nudge: up to three screened skills that have no
+ * decision and were not claimed before at this digest and set of reasons.
+ * The claim is written under the store lock before the line is returned, so
+ * two sessions starting together cannot both show one finding. A claimed
+ * finding that then fails to display stays visible in `status`.
+ * @param {{ cwd?: string, env?: object, now?: Date, wait?: boolean }} [options]
+ * @returns {{ line: string, skills: string[] } | null}
  */
-function pendingNudge(options = {}) {
+function claimNudge(options = {}) {
   const env = options.env || process.env;
   if (!store.readConsent({ cwd: options.cwd, env }).enabled) return null;
-  const shown = store.readState(env, 'nudge').shown;
-  const fresh = screen(options).filter((candidate) => !candidate.decision && shown[candidate.skill] !== candidate.key)
-    .slice(0, MAX_NUDGE_SKILLS);
-  if (!fresh.length) return null;
-  const skills = fresh.map((candidate) => candidate.skill);
+  let claimed = [];
+  const outcome = store.updateState(env, 'nudge', (state) => {
+    claimed = screen(options)
+      .filter((candidate) => !candidate.decision && state.shown[candidate.skill] !== candidate.key)
+      .slice(0, MAX_NUDGE_SKILLS);
+    if (!claimed.length) return null;
+    for (const candidate of claimed) state.shown[candidate.skill] = candidate.key;
+    return state;
+  }, { wait: options.wait });
+  if (!outcome.ok || !claimed.length) return null;
+  const skills = claimed.map((candidate) => candidate.skill);
   return {
     line: `Skill self-improve: ${skills.join(', ')} ${skills.length === 1 ? 'has' : 'have'} recurring trouble worth a review. Run /self-improve status for the review command.`,
     skills,
-    markShown() {
-      store.updateState(env, 'nudge', (state) => {
-        for (const candidate of fresh) state.shown[candidate.skill] = candidate.key;
-        return state;
-      });
-    },
   };
 }
 
@@ -164,7 +143,7 @@ function recordSessionFile(options) {
   const text = store.readRegularFile(options.file, MAX_SESSION_BYTES);
   if (text === null) return { ok: false, reason: 'no_session_file' };
   const now = options.now || new Date();
-  const events = extractSessionEvents({
+  const { events, skillFiles } = extractSessionEvents({
     lines: text.split('\n'),
     sessionId: options.sessionId,
     projectDir: store.projectDirectory(cwd),
@@ -173,14 +152,14 @@ function recordSessionFile(options) {
     now,
   });
   if (!events.length) return { ok: true, stored: 0 };
-  return store.replaceSessionEvents(env, sessionRef(options.sessionId), events, now);
+  return store.replaceSessionEvents(env, sessionRef(options.sessionId), events, skillFiles, now, { wait: options.wait });
 }
 
 /** Record a review decision for a screened skill; it also silences its nudge. */
 function decide(options) {
   const env = options.env || process.env;
   const now = options.now || new Date();
-  if (!DECISIONS.includes(options.decision)) throw new Error('unknown decision');
+  if (!DECISIONS.includes(options.decision)) throw new store.StoreError('unknown_decision');
   const candidate = screen({ ...options, env, now }).find((item) => item.skill === options.skill);
   if (!candidate) return { ok: false, reason: 'not_screened' };
   const entry = { decision: options.decision, digest: candidate.digest, key: candidate.key, decided_at: now.toISOString() };
@@ -200,9 +179,8 @@ module.exports = {
   DEFAULT_DEFER_DAYS,
   WEAK_SESSION_THRESHOLD,
   WINDOW_DAYS,
+  claimNudge,
   decide,
-  pendingNudge,
   recordSessionFile,
   screen,
-  skillRoots,
 };

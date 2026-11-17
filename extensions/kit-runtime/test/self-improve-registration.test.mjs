@@ -1,16 +1,26 @@
-// The extension wiring of skill self-improve: a session end records events for
-// main and subagent sessions alike, the nudge shows once and only to a user,
-// and /self-improve runs the shared commands.
+// The extension wiring of skill self-improve: a session end hands recording to
+// a separate process for main and subagent sessions alike, the nudge shows
+// once and only to a user, and /self-improve runs the shared commands.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { setTimeout as sleep } from "node:timers/promises";
 import { registerSkillSelfImprove } from "../index.ts";
 
 const require = createRequire(import.meta.url);
 const store = require("../self-improve/self-improve-store.cjs");
+
+async function until(condition, label) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (condition()) return;
+    await sleep(25);
+  }
+  assert.fail(`timed out waiting for ${label}`);
+}
 
 function fixture(t, extraEnvironment = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "self-improve-reg-")));
@@ -31,8 +41,14 @@ function fixture(t, extraEnvironment = {}) {
   const notes = [];
   const session = (id, hasUI = true) => {
     const file = path.join(root, `${id}.jsonl`);
-    const stamp = new Date().toISOString();
-    const entry = (message) => JSON.stringify({ type: "message", id: "e", parentId: null, timestamp: stamp, message });
+    // The session happens after the skill file was written.
+    const stamp = new Date(Date.now() + 60_000).toISOString();
+    let previous = null;
+    const entry = (message) => {
+      const line = JSON.stringify({ type: "message", id: `${id}-${previous}`, parentId: previous, timestamp: stamp, message });
+      previous = `${id}-${previous}`;
+      return line;
+    };
     fs.writeFileSync(file, [
       JSON.stringify({ type: "session", version: 3, id, timestamp: stamp, cwd: project }),
       entry({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "r", name: "read", arguments: { path: skillFile } }] }),
@@ -46,41 +62,65 @@ function fixture(t, extraEnvironment = {}) {
       sessionManager: { getSessionFile: () => file, getSessionId: () => id },
     };
   };
-  const emit = (name, ctx) => { for (const handler of handlers.get(name) || []) handler({}, ctx); };
+  const emit = (name, ctx) => {
+    const started = Date.now();
+    for (const handler of handlers.get(name) || []) handler({}, ctx);
+    return Date.now() - started;
+  };
   const storedKinds = () => store.readEvents(environment).events.map((event) => event.session_kind);
-  return { environment, emit, session, notes, commands, storedKinds };
+  return { environment, emit, session, notes, commands, storedKinds, stateDir: store.statePaths(environment).dir };
 }
 
 test("a session end records nothing until enabled, then records and nudges once", async (t) => {
   const fx = fixture(t);
   fx.emit("session_shutdown", fx.session("a"));
-  assert.deepEqual(fx.storedKinds(), []);
+  fx.emit("session_start", fx.session("a"));
+  await sleep(300);
+  assert.equal(fs.existsSync(fx.stateDir), false, "no process and no state while off");
 
   await fx.commands.get("self-improve").handler("enable", fx.session("cmd"));
   assert.match(fx.notes.pop().text, /is now on/);
   fx.emit("session_shutdown", fx.session("a"));
   fx.emit("session_shutdown", fx.session("b"));
+  await until(() => fx.storedKinds().length === 2, "both sessions recorded");
   assert.deepEqual(fx.storedKinds(), ["main", "main"]);
 
   fx.emit("session_start", fx.session("c", false));
+  await sleep(300);
   assert.equal(fx.notes.length, 0, "no nudge without a UI");
   fx.emit("session_start", fx.session("c"));
-  assert.match(fx.notes[0].text, /^Skill self-improve: demo-skill has recurring trouble/);
   fx.emit("session_start", fx.session("d"));
-  assert.equal(fx.notes.length, 1, "shown once");
+  await until(() => fx.notes.length >= 1, "the nudge");
+  await sleep(500);
+  assert.equal(fx.notes.length, 1, "two sessions starting together show one nudge");
+  assert.match(fx.notes[0].text, /^Skill self-improve: demo-skill has recurring trouble/);
 
   await fx.commands.get("self-improve").handler("nonsense", fx.session("cmd"));
   assert.equal(fx.notes.pop().level, "error");
 });
 
-test("a subagent session records its own events and is never nudged", (t) => {
+test("a subagent session records its own events and is never nudged", async (t) => {
   const fx = fixture(t, { PI_SUBAGENT_ID: "child-1" });
   store.writeConsent(true, fx.environment);
   fx.emit("session_shutdown", fx.session("a"));
   fx.emit("session_shutdown", fx.session("b"));
+  await until(() => fx.storedKinds().length === 2, "both child sessions recorded");
   assert.deepEqual(fx.storedKinds(), ["subagent", "subagent"]);
   fx.emit("session_start", fx.session("c"));
+  await sleep(500);
   assert.equal(fx.notes.length, 0);
+});
+
+test("the handlers return at once, even for a large session and a held store lock", async (t) => {
+  const fx = fixture(t);
+  store.writeConsent(true, fx.environment);
+  const ctx = fx.session("big");
+  fs.appendFileSync(ctx.sessionManager.getSessionFile(), `${JSON.stringify({ type: "custom", id: "pad", parentId: null, data: "x".repeat(1024 * 1024) })}\n`.repeat(24));
+  fs.mkdirSync(fx.stateDir, { recursive: true });
+  fs.writeFileSync(path.join(fx.stateDir, ".lock"), "");
+  assert.ok(fx.emit("session_shutdown", ctx) < 250, "shutdown does not read the transcript or wait for the lock");
+  assert.ok(fx.emit("session_start", ctx) < 250, "start does not screen or wait for the lock");
+  fs.rmSync(path.join(fx.stateDir, ".lock"));
 });
 
 test("a broken session manager never throws out of the handlers", (t) => {

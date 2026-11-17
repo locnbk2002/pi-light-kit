@@ -172,7 +172,44 @@ function callTargetsDirectory(args, skillDir) {
 }
 
 /**
+ * Digest of a skill file as the session loaded it. A file that changed after
+ * it was invoked is no longer what the session read, so its digest is
+ * `unresolved` instead of the digest of the newer content.
+ */
+function skillDigestAsOf(skillFile, invokedAt) {
+  if (!Number.isFinite(invokedAt)) return 'unresolved';
+  try {
+    const info = fs.statSync(skillFile);
+    if (Math.max(info.mtimeMs, info.ctimeMs) > invokedAt) return 'unresolved';
+  } catch {
+    return 'unresolved';
+  }
+  return skillDigest(skillFile);
+}
+
+const MAX_FAILED_CHAIN = 5000;
+
+/** True when `key` failed earlier on this conversation branch. */
+function failedOnBranch(failed, key) {
+  let steps = 0;
+  for (let node = failed; node && steps < MAX_FAILED_CHAIN; node = node.previous, steps += 1) {
+    if (node.key === key) return true;
+  }
+  return false;
+}
+
+/** `<skill id>@<digest>`: the key of a skill version in the location index. */
+function skillVersionKey(skillId, digest) {
+  return `${skillId}@${digest}`;
+}
+
+/**
  * Events of one finished session.
+ *
+ * A session file is a tree: an entry continues the branch of its `parentId`.
+ * The skill in force and the calls that already failed are therefore tracked
+ * per branch, so trouble on one branch is never charged to a skill that was
+ * only invoked on another.
  *
  * @param {object} input
  * @param {string[]} input.lines raw JSONL lines of the session file, in order
@@ -181,29 +218,34 @@ function callTargetsDirectory(args, skillDir) {
  * @param {string} input.cwd directory relative skill paths resolve against
  * @param {'main'|'subagent'} input.sessionKind
  * @param {Date} [input.now]
- * @returns {object[]} one event per invoked skill and signal category
+ * @returns {{ events: object[], skillFiles: Map<string, string> }} one event per
+ *   invoked skill and signal category, and where each resolved skill version is
+ *   installed (kept beside the events, never inside one)
  */
 function extractSessionEvents(input) {
   const { lines, sessionId, projectDir, cwd } = input;
   const sessionKind = SESSION_KINDS.includes(input.sessionKind) ? input.sessionKind : 'main';
   const recordedAt = (input.now || new Date()).toISOString();
-  const skills = new Map(); // id -> { id, file, dir, signals: Map<"type\0class", { count, refs }> }
-  const calls = new Map(); // toolCallId -> { key, name, args, skillId, counted }
-  const failedKeys = new Set();
-  let active = null;
+  const skills = new Map(); // id -> { id, file, dir, invokedAt, signals: Map<"type\0class", { count, refs }> }
+  const calls = new Map(); // toolCallId -> { key, name, args, skillId }
+  const states = new Map(); // entry id -> { skillId, failed }
+  const root = Object.freeze({ skillId: null, failed: null });
+  let previous = root;
   let sessionStart = Number.NaN;
   let lastAssistant = null;
 
-  const invoke = (resolved) => {
-    if (!resolved) return;
+  const invoke = (resolved, time) => {
+    if (!resolved) return null;
     let skill = skills.get(resolved.id);
     if (!skill) {
-      skill = { id: resolved.id, file: resolved.file, dir: path.dirname(resolved.file), signals: new Map() };
+      skill = { id: resolved.id, file: resolved.file, dir: path.dirname(resolved.file), invokedAt: Number.NaN, signals: new Map() };
       skills.set(resolved.id, skill);
     }
-    active = skill;
+    if (Number.isFinite(time) && !(skill.invokedAt <= time)) skill.invokedAt = time;
+    return skill;
   };
-  const addSignal = (skill, type, errorClass, ref) => {
+  const addSignal = (skillId, type, errorClass, ref) => {
+    const skill = skillId ? skills.get(skillId) : null;
     if (!skill) return;
     const key = `${type}\0${errorClass}`;
     let signal = skill.signals.get(key);
@@ -226,72 +268,77 @@ function extractSessionEvents(input) {
       if (Number.isNaN(sessionStart)) sessionStart = Date.parse(entry.timestamp);
       continue;
     }
-    if (entry.type !== 'message' || !isPlainObject(entry.message)) continue;
-    const message = entry.message;
+    let state = previous;
+    if (entry.parentId === null) state = root;
+    else if (typeof entry.parentId === 'string' && states.has(entry.parentId)) state = states.get(entry.parentId);
+    const message = entry.type === 'message' && isPlainObject(entry.message) ? entry.message : null;
     // A fork or a context-inheriting child copies its parent's history. Skill
     // invocations in that history still say which skill is in force, but its
     // trouble belongs to the parent session and is not counted twice.
     const entryTime = Date.parse(entry.timestamp);
     const inherited = !Number.isNaN(sessionStart) && !Number.isNaN(entryTime) && entryTime < sessionStart;
 
-    if (message.role === 'user') {
+    if (message && message.role === 'user') {
       const tag = SKILL_TAG.exec(messageText(message.content).slice(0, 8192));
-      if (tag) invoke(resolveSkillFile(tag[1], cwd));
-      continue;
-    }
-    if (message.role === 'assistant') {
+      const skill = tag ? invoke(resolveSkillFile(tag[1], cwd), entryTime) : null;
+      if (skill) state = { ...state, skillId: skill.id };
+    } else if (message && message.role === 'assistant') {
       const blocks = Array.isArray(message.content) ? message.content : [];
       for (const block of blocks) {
         if (!isPlainObject(block) || block.type !== 'toolCall') continue;
         const name = String(block.name || '').toLowerCase();
         const args = isPlainObject(block.arguments) ? block.arguments : {};
-        if (name === 'read') invoke(resolveSkillFile(args.path || args.file_path, cwd));
+        const skill = name === 'read' ? invoke(resolveSkillFile(args.path || args.file_path, cwd), entryTime) : null;
+        if (skill) state = { ...state, skillId: skill.id };
         let key;
         try { key = shortHash(`${name}\0${JSON.stringify(args)}`); } catch { key = null; }
-        if (typeof block.id === 'string') calls.set(block.id, { key, name, args, skillId: active ? active.id : null });
-        if (key && failedKeys.has(key) && !inherited) {
-          addSignal(active, 'retry', 'repeated_call', { kind: 'tool_call', line, tool: safeToolName(name) });
+        if (typeof block.id === 'string') calls.set(block.id, { key, name, args, skillId: state.skillId });
+        if (key && !inherited && failedOnBranch(state.failed, key)) {
+          addSignal(state.skillId, 'retry', 'repeated_call', { kind: 'tool_call', line, tool: safeToolName(name) });
         }
       }
       if (!inherited) {
-        lastAssistant = { stopReason: message.stopReason, line, skill: active };
-        if (message.stopReason === 'aborted') addSignal(active, 'user_interrupt', 'aborted', { kind: 'assistant', line, tool: null });
+        lastAssistant = { stopReason: message.stopReason, line, skillId: state.skillId };
+        if (message.stopReason === 'aborted') addSignal(state.skillId, 'user_interrupt', 'aborted', { kind: 'assistant', line, tool: null });
       }
-      continue;
-    }
-    if (message.role === 'toolResult' && message.isError === true) {
+    } else if (message && message.role === 'toolResult' && message.isError === true) {
       const call = calls.get(message.toolCallId);
-      if (call && call.key) failedKeys.add(call.key);
-      if (inherited) continue;
-      const name = String(message.toolName || (call && call.name) || '').toLowerCase();
-      const ref = { kind: 'tool_result', line, tool: safeToolName(name) };
-      let [type, errorClass] = classifyToolError(name, messageText(message.content).slice(0, 4096));
-      let owner = call && call.skillId ? skills.get(call.skillId) : active;
-      if (type === 'tool_error' && call) {
-        for (const skill of skills.values()) {
-          if (callTargetsDirectory(call.args, skill.dir)) {
-            owner = skill;
-            errorClass = 'skill_resource';
-            break;
+      if (call && call.key) state = { ...state, failed: { key: call.key, previous: state.failed } };
+      if (!inherited) {
+        const name = String(message.toolName || (call && call.name) || '').toLowerCase();
+        const ref = { kind: 'tool_result', line, tool: safeToolName(name) };
+        let [type, errorClass] = classifyToolError(name, messageText(message.content).slice(0, 4096));
+        let owner = call ? call.skillId : state.skillId;
+        if (type === 'tool_error' && call) {
+          for (const skill of skills.values()) {
+            if (callTargetsDirectory(call.args, skill.dir)) {
+              owner = skill.id;
+              errorClass = 'skill_resource';
+              break;
+            }
           }
         }
+        addSignal(owner, type, errorClass, ref);
       }
-      addSignal(owner, type, errorClass, ref);
     }
+    if (typeof entry.id === 'string') states.set(entry.id, state);
+    previous = state;
   }
 
   if (lastAssistant && lastAssistant.stopReason === 'error') {
-    addSignal(lastAssistant.skill, 'task_failure', 'model_error', { kind: 'assistant', line: lastAssistant.line, tool: null });
+    addSignal(lastAssistant.skillId, 'task_failure', 'model_error', { kind: 'assistant', line: lastAssistant.line, tool: null });
   } else if (lastAssistant && lastAssistant.stopReason === 'length') {
-    addSignal(lastAssistant.skill, 'task_failure', 'output_limit', { kind: 'assistant', line: lastAssistant.line, tool: null });
+    addSignal(lastAssistant.skillId, 'task_failure', 'output_limit', { kind: 'assistant', line: lastAssistant.line, tool: null });
   }
 
   const sessionReference = sessionRef(sessionId);
   const projectReference = projectRef(projectDir);
   const dogfoodRan = skills.has(DOGFOOD_SKILL_ID);
   const events = [];
+  const skillFiles = new Map();
   for (const skill of skills.values()) {
-    const digest = skillDigest(skill.file);
+    const digest = skillDigestAsOf(skill.file, skill.invokedAt);
+    if (digest !== 'unresolved') skillFiles.set(skillVersionKey(skill.id, digest), skill.file);
     const signals = [...skill.signals.values()];
     if (dogfoodRan && skill.id !== DOGFOOD_SKILL_ID) signals.push({ type: 'explicit_dogfood', errorClass: 'none', count: 1, refs: [] });
     if (!signals.length) signals.push({ type: 'none', errorClass: 'none', count: 0, refs: [] });
@@ -312,7 +359,7 @@ function extractSessionEvents(input) {
       });
     }
   }
-  return events;
+  return { events, skillFiles };
 }
 
 module.exports = {
@@ -328,4 +375,5 @@ module.exports = {
   sessionRef,
   shortHash,
   skillDigest,
+  skillVersionKey,
 };
