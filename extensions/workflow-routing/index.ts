@@ -23,11 +23,17 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   // dispatch whose accepted input holds the current request.
   let pending: { dispatchId: string; text: string; source: string } | undefined;
   let activeDispatchId: string | undefined;
+  // Between session_shutdown and the next session_start no preflight signal is followed.
+  let shutDown = false;
 
-  function revoke(ctx: ExtensionContext): void {
+  /** The one revocation routine for every boundary: no request, route, pending input or active dispatch survives. */
+  function discard(): void {
     pending = undefined;
     activeDispatchId = undefined;
     policy.reset();
+  }
+  function revoke(ctx: ExtensionContext): void {
+    discard();
     update(ctx);
   }
   function update(ctx: ExtensionContext): void {
@@ -95,7 +101,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   // pending input's dispatch id binds or drops it; stale, unknown and duplicate outcomes do nothing.
   const onSignal = (handle: (signal: InputSignal & { ctx: ExtensionContext }) => void) => (data: unknown) => {
     const signal = parseInputSignal(data);
-    if (!signal) return;
+    if (!signal || shutDown) return;
     try { handle(signal as InputSignal & { ctx: ExtensionContext }); } catch { revoke(signal.ctx as ExtensionContext); }
   };
   pi.events.on(INPUT_RECEIVED, onSignal(signal => {
@@ -138,8 +144,13 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   pi.on('agent_settled', (_event, ctx) => revoke(ctx));
   pi.on('session_tree', (_event, ctx) => revoke(ctx));
   pi.on('session_start', (_event, ctx) => {
+    shutDown = false;
     queuedBindingId = undefined;
     revoke(ctx);
   });
-  pi.on('session_shutdown', () => { policy.reset(); });
+  // Teardown without a status refresh; outcomes of inputs dispatched before it are ignored.
+  pi.on('session_shutdown', () => {
+    shutDown = true;
+    discard();
+  });
 }

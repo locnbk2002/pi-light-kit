@@ -403,6 +403,25 @@ test('with pi-light preflight: outcomes apply only to the input with their dispa
   assert.equal(steerBindings(harness).length, 1);
 });
 
+test('with pi-light preflight: every session boundary drops a pending input and an active dispatch', async () => {
+  for (const boundary of ['agent_settled', 'session_start', 'session_tree', 'session_shutdown']) {
+    const harness = extensionHarness();
+    const signal = preflight(harness);
+    (harness.ctx as { isIdle: () => boolean }).isIdle = () => false;
+    signal(INPUT_RECEIVED, 'Active.', 'rpc', 'steer');
+    signal(INPUT_ACCEPTED, 'Active.', 'rpc', 'steer');
+    const [active] = steerBindings(harness);
+    signal(INPUT_RECEIVED, 'Pending.', 'rpc', 'steer');
+    await harness.event(boundary, { reason: 'new' });
+    signal(INPUT_ACCEPTED, 'Pending.', 'rpc', 'steer');
+    signal(INPUT_ACCEPTED, 'Active.', 'rpc', 'steer');
+    assert.deepEqual(steerBindings(harness), [active], `${boundary}: nothing is published after the boundary`);
+    await assert.rejects(harness.route({ intent: 'implement', requestId: active, requestQuote: 'Active.', scope: 'x' }), /missing or stale/, boundary);
+    const run = await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }) as { message: { content: string } };
+    assert.match(run.message.content, /no current human request binding/, boundary);
+  }
+});
+
 test('with pi-light preflight: a /plan preference survives the pending phase and applies to the accepted input', async () => {
   const harness = extensionHarness();
   const signal = preflight(harness);
