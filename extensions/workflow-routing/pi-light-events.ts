@@ -63,14 +63,17 @@ export function queryModels(events: EventBus, ctx: unknown): PiLightModels | und
 // Input preflight. pi-light selects the controller for every input and drops the input (returns
 // `handled`) when it cannot; Pi then calls no later input handler. While pi-light drives this
 // preflight, binding follows its signals instead of the workflow's own input handler, in either
-// load order: `received` (sent before the asynchronous selection) captures the input and revokes
-// earlier authority, `accepted` publishes the steer binding, `handled` revokes everything.
+// load order: `received` (sent before the asynchronous selection) revokes earlier authority and
+// holds the input as pending, without authority; `accepted` binds it; `handled` drops it. Inputs can
+// overlap, so every signal carries the opaque dispatch id of its input and an outcome applies only
+// to the input with that id.
 export const INPUT_PREFLIGHT_QUERY = 'pi-light:input:query';
 export const INPUT_RECEIVED = 'pi-light:input:received';
 export const INPUT_ACCEPTED = 'pi-light:input:accepted';
 export const INPUT_HANDLED = 'pi-light:input:handled';
 
 export interface InputSignal {
+  dispatchId: string;
   text: string;
   source: string;
   streamingBehavior?: string;
@@ -90,8 +93,9 @@ export function piLightDrivesInput(events: EventBus): boolean {
 export function parseInputSignal(value: unknown): InputSignal | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const signal = value as Record<string, unknown>;
+  if (typeof signal.dispatchId !== 'string' || !signal.dispatchId || signal.dispatchId.length > 100) return undefined;
   if (typeof signal.text !== 'string' || typeof signal.source !== 'string' || !signal.ctx || typeof signal.ctx !== 'object') return undefined;
   if (signal.streamingBehavior !== undefined && typeof signal.streamingBehavior !== 'string') return undefined;
-  return { text: signal.text, source: signal.source, ctx: signal.ctx,
+  return { dispatchId: signal.dispatchId, text: signal.text, source: signal.source, ctx: signal.ctx,
     ...(signal.streamingBehavior !== undefined ? { streamingBehavior: signal.streamingBehavior } : {}) };
 }

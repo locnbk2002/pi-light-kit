@@ -28,6 +28,12 @@ export class ControllerPolicy {
     this.route = undefined;
     this.mode = mode;
   }
+  /** Drop current authority but keep a pending stage preference for the next captured input. */
+  revoke(): void {
+    this.request = undefined;
+    this.route = undefined;
+    this.mode = this.nextMode ?? 'auto';
+  }
   captureInput(text: string, source: string): void {
     const preference = this.nextMode;
     this.reset(preference ?? 'auto');

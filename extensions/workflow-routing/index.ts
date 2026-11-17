@@ -19,8 +19,14 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   const personalPolicy = skillBody(readFileSync(SKILL_URL, 'utf8'));
   const policy = new ControllerPolicy();
   let queuedBindingId: string | undefined;
+  // pi-light's input preflight: the received input awaiting its outcome (no authority yet), and the
+  // dispatch whose accepted input holds the current request.
+  let pending: { dispatchId: string; text: string; source: string } | undefined;
+  let activeDispatchId: string | undefined;
 
   function revoke(ctx: ExtensionContext): void {
+    pending = undefined;
+    activeDispatchId = undefined;
     policy.reset();
     update(ctx);
   }
@@ -84,16 +90,31 @@ export default function workflowRouting(pi: ExtensionAPI): void {
       queuedBindingId = policy.request.id;
     }
   }
-  // With pi-light, follow its input preflight: capture (and revoke) before its asynchronous
-  // controller selection, bind only an accepted input, and revoke when it drops the input.
+  // With pi-light, follow its input preflight. Receipt revokes earlier authority at once, before the
+  // asynchronous controller selection, and holds the input as pending. Only the outcome carrying the
+  // pending input's dispatch id binds or drops it; stale, unknown and duplicate outcomes do nothing.
   const onSignal = (handle: (signal: InputSignal & { ctx: ExtensionContext }) => void) => (data: unknown) => {
     const signal = parseInputSignal(data);
     if (!signal) return;
-    try { handle(signal as InputSignal & { ctx: ExtensionContext }); } catch { policy.reset(); }
+    try { handle(signal as InputSignal & { ctx: ExtensionContext }); } catch { revoke(signal.ctx as ExtensionContext); }
   };
-  pi.events.on(INPUT_RECEIVED, onSignal(signal => capture(signal.text, signal.source, signal.ctx)));
-  pi.events.on(INPUT_ACCEPTED, onSignal(signal => publishSteerBinding(signal.streamingBehavior, signal.ctx)));
-  pi.events.on(INPUT_HANDLED, onSignal(signal => revoke(signal.ctx)));
+  pi.events.on(INPUT_RECEIVED, onSignal(signal => {
+    pending = { dispatchId: signal.dispatchId, text: signal.text, source: signal.source };
+    activeDispatchId = undefined;
+    policy.revoke();
+    update(signal.ctx);
+  }));
+  pi.events.on(INPUT_ACCEPTED, onSignal(signal => {
+    if (pending?.dispatchId !== signal.dispatchId) return;
+    const input = pending;
+    pending = undefined;
+    capture(input.text, input.source, signal.ctx);
+    activeDispatchId = policy.request ? input.dispatchId : undefined;
+    publishSteerBinding(signal.streamingBehavior, signal.ctx);
+  }));
+  pi.events.on(INPUT_HANDLED, onSignal(signal => {
+    if (pending?.dispatchId === signal.dispatchId || activeDispatchId === signal.dispatchId) revoke(signal.ctx);
+  }));
   pi.on('input', (event, ctx) => {
     if (!piLightDrivesInput(pi.events)) {
       capture(event.text, event.source, ctx);

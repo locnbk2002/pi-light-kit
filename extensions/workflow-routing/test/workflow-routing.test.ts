@@ -295,8 +295,9 @@ test('the effort-judge instruction is pi-light\'s own section, never part of loc
 /** A stand-in for pi-light's input preflight on the shared bus, driving the registered real handlers. */
 function preflight(harness: Harness) {
   harness.bus.on(INPUT_PREFLIGHT_QUERY, data => (data as { reply(value: unknown): void }).reply(true));
-  return (channel: string, text: string, source = 'rpc', streamingBehavior?: string) =>
-    harness.bus.emit(channel, { text, source, ctx: harness.ctx, ...(streamingBehavior ? { streamingBehavior } : {}) });
+  // Each input's signals share one dispatch id; by default it is derived from the text.
+  return (channel: string, text: string, source = 'rpc', streamingBehavior?: string, dispatchId = `dispatch:${text}`) =>
+    harness.bus.emit(channel, { dispatchId, text, source, ctx: harness.ctx, ...(streamingBehavior ? { streamingBehavior } : {}) });
 }
 const steerBindings = (harness: Harness) => harness.sentRecords.filter(r => (r.options as { deliverAs?: string }).deliverAs === 'steer')
   .map(r => (r.message as { details: { requestId: string } }).details.requestId);
@@ -349,6 +350,82 @@ test('with pi-light preflight: the received input is bound once when accepted', 
   await assert.rejects(harness.route({ intent: 'implement', requestId: steerBindings(harness)[0], requestQuote: 'Explain.', scope: 'x' }), /missing or stale/);
 });
 
+test('with pi-light preflight: a pending input has no authority until its own acceptance', async () => {
+  const harness = extensionHarness();
+  const signal = preflight(harness);
+  signal(INPUT_RECEIVED, 'Implement hello.txt.', 'interactive');
+  const pendingRun = await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }) as { message: { content: string } };
+  assert.match(pendingRun.message.content, /no current human request binding/, 'a pending input is never exposed as a binding');
+  await assert.rejects(harness.route({ intent: 'implement', requestId: 'dispatch:Implement hello.txt.', requestQuote: 'Implement hello.txt.', scope: 'x' }), /missing or stale/,
+    'the dispatch id is not a request id');
+  signal(INPUT_ACCEPTED, 'Implement hello.txt.', 'interactive');
+  const route = await currentRouteBound(harness);
+  await harness.route({ ...route, requestQuote: 'Implement hello.txt.' });
+  assert.equal(status(harness), 'controller | implement | ak-cook');
+});
+
+test('with pi-light preflight: outcomes apply only to the input with their dispatch id', async () => {
+  const harness = extensionHarness();
+  const signal = preflight(harness);
+  (harness.ctx as { isIdle: () => boolean }).isIdle = () => false;
+  // A then B overlap; A's acceptance arrives while B is pending: nothing is bound.
+  signal(INPUT_RECEIVED, 'A', 'rpc', 'steer');
+  signal(INPUT_RECEIVED, 'B', 'rpc', 'steer');
+  signal(INPUT_ACCEPTED, 'A', 'rpc', 'steer');
+  assert.deepEqual(steerBindings(harness), [], 'a superseded acceptance binds nothing');
+  // Unknown, missing and guessed ids are ignored.
+  signal(INPUT_ACCEPTED, 'B', 'rpc', 'steer', 'guessed');
+  harness.bus.emit(INPUT_ACCEPTED, { text: 'B', source: 'rpc', streamingBehavior: 'steer', ctx: harness.ctx });
+  assert.deepEqual(steerBindings(harness), []);
+  signal(INPUT_ACCEPTED, 'B', 'rpc', 'steer');
+  const [idB] = steerBindings(harness);
+  assert.ok(idB, 'B is bound by its own acceptance');
+  signal(INPUT_ACCEPTED, 'B', 'rpc', 'steer');
+  assert.equal(steerBindings(harness).length, 1, 'a duplicate acceptance does nothing');
+  await harness.route({ intent: 'advice', requestId: idB, requestQuote: 'B', scope: 'x' });
+  // A late rejection of A leaves the accepted B alone.
+  signal(INPUT_HANDLED, 'A', 'rpc', 'steer');
+  assert.equal(status(harness), 'controller | advice | ak-research/ak-debug as relevant');
+  await harness.route({ intent: 'advice', requestId: idB, requestQuote: 'B', scope: 'x' });
+  // The handled outcome of the active input itself revokes it.
+  signal(INPUT_HANDLED, 'B', 'rpc', 'steer');
+  assert.equal(status(harness), UNROUTED);
+  await assert.rejects(harness.route({ intent: 'advice', requestId: idB, requestQuote: 'B', scope: 'x' }), /missing or stale/);
+  // A dropped pending input publishes nothing even if its acceptance arrives afterwards.
+  signal(INPUT_RECEIVED, 'C', 'rpc', 'steer');
+  signal(INPUT_HANDLED, 'C', 'rpc', 'steer');
+  signal(INPUT_ACCEPTED, 'C', 'rpc', 'steer');
+  assert.equal(steerBindings(harness).length, 1);
+  // Settlement drops a pending input as well.
+  signal(INPUT_RECEIVED, 'D', 'rpc', 'steer');
+  await harness.event('agent_settled', {});
+  signal(INPUT_ACCEPTED, 'D', 'rpc', 'steer');
+  assert.equal(steerBindings(harness).length, 1);
+});
+
+test('with pi-light preflight: a /plan preference survives the pending phase and applies to the accepted input', async () => {
+  const harness = extensionHarness();
+  const signal = preflight(harness);
+  await harness.command('plan');
+  signal(INPUT_RECEIVED, 'Plan hello.txt.', 'interactive');
+  signal(INPUT_ACCEPTED, 'Plan hello.txt.', 'interactive');
+  const run = await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }) as { message: { content: string } };
+  assert.match(run.message.content, /Preference: plan\./);
+});
+
+test('policy revoke keeps a one-shot stage preference', () => {
+  const policy = new ControllerPolicy();
+  policy.setMode('plan');
+  policy.revoke();
+  assert.equal(policy.mode, 'plan');
+  policy.captureInput('Plan it.', 'interactive');
+  assert.equal(policy.mode, 'plan');
+  assert.ok(policy.request);
+  policy.revoke();
+  assert.equal(policy.request, undefined);
+  assert.equal(policy.mode, 'auto', 'the preference was consumed by the captured input');
+});
+
 async function currentRouteBound(harness: Harness) {
   const result = await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }) as { message: { content: string } };
   const requestId = /Current human request ID: ([^.]+)\./.exec(result.message.content)?.[1] ?? '';
@@ -362,8 +439,10 @@ test('preflight protocol helpers: presence and payload validation', () => {
   assert.equal(piLightDrivesInput(bus), false, 'only an explicit true counts');
   bus.on(INPUT_PREFLIGHT_QUERY, data => (data as { reply(value: unknown): void }).reply(true));
   assert.equal(piLightDrivesInput(bus), true);
-  assert.deepEqual(parseInputSignal({ text: 'a', source: 'rpc', ctx: {} }), { text: 'a', source: 'rpc', ctx: {} });
-  for (const bad of [null, {}, { text: 'a', source: 'rpc' }, { text: 'a', source: 1, ctx: {} }, { text: 'a', source: 'rpc', ctx: {}, streamingBehavior: 3 }]) {
+  assert.deepEqual(parseInputSignal({ dispatchId: 'd', text: 'a', source: 'rpc', ctx: {} }), { dispatchId: 'd', text: 'a', source: 'rpc', ctx: {} });
+  for (const bad of [null, {}, { dispatchId: 'd', text: 'a', source: 'rpc' }, { dispatchId: 'd', text: 'a', source: 1, ctx: {} },
+    { dispatchId: 'd', text: 'a', source: 'rpc', ctx: {}, streamingBehavior: 3 }, { text: 'a', source: 'rpc', ctx: {} },
+    { dispatchId: '', text: 'a', source: 'rpc', ctx: {} }, { dispatchId: 'x'.repeat(101), text: 'a', source: 'rpc', ctx: {} }]) {
     assert.equal(parseInputSignal(bad), undefined, JSON.stringify(bad));
   }
 });
