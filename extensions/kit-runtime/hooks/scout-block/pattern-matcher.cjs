@@ -180,23 +180,20 @@ function matchPath(matcher, testPath) {
   // on win32, which would otherwise make every absolute path fail open.
   normalized = normalized.replace(/^[a-zA-Z]:/, '');
 
-  // Remove leading ./ if present
-  if (normalized.startsWith('./')) {
-    normalized = normalized.slice(2);
-  }
+  // Strip leading ./, / and ../ in any order until none is left: the ignore lib
+  // requires a relative path and throws on prefixes such as ".//".
+  let previous;
+  do {
+    previous = normalized;
+    if (normalized.startsWith('./')) normalized = normalized.slice(2);
+    while (normalized.startsWith('/')) normalized = normalized.slice(1);
+    while (normalized.startsWith('../')) normalized = normalized.slice(3);
+  } while (normalized !== previous);
 
-  // Strip leading / for absolute paths (ignore lib requires relative paths)
-  while (normalized.startsWith('/')) {
-    normalized = normalized.slice(1);
-  }
-
-  // Strip leading ../ segments (resolve parent references)
-  while (normalized.startsWith('../')) {
-    normalized = normalized.slice(3);
-  }
-
-  // Empty after normalization = not a blockable path
-  if (!normalized) {
+  // Empty after normalization, or still not a valid relative path (a command-text
+  // token such as a regex), is not a blockable path. Never let the ignore lib
+  // throw: the sentinel would turn the crash into a blocked command.
+  if (!normalized || !Ignore.isPathValid(normalized)) {
     return { blocked: false };
   }
 
