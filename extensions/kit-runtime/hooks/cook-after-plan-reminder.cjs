@@ -107,7 +107,8 @@ try {
   try {
     const fs = require('fs');
     const p = require('path');
-    const logDir = p.join(__dirname, '.logs');
+    const logDir = process.env.PI_KIT_HOOK_LOG_DIR
+      || p.join(process.env.PI_KIT_HOME || p.join(require('os').homedir(), '.pi', 'agent', 'pi-light-kit'), 'logs');
     if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
     fs.appendFileSync(p.join(logDir, 'hook-log.jsonl'),
       JSON.stringify({ ts: new Date().toISOString(), hook: p.basename(__filename, '.cjs'), status: 'crash', error: e.message }) + '\n');

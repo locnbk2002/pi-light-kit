@@ -1,8 +1,8 @@
 /**
  * hook-logger.cjs - Zero-dependency structured logger for hooks
  *
- * Logs to .claude/hooks/.logs/hook-log.jsonl (JSON Lines format)
- * Auto-creates .logs/ directory and handles rotation (1000 lines max → 500 last)
+ * Logs to $PI_KIT_HOOK_LOG_DIR, default $PI_KIT_HOME/logs (~/.pi/agent/pi-light-kit/logs),
+ * as hook-log.jsonl (JSON Lines). Auto-creates the directory and rotates (1000 lines max → 500 last)
  * Uses only Node builtins (fs, path) — no external dependencies
  *
  * Export: logHook(hookName, data), createHookTimer(hookName, baseData), logHookCrash(hookName, error, data)
@@ -11,7 +11,16 @@
 const fs = require('fs');
 const path = require('path');
 
-const LOG_DIR = process.env.PI_KIT_HOOK_LOG_DIR || path.join(__dirname, '..', '.logs');
+const os = require('os');
+
+/** Hook log directory: PI_KIT_HOOK_LOG_DIR, else <PI_KIT_HOME>/logs (never inside the package checkout). */
+function resolveLogDir(environment = process.env) {
+  if (environment.PI_KIT_HOOK_LOG_DIR) return environment.PI_KIT_HOOK_LOG_DIR;
+  const kitHome = environment.PI_KIT_HOME || path.join(os.homedir(), '.pi', 'agent', 'pi-light-kit');
+  return path.join(kitHome, 'logs');
+}
+
+const LOG_DIR = resolveLogDir();
 const LOG_FILE = path.join(LOG_DIR, 'hook-log.jsonl');
 const LOCK_FILE = path.join(LOG_DIR, 'hook-log.lock');
 const MAX_LINES = 1000;
@@ -159,6 +168,7 @@ function logHookCrash(hookName, error, data = {}) {
 
 module.exports = {
   LOG_FILE,
+  resolveLogDir,
   logHook,
   createHookTimer,
   logHookCrash
