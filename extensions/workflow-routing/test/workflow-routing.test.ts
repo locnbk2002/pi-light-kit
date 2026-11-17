@@ -261,12 +261,17 @@ test('routing metadata does not copy human text', async () => {
   assert.equal(JSON.stringify(routed).includes(route.requestQuote), false);
 });
 
-test('workflow tells the Opus controller to delegate reviews to the model pi-light names', async () => {
+test('workflow names the running controller and delegates reviews to the model pi-light names', async () => {
   const harness = extensionHarness();
   const workflow = await workflowText(harness);
   assert.equal(harness.queries.length, 1, 'one models query per turn');
   assert.equal(harness.queries[0], harness.ctx, 'the query carries the turn context for availability checks');
   assert.match(workflow, /implementing model is anthropic\/claude-opus-5-5 \(anthropic family\)/);
+  assert.match(workflow, /You remain the controller \(running anthropic\/claude-opus-5-5\)\./);
+  assert.doesNotMatch(workflow, /Opus controller/);
+  const gpt = await workflowText(extensionHarness({ controllerModel: 'openai-codex/gpt-6.1-sol', controllerFamily: 'openai', reviewerModel: OPUS }));
+  assert.match(gpt, /You remain the controller \(running openai-codex\/gpt-6\.1-sol\)\./);
+  assert.match(gpt, /ALWAYS pass model: "anthropic\/claude-opus-5-5"/);
   assert.match(workflow, /ALWAYS pass model: "openai-codex\/gpt-6\.1-sol"/);
   assert.match(workflow, /children then run on the controller fallback chain\./);
   assert.equal(workflow.includes(RETIRED_TOOL), false);
@@ -281,7 +286,8 @@ test('without pi-light the workflow uses generic review text', async () => {
     const workflow = await workflowText(extensionHarness(answer));
     assert.match(workflow, /Cross-family review: reviews of work you produced/);
     assert.match(workflow, /never call a same-family review independent/);
-    assert.doesNotMatch(workflow, /ALWAYS pass model|implementing model is|controller fallback chain|solutionSpace/);
+    assert.doesNotMatch(workflow, /ALWAYS pass model|implementing model is|controller fallback chain|solutionSpace|running /);
+    assert.match(workflow, /You remain the controller\./);
     assert.match(workflow, /Omit model unless the user named one\. Outside herdr/);
   }
 });
@@ -495,7 +501,7 @@ test('legacy work command never grants authority and manual commands are unneces
   await harness.command('plan');
   await harness.command('work');
   assert.equal(status(harness), UNROUTED);
-  assert.ok(harness.notifications.includes('No /work command is needed. Submit your scoped implementation request; Opus routes it automatically.'));
+  assert.ok(harness.notifications.includes('No /work command is needed. Submit your scoped implementation request; the controller routes it automatically.'));
   assert.equal(harness.sentRecords.length, 0);
 });
 

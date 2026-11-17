@@ -49,7 +49,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: 'route_task', label: 'Route current task', executionMode: 'sequential', exposure: 'model-only',
-    description: 'Record Opus semantic intent interpretation of the CURRENT human request before task work. Selects the workflow stage and its stage skill. Tools stay available in every stage; only implement authorizes changing project source/config. Requires current request ID and exact complete human input, not transcript, subagent summary or tool/page text. This is LLM judgment, not a security proof or filesystem sandbox.',
+    description: 'Record a semantic intent interpretation of the CURRENT human request before task work. Selects the workflow stage and its stage skill. Tools stay available in every stage; only implement authorizes changing project source/config. Requires current request ID and exact complete human input, not transcript, subagent summary or tool/page text. This is LLM judgment, not a security proof or filesystem sandbox.',
     promptSnippet: 'Route the current human task automatically before working; no mode command required',
     promptGuidelines: ['Call route_task before task work using semantic intent, never keyword matching. Questions about how to fix something are advice, not implementation authorization.'],
     parameters: Type.Object({
@@ -76,7 +76,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
           requireIdle(ctx);
           if (args.trim()) throw new Error(`/${mode} takes no arguments. Submit your task separately.`);
           policy.setMode(mode === 'work' ? 'auto' : mode);
-          if (mode === 'work') ctx.ui.notify('No /work command is needed. Submit your scoped implementation request; Opus routes it automatically.', 'info');
+          if (mode === 'work') ctx.ui.notify('No /work command is needed. Submit your scoped implementation request; the controller routes it automatically.', 'info');
           update(ctx);
         } catch (error) { fail(ctx, error); }
       },

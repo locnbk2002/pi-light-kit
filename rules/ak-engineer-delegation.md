@@ -19,8 +19,8 @@ Skills describe delegation abstractly. In this harness, map it onto the real too
 
 ## Counsel and advice
 - `kongming` means `subagent({ agent: "counsel", … })`.
-- When the checkpoint reviews work the controller produced, also pass `model: "openai-codex/gpt-6-astra"`
-  so the review comes from a different model family.
+- When the checkpoint reviews work the controller produced, also pass the reviewer `model` that the
+  `locbt_workflow` cross-family review line names, so the review comes from a different model family.
 - Interactive interviews (`ak-advise`-style) use `agent: "advisor"`. Outside herdr that agent is refused;
   run the interview inline with `ask_user` instead.
 
