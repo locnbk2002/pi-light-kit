@@ -555,6 +555,76 @@ test('a skill reached through a link that was retargeted after its invocation is
   assert.equal(events.stableRealPath(fx.skillFile, 0), fx.skillFile, 'a path without links is always stable');
 });
 
+test('the digest noted in the session at invocation wins over what the file became later', (t) => {
+  const fx = fixture(t);
+  const snapshot = events.skillSnapshot(fx.skillFile, fx.project);
+  assert.deepEqual(Object.keys(snapshot), ['path_ref', 'digest']);
+  assert.match(snapshot.path_ref, /^skp_[0-9a-f]{16}$/);
+  assert.equal(JSON.stringify(snapshot).includes(fx.root), false, 'a snapshot holds no path');
+  assert.equal(events.skillSnapshot(path.join(fx.skillDir, 'README.md'), fx.project), null);
+  assert.equal(events.skillSnapshot(path.join(fx.root, 'skills', 'absent', 'SKILL.md'), fx.project), null);
+  assert.equal(events.expandedSkillLocation(`<skill name="demo" location="${fx.skillFile}">\nbody`), fx.skillFile);
+  assert.equal(events.expandedSkillLocation('please read <skill name="demo" location="x">'), null);
+
+  const noted = (data) => ({ type: 'custom', customType: events.SNAPSHOT_ENTRY_TYPE, timestamp: at(1), data });
+  const trouble = [readSkill(1, fx.skillFile), call(2, 'c1', 'bash', { command: 'make test' }), failure(3, 'c1', 'bash', 'exit 2')];
+  const original = snapshot.digest;
+
+  // Something changed after the invocation. Without a note that leaves the digest unresolved.
+  fs.writeFileSync(path.join(fx.skillDir, 'output.tmp'), 'scratch');
+  const later = new Date(START_MS + 60 * 60 * 1000);
+  fs.utimesSync(fx.skillFile, later, later);
+  assert.deepEqual(extract(fx, 'plain', trouble).events.map((event) => event.skill.digest), ['unresolved']);
+  const kept = extract(fx, 'noted', [noted(snapshot), ...trouble]);
+  assert.deepEqual(kept.events.map((event) => event.skill.digest), [original]);
+  assert.deepEqual([...kept.skillFiles], [[`demo-skill@${original}`, [fx.skillFile]]]);
+
+  fs.writeFileSync(fx.skillFile, '# demo skill v2\n');
+  fs.utimesSync(fx.skillFile, later, later);
+  assert.deepEqual(extract(fx, 'noted', [noted(snapshot), ...trouble]).events.map((event) => event.skill.digest), [original], 'the version that was read');
+  const reread = events.skillSnapshot(fx.skillFile, fx.project);
+  assert.notEqual(reread.digest, original);
+  assert.deepEqual(extract(fx, 'twice', [noted(snapshot), ...trouble, noted(reread)]).events.map((event) => event.skill.digest), ['unresolved'], 'two versions in one session');
+
+  for (const data of [{ path_ref: snapshot.path_ref, digest: 'sha256:short' }, { path_ref: '../x', digest: original }, { ...snapshot, path_ref: 'skp_0000000000000000' }, 'text']) {
+    assert.deepEqual(extract(fx, 'forged', [noted(data), ...trouble]).events.map((event) => event.skill.digest), ['unresolved']);
+  }
+});
+
+test('two screened versions of one skill are inspected and decided one at a time', (t) => {
+  const fx = fixture(t);
+  const run = (argv) => cli.run(argv, { cwd: fx.project, env: fx.environment, now: NOW });
+  enable(fx);
+  const copyDir = path.join(fx.root, 'elsewhere', 'skills', 'demo-skill');
+  fs.mkdirSync(copyDir, { recursive: true });
+  fs.writeFileSync(path.join(copyDir, 'SKILL.md'), '# demo skill, another version\n');
+  const strong = (id, dir) => writeSession(fx, id, [
+    readSkill(1, path.join(dir, 'SKILL.md')),
+    call(2, `${id}-c`, 'bash', { command: `python ${dir}/scripts/gone.py` }),
+    failure(3, `${id}-c`, 'bash', 'exit 2'),
+  ]);
+  record(fx, 'v1', strong('v1', fx.skillDir));
+  record(fx, 'v2', strong('v2', copyDir));
+  const digests = screened(fx).map((candidate) => candidate.digest.slice(7)).sort();
+  assert.equal(digests.length, 2);
+  assert.deepEqual(screening.claimNudge({ cwd: fx.project, env: fx.environment, now: NOW }).skills, ['demo-skill', 'demo-skill']);
+
+  for (const argv of [['review', 'approve', 'demo-skill'], ['review', 'inspect', 'demo-skill'], ['review', 'defer', 'demo-skill', '--days', '2']]) {
+    const refused = run(argv);
+    assert.equal(refused.code, 5, argv.join(' '));
+    assert.match(refused.text, /has 2 screened versions \([0-9a-f]{12}, [0-9a-f]{12}\); add --digest/);
+  }
+  assert.deepEqual(screened(fx).map((candidate) => candidate.decision), [null, null], 'nothing was recorded');
+
+  assert.match(run(['review', 'inspect', 'demo-skill', '--digest', digests[0].slice(0, 8)]).text, new RegExp(`^demo-skill \\(${digests[0].slice(0, 12)}\\)`));
+  assert.match(run(['review', 'approve', 'demo-skill', '--digest', digests[0].slice(0, 8)]).text, new RegExp(`demo-skill \\(${digests[0].slice(0, 12)}\\): approved`));
+  assert.match(run(['review', 'reject', 'demo-skill', '--digest', digests[1].toUpperCase()]).text, new RegExp(`demo-skill \\(${digests[1].slice(0, 12)}\\): rejected`));
+  const decided = Object.fromEntries(screened(fx).map((candidate) => [candidate.digest.slice(7), candidate.decision.decision]));
+  assert.deepEqual(decided, { [digests[0]]: 'approve', [digests[1]]: 'reject' });
+  assert.equal(run(['review', 'approve', 'demo-skill', '--digest', 'ffffffff']).code, 5);
+  assert.equal(run(['review', 'approve', 'demo-skill', '--digest', 'xyz']).code, 2);
+});
+
 test('evidence whose session is gone or whose line no longer matches is reported, not guessed', (t) => {
   const fx = fixture(t);
   enable(fx);

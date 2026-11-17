@@ -33,9 +33,11 @@ function fixture(t, extraEnvironment = {}) {
   const environment = { PI_KIT_HOME: path.join(root, "kit"), PI_CODING_AGENT_DIR: path.join(root, "agent"), ...extraEnvironment };
   const handlers = new Map();
   const commands = new Map();
+  const appended = [];
   const pi = {
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) || []), handler]),
     registerCommand: (name, spec) => commands.set(name, spec),
+    appendEntry: (customType, data) => appended.push({ customType, data }),
   };
   registerSkillSelfImprove(pi, { env: environment });
   const notes = [];
@@ -62,13 +64,13 @@ function fixture(t, extraEnvironment = {}) {
       sessionManager: { getSessionFile: () => file, getSessionId: () => id },
     };
   };
-  const emit = (name, ctx) => {
+  const emit = (name, ctx, event = {}) => {
     const started = Date.now();
-    for (const handler of handlers.get(name) || []) handler({}, ctx);
+    for (const handler of handlers.get(name) || []) handler(event, ctx);
     return Date.now() - started;
   };
   const storedKinds = () => store.readEvents(environment).events.map((event) => event.session_kind);
-  return { environment, emit, session, notes, commands, storedKinds, stateDir: store.statePaths(environment).dir };
+  return { environment, emit, session, notes, commands, storedKinds, appended, skillFile, project, stateDir: store.statePaths(environment).dir };
 }
 
 test("a session end records nothing until enabled, then records and nudges once", async (t) => {
@@ -123,6 +125,38 @@ test("the handlers return at once, even for a large session and a held store loc
   fs.rmSync(path.join(fx.stateDir, ".lock"));
 });
 
+test("an invoked skill's version is noted in the session once, only while enabled", (t) => {
+  const fx = fixture(t);
+  const ctx = fx.session("s");
+  const read = (file, extra = {}) => fx.emit("tool_result", ctx, { toolName: "read", input: { path: file }, isError: false, ...extra });
+  read(fx.skillFile);
+  assert.deepEqual(fx.appended, [], "nothing while off");
+
+  store.writeConsent(true, fx.environment);
+  read(fx.skillFile);
+  read(fx.skillFile);
+  read(path.join(fx.project, "README.md"));
+  read(path.join(fx.project, "skills", "absent", "SKILL.md"));
+  read(fx.skillFile, { isError: true });
+  fx.emit("tool_result", ctx, { toolName: "bash", input: { command: `cat ${fx.skillFile}` }, isError: false });
+  fx.emit("before_agent_start", ctx, { messageType: "user", prompt: `<skill name="demo" location="${fx.skillFile}">\nbody` });
+  fx.emit("before_agent_start", ctx, { messageType: "user", prompt: "hello" });
+  fx.emit("before_agent_start", ctx, {});
+  assert.equal(fx.appended.length, 1);
+  const [{ customType, data }] = fx.appended;
+  assert.equal(customType, "pi-kit-skill-digest");
+  assert.deepEqual(Object.keys(data), ["path_ref", "digest"]);
+  assert.match(data.path_ref, /^skp_[0-9a-f]{16}$/);
+  assert.match(data.digest, /^sha256:[0-9a-f]{64}$/);
+
+  fs.writeFileSync(fx.skillFile, "# demo, edited\n");
+  read(fx.skillFile);
+  assert.equal(fx.appended.length, 2, "a new version is noted again");
+  fx.emit("session_start", fx.session("next", false));
+  fx.emit("before_agent_start", ctx, { prompt: `<skill name="demo" location="${fx.skillFile}">` });
+  assert.equal(fx.appended.length, 3, "a new session notes it afresh");
+});
+
 test("a broken session manager never throws out of the handlers", (t) => {
   const fx = fixture(t);
   store.writeConsent(true, fx.environment);
@@ -133,4 +167,7 @@ test("a broken session manager never throws out of the handlers", (t) => {
   };
   assert.doesNotThrow(() => fx.emit("session_shutdown", broken));
   assert.doesNotThrow(() => fx.emit("session_start", broken));
+  assert.doesNotThrow(() => fx.emit("tool_result", broken, { toolName: "read", input: null }));
+  assert.doesNotThrow(() => fx.emit("tool_result", broken, null));
+  assert.doesNotThrow(() => fx.emit("before_agent_start", broken, null));
 });

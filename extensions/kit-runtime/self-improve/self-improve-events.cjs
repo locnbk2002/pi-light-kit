@@ -23,6 +23,7 @@ const DOGFOOD_SKILL_ID = 'ak-dogfood';
 const SKILL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,48}$/;
 const SKILL_FILE = /(?:^|[\\/])skills[\\/]([^\\/]+)[\\/]SKILL\.md$/;
+const SNAPSHOT_ENTRY_TYPE = 'pi-kit-skill-digest';
 const SKILL_TAG = /^<skill name="[^"\n]{1,128}" location="([^"\n]{1,4096})">/;
 
 const SESSION_KINDS = Object.freeze(['main', 'subagent']);
@@ -203,11 +204,17 @@ function stableRealPath(file, since) {
 
 /**
  * Digest of a skill file as the session loaded it, or `unresolved` when that
- * cannot be established: the file or its folder changed after the skill was
- * invoked, or the path now leads somewhere else. The digest of newer content
- * is never reported for older trouble.
+ * cannot be established. The digest of newer content is never reported for
+ * older trouble.
+ *
+ * The snapshot the runtime wrote into the session when the skill was invoked
+ * settles it. Without one (an older session, or recording was off then) the
+ * file is trusted only when nothing about it changed since: not the file, not
+ * its folder, not a link on the way to it.
  */
-function skillDigestAsOf(skill) {
+function skillDigestAsOf(skill, snapshots) {
+  const recorded = snapshots.get(pathRef(skill.file));
+  if (recorded) return recorded.size === 1 ? [...recorded][0] : 'unresolved';
   const since = skill.invokedAt;
   if (!Number.isFinite(since)) return 'unresolved';
   try {
@@ -223,6 +230,31 @@ function skillDigestAsOf(skill) {
 
 function realPathOrSelf(file) {
   try { return fs.realpathSync(file); } catch { return file; }
+}
+
+/** Opaque ref of a skill file's real path, so a snapshot holds no path. */
+function pathRef(realFile) {
+  return `skp_${shortHash(`skill-file\0${realFile}`)}`;
+}
+
+/**
+ * What the runtime appends to a session when a skill is invoked: which file
+ * (as an opaque ref) had which digest at that moment. Null when `location`
+ * is not a readable skill file.
+ * @returns {{ path_ref: string, digest: string } | null}
+ */
+function skillSnapshot(location, cwd) {
+  const resolved = resolveSkillFile(location, cwd);
+  if (!resolved) return null;
+  const file = realPathOrSelf(resolved.file);
+  const digest = skillDigest(file);
+  return digest === 'unresolved' ? null : { path_ref: pathRef(file), digest };
+}
+
+/** The `location` of a `/skill:` expansion at the start of a prompt, or null. */
+function expandedSkillLocation(prompt) {
+  const tag = typeof prompt === 'string' ? SKILL_TAG.exec(prompt.slice(0, 8192)) : null;
+  return tag ? tag[1] : null;
 }
 
 const MAX_FAILED_CHAIN = 5000;
@@ -267,6 +299,7 @@ function extractSessionEvents(input) {
   const skills = new Map(); // real SKILL.md path -> { key, id, file, requested, dirs, invokedAt, signals }
   const calls = new Map(); // toolCallId -> { key, name, args, skillKey }
   const states = new Map(); // entry id -> { skillKey: key into `skills`, failed }
+  const snapshots = new Map(); // path ref -> digests the runtime recorded at invocation
   const root = Object.freeze({ skillKey: null, failed: null });
   let previous = root;
   let sessionStart = Number.NaN;
@@ -311,6 +344,13 @@ function extractSessionEvents(input) {
     if (entry.type === 'session') {
       if (Number.isNaN(sessionStart)) sessionStart = Date.parse(entry.timestamp);
       continue;
+    }
+    if (entry.type === 'custom' && entry.customType === SNAPSHOT_ENTRY_TYPE && isPlainObject(entry.data)) {
+      const { path_ref: ref, digest } = entry.data;
+      if (typeof ref === 'string' && /^skp_[0-9a-f]{16}$/.test(ref) && typeof digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(digest)) {
+        if (!snapshots.has(ref)) snapshots.set(ref, new Set());
+        snapshots.get(ref).add(digest);
+      }
     }
     let state = previous;
     if (entry.parentId === null) state = root;
@@ -381,7 +421,7 @@ function extractSessionEvents(input) {
   const byEventId = new Map();
   const skillFiles = new Map();
   for (const skill of skills.values()) {
-    const digest = skillDigestAsOf(skill);
+    const digest = skillDigestAsOf(skill, snapshots);
     if (digest !== 'unresolved') {
       const versionKey = skillVersionKey(skill.id, digest);
       if (!skillFiles.has(versionKey)) skillFiles.set(versionKey, []);
@@ -424,13 +464,16 @@ module.exports = {
   SCHEMA_VERSION,
   SIGNALS,
   SKILL_ID,
+  SNAPSHOT_ENTRY_TYPE,
   STRENGTHS,
   eventProblem,
+  expandedSkillLocation,
   extractSessionEvents,
   projectRef,
   sessionRef,
   shortHash,
   skillDigest,
+  skillSnapshot,
   skillVersionKey,
   stableRealPath,
 };

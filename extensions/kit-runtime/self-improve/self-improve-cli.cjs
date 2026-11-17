@@ -34,6 +34,7 @@ const USAGE = [
   '  review inspect <skill>      one screened skill: reasons and event ids',
   '  review approve|reject <skill>',
   '  review defer <skill> [--days <n>]',
+  '                              add --digest <prefix> when two versions of one skill are screened',
   '',
   'Add --json for machine-readable output. Off by default; a project',
   '.pikit.json can only turn it off ("skillSelfImprove": { "enabled": false }).',
@@ -54,17 +55,20 @@ const FAILURES = Object.freeze({
 
 function parseArguments(argv) {
   const positional = [];
-  const flags = { json: false, skill: null, limit: null, days: null };
+  const flags = { json: false, skill: null, limit: null, days: null, digest: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--json') flags.json = true;
-    else if (arg === '--skill' || arg === '--limit' || arg === '--days') {
+    else if (arg === '--skill' || arg === '--limit' || arg === '--days' || arg === '--digest') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) throw new UsageError(`${arg} needs a value`);
       index += 1;
       if (arg === '--skill') {
         if (!SKILL_ID.test(value)) throw new UsageError('--skill is not a skill id');
         flags.skill = value;
+      } else if (arg === '--digest') {
+        if (!/^[0-9a-fA-F]{6,64}$/.test(value)) throw new UsageError('--digest needs 6 to 64 hex characters of the digest');
+        flags.digest = value;
       } else {
         if (!/^\d{1,6}$/.test(value) || Number(value) < 1) throw new UsageError(`${arg} needs a positive integer`);
         flags[arg.slice(2)] = Number(value);
@@ -144,19 +148,28 @@ function commandReview(positional, flags, context) {
   }
   const skill = positional[1];
   if (!skill || !SKILL_ID.test(skill)) throw new UsageError(`review ${action} needs a skill id`);
+  const ambiguous = (digests) => ({
+    code: 5,
+    data: { ok: false, reason: 'ambiguous', skill, digests },
+    lines: [`${skill} has ${digests.length} screened versions (${digests.map(shortDigest).join(', ')}); add --digest <prefix> to pick one. Nothing was recorded.`],
+  });
   if (action === 'inspect') {
-    const candidate = screening.screen(context).find((item) => item.skill === skill);
-    if (!candidate) return { code: 5, data: { skill }, lines: [`${skill} is not a screened skill.`] };
+    const matches = screening.selectCandidates(screening.screen(context), skill, flags.digest);
+    if (!matches.length) return { code: 5, data: { skill }, lines: [`${skill} is not a screened skill.`] };
+    if (matches.length > 1) return ambiguous(matches.map((item) => item.digest));
+    const [candidate] = matches;
     return { data: { candidate }, lines: [...candidateLines(candidate), `  events: ${candidate.event_ids.join(',')}`] };
   }
   if (!screening.DECISIONS.includes(action)) throw new UsageError(`unknown review action ${action}`);
-  const outcome = screening.decide({ ...context, skill, decision: action, days: flags.days === null ? undefined : flags.days });
+  const outcome = screening.decide({
+    ...context, skill, decision: action, days: flags.days === null ? undefined : flags.days, digest: flags.digest === null ? undefined : flags.digest,
+  });
   if (!outcome.ok) {
-    return outcome.reason === 'busy'
-      ? { code: 4, data: outcome, lines: ['another writer holds the self-improve store; try again.'] }
-      : { code: 5, data: outcome, lines: [`${skill} is not a screened skill; nothing was recorded.`] };
+    if (outcome.reason === 'busy') return { code: 4, data: outcome, lines: ['another writer holds the self-improve store; try again.'] };
+    if (outcome.reason === 'ambiguous') return ambiguous(outcome.digests);
+    return { code: 5, data: outcome, lines: [`${skill} is not a screened skill; nothing was recorded.`] };
   }
-  const lines = [`${skill}: ${describeDecision(outcome.entry)}. Its nudge is silenced; no skill file was changed.`];
+  const lines = [`${skill} (${shortDigest(outcome.digest)}): ${describeDecision(outcome.entry)}. Its nudge is silenced; no skill file was changed.`];
   if (action === 'approve') lines.push('Apply the accepted proposal as a reviewed change on a branch of the skill\'s source.');
   return { data: outcome, lines };
 }

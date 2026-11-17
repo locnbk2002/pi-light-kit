@@ -17,7 +17,7 @@ Events live in the pi-light-kit state folder; read them through
 | `recorded_at` | When the session ended, ISO 8601 UTC. |
 | `session_ref`, `project_ref` | Opaque `ses_` / `prj_` refs. They identify, they do not locate; never try to resolve them yourself. |
 | `runtime`, `session_kind` | `pi`; `main` or `subagent`. |
-| `skill.id`, `skill.digest` | The invoked skill and `sha256:` of the `SKILL.md` that session loaded, or `unresolved` when the file was missing or had changed by the end of the session. An `unresolved` event never counts toward the threshold. |
+| `skill.id`, `skill.digest` | The invoked skill and `sha256:` of the `SKILL.md` that session loaded, or `unresolved` when that version cannot be established (no note of it in the session and the file changed since, or two versions were read in one session). An `unresolved` event never counts toward the threshold. |
 | `signal.type` | `none`, `denied_tool_call`, `user_interrupt`, `task_failure`, `explicit_dogfood`, `tool_error`, `retry`. |
 | `signal.error_class` | Closed category of the type: `user_denied`, `policy_denied`, `hook_block`, `aborted`, `model_error`, `output_limit`, `skill_resource`, `timeout`, `not_found`, `edit_mismatch`, `command_failed`, `unclassified`, `repeated_call`, `none`. |
 | `signal.strength` | `strong` (only `tool_error/skill_resource`: a failing call that targets the skill's own folder), `weak`, or `observation`. |
@@ -85,6 +85,9 @@ tell the user the decision commands; run one only when the user asks:
 | Accept a proposal | `/self-improve review approve <skill>` | Records the approval and silences the nudge. Changes no file; apply the hunk through this skill's lanes. |
 | Not a skill problem | `/self-improve review reject <skill>` | Silences the nudge until the skill's digest changes. |
 | Later | `/self-improve review defer <skill> --days <n>` | Silences the nudge for that long (default 14 days). |
+
+When two versions of one skill id are screened, each command needs
+`--digest <prefix>` (the short digest `status` prints) and decides that version only.
 
 A proposal for a skill the user does not own stays a proposal. A check that cannot
 finish is `not run` or `inconclusive`, never an error and never a verified

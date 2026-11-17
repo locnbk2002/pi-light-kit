@@ -1255,9 +1255,11 @@ export function registerSkillSelfImprove(pi, supplied = {}) {
   const environment = supplied.env || process.env;
   let store;
   let cli;
+  let skillEvents;
   try {
     store = requireCjs("./self-improve/self-improve-store.cjs");
     cli = requireCjs("./self-improve/self-improve-cli.cjs");
+    skillEvents = requireCjs("./self-improve/self-improve-events.cjs");
   } catch {
     return;
   }
@@ -1279,7 +1281,33 @@ export function registerSkillSelfImprove(pi, supplied = {}) {
       child.unref();
     } catch { /* best-effort */ }
   });
+  // When a skill is invoked, note in the session which version it was: an
+  // opaque ref of the file and its digest, as a custom entry that never
+  // reaches the model. Trouble later in the session is then recorded against
+  // the version that was read, whatever happens to the file afterwards.
+  let snapshotted = new Set();
+  const snapshotSkill = (ctx, location) => {
+    try {
+      if (typeof pi.appendEntry !== "function" || typeof location !== "string" || !/SKILL\.md$/.test(location)) return;
+      if (!consented(ctx.cwd)) return;
+      const snapshot = skillEvents.skillSnapshot(location, ctx.cwd);
+      if (!snapshot) return;
+      const key = `${snapshot.path_ref}@${snapshot.digest}`;
+      if (snapshotted.has(key)) return;
+      snapshotted.add(key);
+      pi.appendEntry(skillEvents.SNAPSHOT_ENTRY_TYPE, snapshot);
+    } catch { /* best-effort */ }
+  };
+  pi.on("tool_result", (event, ctx) => {
+    if (String(event?.toolName || "").toLowerCase() !== "read" || event.isError) return;
+    snapshotSkill(ctx, event.input?.path ?? event.input?.file_path);
+    // Nothing is returned: the result itself is left as it is.
+  });
+  pi.on("before_agent_start", (event, ctx) => {
+    snapshotSkill(ctx, skillEvents.expandedSkillLocation(event?.prompt));
+  });
   pi.on("session_start", (_event, ctx) => {
+    snapshotted = new Set();
     try {
       // A child session has no user to nudge, and a headless run has no place to show it.
       if (isSubagent() || !ctx?.hasUI || !consented(ctx.cwd)) return;

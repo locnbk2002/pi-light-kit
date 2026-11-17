@@ -30,9 +30,10 @@ function reviewCommand(skillId, eventIds) {
   return `/skill:${DOGFOOD_SKILL_ID} --skill ${skillId} --evidence ${eventIds.slice(0, MAX_COMMAND_EVENT_IDS).join(',')}`;
 }
 
-/** The stored decision that still applies to `candidate`, or null. */
+/** The stored decision that still applies to `candidate`, or null. Decisions are per skill version. */
 function activeDecision(review, candidate, now) {
-  const entry = Object.prototype.hasOwnProperty.call(review.skills, candidate.skill) ? review.skills[candidate.skill] : null;
+  const versionKey = skillVersionKey(candidate.skill, candidate.digest);
+  const entry = Object.prototype.hasOwnProperty.call(review.skills, versionKey) ? review.skills[versionKey] : null;
   if (!entry || typeof entry !== 'object' || !DECISIONS.includes(entry.decision)) return null;
   if (entry.decision === 'defer') {
     const until = Date.parse(entry.until);
@@ -154,23 +155,38 @@ function recordSessionFile(options) {
   return store.replaceSessionEvents(env, sessionRef(options.sessionId), events, skillFiles, now, { wait: options.wait });
 }
 
-/** Record a review decision for a screened skill; it also silences its nudge. */
+/**
+ * The screened versions of one skill id, narrowed by a digest prefix when one
+ * is given. More than one result means the caller has to say which version.
+ */
+function selectCandidates(candidates, skill, digestPrefix) {
+  const prefix = typeof digestPrefix === 'string' ? digestPrefix.toLowerCase() : '';
+  return candidates.filter((item) => item.skill === skill && item.digest.slice('sha256:'.length).startsWith(prefix));
+}
+
+/**
+ * Record a review decision for one screened skill version; it also silences
+ * that version's nudge.
+ * @returns {{ ok: true, skill, digest, entry } | { ok: false, reason: 'not_screened'|'ambiguous'|'busy', digests? }}
+ */
 function decide(options) {
   const env = options.env || process.env;
   const now = options.now || new Date();
   if (!DECISIONS.includes(options.decision)) throw new store.StoreError('unknown_decision');
-  const candidate = screen({ ...options, env, now }).find((item) => item.skill === options.skill);
-  if (!candidate) return { ok: false, reason: 'not_screened' };
+  const matches = selectCandidates(screen({ ...options, env, now }), options.skill, options.digest);
+  if (!matches.length) return { ok: false, reason: 'not_screened' };
+  if (matches.length > 1) return { ok: false, reason: 'ambiguous', digests: matches.map((item) => item.digest) };
+  const [candidate] = matches;
   const entry = { decision: options.decision, digest: candidate.digest, key: candidate.key, decided_at: now.toISOString() };
   if (options.decision === 'defer') {
     const days = Number.isInteger(options.days) && options.days >= 1 && options.days <= 365 ? options.days : DEFAULT_DEFER_DAYS;
     entry.until = new Date(now.getTime() + days * store.DAY_MS).toISOString();
   }
   const outcome = store.updateState(env, 'review', (state) => {
-    state.skills[candidate.skill] = entry;
+    state.skills[skillVersionKey(candidate.skill, candidate.digest)] = entry;
     return state;
   });
-  return outcome.ok ? { ok: true, skill: candidate.skill, entry } : outcome;
+  return outcome.ok ? { ok: true, skill: candidate.skill, digest: candidate.digest, entry } : outcome;
 }
 
 module.exports = {
@@ -182,4 +198,5 @@ module.exports = {
   decide,
   recordSessionFile,
   screen,
+  selectCandidates,
 };
