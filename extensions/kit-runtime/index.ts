@@ -305,7 +305,7 @@ function minimalPath() {
   return `${nodeBin}:/usr/bin:/bin`;
 }
 
-function childEnvironment(handler, sessionId) {
+function childEnvironment(handler, sessionId, projectTrusted = false) {
   // Fail-closed child env: pass only reviewed environment variables. Do not spread
   // full process.env. Specifically exclude GIT_*, NODE_OPTIONS, credentials, and
   // other potentially-poisoned variables. Pass through AgentKit-specific overrides
@@ -320,7 +320,18 @@ function childEnvironment(handler, sessionId) {
   else env.PATH = minimalPath();
   if (handler.id === "simplify-gate.cjs") copyEnv("PI_KIT_SIMPLIFY_DISABLED", env);
   env.PI_SESSION_ID = sessionId;
+  // The project's .pikit.json is honoured only for an explicitly trusted
+  // project (ak-prefs-client.cjs). Set here, never inherited.
+  if (projectTrusted === true) env.PI_KIT_PROJECT_TRUSTED = "1";
   return env;
+}
+
+/** Pi's trust for ctx.cwd, plus explicit consent where Pi trusted implicitly (project-trust.mjs). */
+function projectExplicitlyTrusted(ctx) {
+  return isProjectExplicitlyTrusted(ctx, {
+    hasGatedResources: hasTrustRequiringProjectResources,
+    savedDecision: (cwd) => new ProjectTrustStore(getAgentDir()).get(cwd),
+  });
 }
 
 function boundedSessionID(value) {
@@ -399,7 +410,7 @@ function executeCommand(handler, encodedPayload, options, budget) {
   for (const signal of options.signals) {
     if (signal?.aborted) return Promise.reject(new Error("hook execution aborted"));
   }
-  const env = childEnvironment(handler, options.sessionId);
+  const env = childEnvironment(handler, options.sessionId, options.projectTrusted === true);
   return new Promise((resolveResult, reject) => {
     let stdout = "";
     let stderr = "";
@@ -950,10 +961,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   const loadProjectRules = (ctx) => {
     if (projectRulesLoaded) return;
     projectRulesLoaded = true;
-    const trusted = isProjectExplicitlyTrusted(ctx, {
-      hasGatedResources: hasTrustRequiringProjectResources,
-      savedDecision: (cwd) => new ProjectTrustStore(getAgentDir()).get(cwd),
-    });
+    const trusted = projectExplicitlyTrusted(ctx);
     const remaining = MAX_RULE_FILES - ownedRules.length;
     const project = scanOwnedProjectRules(ctx?.cwd, trusted, Math.max(remaining, 0));
     if (project.failures.length) ruleLoadFailed = true;
@@ -1026,6 +1034,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   };
   const optionsFor = (ctx, sessionId, extraSignal) => ({
     root, cwd: ctx.cwd, sessionId, timeoutMs, pipelineTimeoutMs, maxOutputBytes,
+    projectTrusted: projectExplicitlyTrusted(ctx),
     signals: [ctx.signal, extraSignal].filter(Boolean),
   });
   const expirePrompts = () => {
