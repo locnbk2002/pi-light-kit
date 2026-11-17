@@ -26,6 +26,7 @@ const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 600;
 const LOCK_POLL_MS = 25;
 const MAX_PATH_CHARS = 4096;
+const MAX_LOCATIONS_PER_VERSION = 8;
 // Each state file holds one map under one key.
 const STATE_KEYS = Object.freeze({ review: 'skills', nudge: 'shown', locations: 'files' });
 
@@ -226,6 +227,12 @@ function readEvents(env = process.env) {
   return { events, invalid };
 }
 
+/** The SKILL.md paths recorded for one skill version; a malformed entry reads as none. */
+function knownLocations(files, versionKey) {
+  const value = Object.prototype.hasOwnProperty.call(files, versionKey) ? files[versionKey] : null;
+  return Array.isArray(value) ? value.filter((file) => typeof file === 'string').slice(0, MAX_LOCATIONS_PER_VERSION) : [];
+}
+
 function emptyState(name) {
   return { version: 1, [STATE_KEYS[name]]: {} };
 }
@@ -266,7 +273,7 @@ function updateState(env, name, update, options) {
  * same session recorded, and drop events past retention. `skillFiles` says
  * where each recorded skill version is installed; it is kept in its own file
  * so that no event ever holds a path.
- * @param {Map<string, string>} skillFiles `<skill id>@<digest>` -> SKILL.md path
+ * @param {Map<string, string[]>} skillFiles `<skill id>@<digest>` -> SKILL.md paths
  * @returns {{ ok: true, stored: number } | { ok: false, reason: string }}
  */
 function replaceSessionEvents(env, sessionReference, events, skillFiles, now = new Date(), options) {
@@ -276,14 +283,15 @@ function replaceSessionEvents(env, sessionReference, events, skillFiles, now = n
     const kept = readEvents(env).events.filter((event) => event.session_ref !== sessionReference && Date.parse(event.recorded_at) >= cutoff);
     const next = [...kept, ...fresh].slice(-MAX_EVENTS);
     writeFileAtomic(paths.events, next.map((event) => `${JSON.stringify(event)}\n`).join(''));
-    const known = { ...readState(env, 'locations').files };
-    for (const [key, file] of skillFiles || []) {
-      if (typeof file === 'string' && path.isAbsolute(file) && file.length <= MAX_PATH_CHARS) known[key] = file;
-    }
+    const known = readState(env, 'locations').files;
     const files = {};
     for (const event of next) {
       const key = skillVersionKey(event.skill.id, event.skill.digest);
-      if (typeof known[key] === 'string') files[key] = known[key];
+      if (Object.prototype.hasOwnProperty.call(files, key)) continue;
+      const paths = [...knownLocations(known, key), ...((skillFiles && skillFiles.get(key)) || [])];
+      const valid = [...new Set(paths)].filter((file) => typeof file === 'string' && path.isAbsolute(file) && file.length <= MAX_PATH_CHARS);
+      // The newest copies win when one version was seen in more places than are kept.
+      if (valid.length) files[key] = valid.slice(-MAX_LOCATIONS_PER_VERSION);
     }
     writeState(paths, 'locations', { version: 1, files });
     return fresh.length;
@@ -298,6 +306,7 @@ module.exports = {
   RETAIN_DAYS,
   gitRoot,
   kitHome,
+  knownLocations,
   projectDirectory,
   readConsent,
   readEvents,

@@ -139,7 +139,7 @@ test('a session yields one valid, content-free event per skill and signal catego
   assert.equal(extracted.events[0].skill.id, 'demo-skill');
   const digest = extracted.events[0].skill.digest;
   assert.match(digest, /^sha256:[0-9a-f]{64}$/);
-  assert.deepEqual([...extracted.skillFiles], [[`demo-skill@${digest}`, fx.skillFile]]);
+  assert.deepEqual([...extracted.skillFiles], [[`demo-skill@${digest}`, [fx.skillFile]]]);
   const serialized = JSON.stringify(extracted.events);
   for (const leak of [SECRET, 'make test', fx.root, 's1"', 'somewhere']) assert.equal(serialized.includes(leak), false, leak);
 });
@@ -411,7 +411,7 @@ test('the commands report status, history, review decisions and bounded evidence
   assert.equal(evidence.code, 0);
   const [found, missing, malformed] = evidence.data.data.results;
   assert.equal(found.status, 'ok');
-  assert.deepEqual(found.refs, [{ kind: 'tool_result', line: 4, tool: 'bash', status: 'ok', excerpt: 'exit 2 token=[redacted]' }]);
+  assert.deepEqual(found.refs, [{ kind: 'tool_result', line: 4, tool: 'bash', status: 'ok', detail: 'failed result, short output, exit code 2' }]);
   assert.equal(evidence.text.includes(SECRET), false);
   assert.equal(missing.status, 'not_found');
   assert.deepEqual(malformed, { event_id: null, status: 'malformed_id' });
@@ -433,46 +433,126 @@ test('the commands report status, history, review decisions and bounded evidence
   assert.match(run(['status']).text, /is off \(user_disabled\)/);
 });
 
-test('evidence excerpts drop credentials of any length and never show tool arguments', (t) => {
-  const cases = [
-    [`login failed password=${SHORT_PASSWORD} for bob`, 'login failed password=[redacted] for bob'],
-    [`{"password": "${SHORT_PASSWORD} x", "user": "bob"}`, '{"password": [redacted], "user": "bob"}'],
-    [`mysql --password ${SHORT_PASSWORD} -u root`, 'mysql --password [redacted] -u root'],
-    [`export API_KEY=${SHORT_PASSWORD}; echo done`, 'export API_KEY=[redacted]; echo done'],
-    [`PGPASSWORD: '${SHORT_PASSWORD} y' next`, 'PGPASSWORD: [redacted] next'],
-    [`curl -H "Authorization: Bearer ${SHORT_PASSWORD}" https://bob:${SHORT_PASSWORD}@host/x`, 'curl -H "Authorization: [redacted]" https://[redacted]@host/x'],
-    [`{"headers":{"authorization":"Basic ${SHORT_PASSWORD}"}}`, '{"headers":{"authorization":[redacted]}}'],
-    [`got Bearer ${SHORT_PASSWORD} back`, 'got Bearer [redacted] back'],
-    ['commit 9f8e7d6c5b4a3f2e1d0c failed', 'commit [redacted] failed'],
-    ['Error: cannot find module x at line 12', 'Error: cannot find module x at line 12'],
-  ];
-  for (const [input, expected] of cases) {
-    const output = cli.excerpt(input);
-    assert.equal(output, expected);
-    assert.equal(output.includes(SHORT_PASSWORD), false, input);
-  }
-  assert.equal(cli.excerpt(`x ${'word '.repeat(400)}`).length, 300);
-
+test('evidence gives facts about a line and never its text, whatever shape a credential has', (t) => {
   const fx = fixture(t);
   enable(fx);
+  const outputs = [
+    `auth failed: password=${SHORT_PASSWORD}`,
+    `+ curl --user bob:${SHORT_PASSWORD} https://example.test\nCommand exited with code 22`,
+    `> Cookie: theme=dark; sid=${SHORT_PASSWORD}; pref=light`,
+    `the token is ${SHORT_PASSWORD} here ${'x'.repeat(3000)}`,
+  ];
   const session = (id) => writeSession(fx, id, [
     readSkill(1, fx.skillFile),
-    call(2, `${id}-1`, 'bash', { command: `deploy --password ${SHORT_PASSWORD}`, timeout: 5 }),
-    failure(3, `${id}-1`, 'bash', `auth failed: password=${SHORT_PASSWORD}`),
-    call(4, `${id}-2`, 'bash', { command: `deploy --password ${SHORT_PASSWORD}`, timeout: 5 }),
-    failure(5, `${id}-2`, 'bash', `auth failed: password=${SHORT_PASSWORD}`),
+    ...outputs.flatMap((output, index) => [
+      call(2 + index * 2, `${id}-${index}`, 'bash', { command: `deploy --password ${SHORT_PASSWORD}`, attempt: index }),
+      failure(3 + index * 2, `${id}-${index}`, 'bash', output),
+    ]),
+    call(20, `${id}-again`, 'bash', { command: `deploy --password ${SHORT_PASSWORD}`, attempt: 0 }),
+    failure(21, `${id}-again`, 'bash', outputs[0]),
+    said(22, 'aborted'),
   ]);
   record(fx, 'p1', session('p1'));
   record(fx, 'p2', session('p2'));
   const [candidate] = screened(fx);
-  for (const argv of [['evidence', candidate.event_ids.join(',')], ['evidence', candidate.event_ids.join(','), '--json']]) {
+  assert.deepEqual(candidate.reasons.map((reason) => reason.type).sort(), ['retry', 'tool_error', 'user_interrupt']);
+  const ids = candidate.event_ids.join(',');
+  for (const argv of [['evidence', ids], ['evidence', ids, '--json'], ['history', '--json'], ['status', '--json'], ['review', 'inspect', 'demo-skill']]) {
     const output = cli.run(argv, { cwd: fx.project, env: fx.environment, now: NOW });
     assert.equal(output.code, 0);
-    assert.equal(output.text.includes(SHORT_PASSWORD), false);
-    assert.equal(output.text.includes('deploy'), false, 'tool input is never shown');
-    assert.match(output.text, /repeated call with arguments: command, timeout/);
-    assert.match(output.text, /auth failed: password=\[redacted\]/);
+    for (const leak of [SHORT_PASSWORD, 'deploy', 'curl', 'bob', 'Cookie', 'theme', 'attempt', fx.root]) {
+      assert.equal(output.text.includes(leak), false, `${argv.join(' ')}: ${leak}`);
+    }
   }
+  const text = cli.run(['evidence', ids], { cwd: fx.project, env: fx.environment, now: NOW }).text;
+  assert.match(text, /line 4 tool_result bash: failed result, short output$/m);
+  assert.match(text, /line 6 tool_result bash: failed result, short output, exit code 22$/m);
+  assert.match(text, /line 10 tool_result bash: failed result, long output$/m);
+  assert.match(text, /line 11 tool_call bash: a call that already failed with the same arguments was made again$/m);
+  assert.match(text, /line 13 assistant: turn ended with stop reason aborted$/m);
+});
+
+test('two copies of one skill id are two skills, each with its own digest and trouble', (t) => {
+  const fx = fixture(t);
+  const copyDir = path.join(fx.root, 'elsewhere', 'skills', 'demo-skill');
+  fs.mkdirSync(copyDir, { recursive: true });
+  const copyFile = path.join(copyDir, 'SKILL.md');
+  fs.writeFileSync(copyFile, '# demo skill, another version\n');
+  const extracted = extract(fx, 'two', [
+    readSkill(1, fx.skillFile),
+    call(2, 'c1', 'bash', { command: 'make test' }),
+    failure(3, 'c1', 'bash', 'exit 2'),
+    readSkill(4, copyFile),
+    call(5, 'c2', 'bash', { command: `python ${copyDir}/scripts/gone.py` }),
+    failure(6, 'c2', 'bash', 'exit 2'),
+  ]);
+  const byClass = Object.fromEntries(extracted.events.map((event) => [event.signal.error_class, event.skill.digest]));
+  assert.deepEqual(Object.keys(byClass).sort(), ['command_failed', 'skill_resource']);
+  assert.equal(byClass.command_failed, events.skillDigest(fx.skillFile));
+  assert.equal(byClass.skill_resource, events.skillDigest(copyFile));
+  assert.equal(extracted.skillFiles.size, 2);
+});
+
+test('identical copies share one version: their trouble adds up and one removed copy does not hide the other', (t) => {
+  const fx = fixture(t);
+  enable(fx);
+  const copyDir = path.join(fx.root, 'elsewhere', 'skills', 'demo-skill');
+  fs.mkdirSync(copyDir, { recursive: true });
+  const copyFile = path.join(copyDir, 'SKILL.md');
+  fs.copyFileSync(fx.skillFile, copyFile);
+  const both = extract(fx, 'both', [
+    readSkill(1, fx.skillFile),
+    call(2, 'c1', 'bash', { command: 'make test' }),
+    failure(3, 'c1', 'bash', 'exit 2'),
+    readSkill(4, copyFile),
+    call(5, 'c2', 'bash', { command: 'make lint' }),
+    failure(6, 'c2', 'bash', 'exit 2'),
+  ]);
+  assert.deepEqual(both.events.map((event) => [event.signal.error_class, event.signal.count, event.evidence_refs.length]), [['command_failed', 2, 2]]);
+  for (const event of both.events) assert.equal(events.eventProblem(event), null);
+
+  const useCopy = (id, file) => writeSession(fx, id, [readSkill(1, file), call(2, `${id}-c`, 'bash', { command: 'make test' }), failure(3, `${id}-c`, 'bash', 'exit 2')]);
+  record(fx, 'i1', useCopy('i1', fx.skillFile));
+  record(fx, 'i2', useCopy('i2', copyFile));
+  assert.equal(screened(fx).length, 1);
+  assert.equal(Object.values(store.readState(fx.environment, 'locations').files)[0].length, 2);
+  fs.rmSync(copyFile);
+  assert.equal(screened(fx).length, 1, 'the first copy is still installed');
+  fs.rmSync(fx.skillFile);
+  assert.deepEqual(screened(fx), []);
+});
+
+test('a skill reached through a link that was retargeted after its invocation is unresolved', (t) => {
+  const fx = fixture(t);
+  const versions = path.join(fx.root, 'versions');
+  for (const version of ['a', 'b']) {
+    fs.mkdirSync(path.join(versions, version, 'demo-skill'), { recursive: true });
+    fs.writeFileSync(path.join(versions, version, 'demo-skill', 'SKILL.md'), `# demo skill ${version}\n`);
+  }
+  const link = path.join(fx.root, 'linked', 'skills');
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(path.join(versions, 'a'), link);
+  const linkedFile = path.join(link, 'demo-skill', 'SKILL.md');
+  const entries = [readSkill(1, linkedFile), call(2, 'c1', 'bash', { command: 'make test' }), failure(3, 'c1', 'bash', 'exit 2')];
+  const stable = extract(fx, 'linked', entries);
+  assert.equal(stable.events[0].skill.digest, events.skillDigest(path.join(versions, 'a', 'demo-skill', 'SKILL.md')));
+  assert.deepEqual([...stable.skillFiles.values()], [[path.join(versions, 'a', 'demo-skill', 'SKILL.md')]]);
+
+  // The link now leads to a version that already existed before the session.
+  fs.rmSync(link);
+  fs.symlinkSync(path.join(versions, 'b'), link);
+  const future = extract(fx, 'linked', entries);
+  assert.equal(future.events[0].skill.digest, events.skillDigest(path.join(versions, 'b', 'demo-skill', 'SKILL.md')), 'a link made before the session is trusted');
+  const past = events.extractSessionEvents({
+    lines: lines([header('linked', new Date(Date.now() - 3_600_000).toISOString()), ...entries.map((entry) => ({ ...entry, timestamp: new Date(Date.now() - 3_000_000).toISOString() }))]),
+    sessionId: 'linked', projectDir: fx.project, cwd: fx.project, sessionKind: 'main', now: NOW,
+  });
+  assert.deepEqual(past.events.map((event) => event.skill.digest), ['unresolved']);
+  assert.equal(past.skillFiles.size, 0);
+  // The link itself is what decides: it changed after that older invocation.
+  assert.equal(events.stableRealPath(linkedFile, Date.now() - 3_000_000), null);
+  assert.equal(events.stableRealPath(linkedFile, Date.now() + 60_000), path.join(versions, 'b', 'demo-skill', 'SKILL.md'));
+  assert.equal(events.stableRealPath(fx.skillFile, 0), fx.skillFile, 'a path without links is always stable');
 });
 
 test('evidence whose session is gone or whose line no longer matches is reported, not guessed', (t) => {

@@ -171,20 +171,58 @@ function callTargetsDirectory(args, skillDir) {
   return false;
 }
 
+const MAX_LINK_HOPS = 40;
+
 /**
- * Digest of a skill file as the session loaded it. A file that changed after
- * it was invoked is no longer what the session read, so its digest is
- * `unresolved` instead of the digest of the newer content.
+ * The real path of `file`, or null when a symbolic link on the way to it was
+ * created or retargeted after `since`: the path then no longer leads where it
+ * led when the session used it.
  */
-function skillDigestAsOf(skillFile, invokedAt) {
-  if (!Number.isFinite(invokedAt)) return 'unresolved';
+function stableRealPath(file, since) {
+  const split = (absolute) => {
+    const { root } = path.parse(absolute);
+    return { root, parts: absolute.slice(root.length).split(path.sep).filter(Boolean) };
+  };
+  let { root: current, parts: pending } = split(path.resolve(file));
+  let hops = 0;
+  while (pending.length) {
+    const next = path.join(current, pending.shift());
+    const info = fs.lstatSync(next);
+    if (!info.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    hops += 1;
+    if (hops > MAX_LINK_HOPS || info.ctimeMs > since) return null;
+    const target = split(path.resolve(current, fs.readlinkSync(next)));
+    pending = [...target.parts, ...pending];
+    current = target.root;
+  }
+  return current;
+}
+
+/**
+ * Digest of a skill file as the session loaded it, or `unresolved` when that
+ * cannot be established: the file or its folder changed after the skill was
+ * invoked, or the path now leads somewhere else. The digest of newer content
+ * is never reported for older trouble.
+ */
+function skillDigestAsOf(skill) {
+  const since = skill.invokedAt;
+  if (!Number.isFinite(since)) return 'unresolved';
   try {
-    const info = fs.statSync(skillFile);
-    if (Math.max(info.mtimeMs, info.ctimeMs) > invokedAt) return 'unresolved';
+    if (stableRealPath(skill.requested, since) !== skill.file) return 'unresolved';
+    const file = fs.statSync(skill.file);
+    const folder = fs.statSync(path.dirname(skill.file));
+    if (Math.max(file.mtimeMs, file.ctimeMs, folder.ctimeMs) > since) return 'unresolved';
   } catch {
     return 'unresolved';
   }
-  return skillDigest(skillFile);
+  return skillDigest(skill.file);
+}
+
+function realPathOrSelf(file) {
+  try { return fs.realpathSync(file); } catch { return file; }
 }
 
 const MAX_FAILED_CHAIN = 5000;
@@ -218,34 +256,40 @@ function skillVersionKey(skillId, digest) {
  * @param {string} input.cwd directory relative skill paths resolve against
  * @param {'main'|'subagent'} input.sessionKind
  * @param {Date} [input.now]
- * @returns {{ events: object[], skillFiles: Map<string, string> }} one event per
- *   invoked skill and signal category, and where each resolved skill version is
- *   installed (kept beside the events, never inside one)
+ * @returns {{ events: object[], skillFiles: Map<string, string[]> }} one event per
+ *   invoked skill version and signal category, and where each resolved version
+ *   is installed (kept beside the events, never inside one)
  */
 function extractSessionEvents(input) {
   const { lines, sessionId, projectDir, cwd } = input;
   const sessionKind = SESSION_KINDS.includes(input.sessionKind) ? input.sessionKind : 'main';
   const recordedAt = (input.now || new Date()).toISOString();
-  const skills = new Map(); // id -> { id, file, dir, invokedAt, signals: Map<"type\0class", { count, refs }> }
-  const calls = new Map(); // toolCallId -> { key, name, args, skillId }
-  const states = new Map(); // entry id -> { skillId, failed }
-  const root = Object.freeze({ skillId: null, failed: null });
+  const skills = new Map(); // real SKILL.md path -> { key, id, file, requested, dirs, invokedAt, signals }
+  const calls = new Map(); // toolCallId -> { key, name, args, skillKey }
+  const states = new Map(); // entry id -> { skillKey: key into `skills`, failed }
+  const root = Object.freeze({ skillKey: null, failed: null });
   let previous = root;
   let sessionStart = Number.NaN;
   let lastAssistant = null;
 
+  // Two copies of one skill id are two skills: each is keyed by its real file.
   const invoke = (resolved, time) => {
     if (!resolved) return null;
-    let skill = skills.get(resolved.id);
+    const file = realPathOrSelf(resolved.file);
+    let skill = skills.get(file);
     if (!skill) {
-      skill = { id: resolved.id, file: resolved.file, dir: path.dirname(resolved.file), invokedAt: Number.NaN, signals: new Map() };
-      skills.set(resolved.id, skill);
+      skill = {
+        key: file, id: resolved.id, file, requested: resolved.file,
+        dirs: new Set([path.dirname(file), path.dirname(resolved.file)]), invokedAt: Number.NaN, signals: new Map(),
+      };
+      skills.set(file, skill);
     }
+    skill.dirs.add(path.dirname(resolved.file));
     if (Number.isFinite(time) && !(skill.invokedAt <= time)) skill.invokedAt = time;
     return skill;
   };
-  const addSignal = (skillId, type, errorClass, ref) => {
-    const skill = skillId ? skills.get(skillId) : null;
+  const addSignal = (skillKey, type, errorClass, ref) => {
+    const skill = skillKey ? skills.get(skillKey) : null;
     if (!skill) return;
     const key = `${type}\0${errorClass}`;
     let signal = skill.signals.get(key);
@@ -281,7 +325,7 @@ function extractSessionEvents(input) {
     if (message && message.role === 'user') {
       const tag = SKILL_TAG.exec(messageText(message.content).slice(0, 8192));
       const skill = tag ? invoke(resolveSkillFile(tag[1], cwd), entryTime) : null;
-      if (skill) state = { ...state, skillId: skill.id };
+      if (skill) state = { ...state, skillKey: skill.key };
     } else if (message && message.role === 'assistant') {
       const blocks = Array.isArray(message.content) ? message.content : [];
       for (const block of blocks) {
@@ -289,17 +333,17 @@ function extractSessionEvents(input) {
         const name = String(block.name || '').toLowerCase();
         const args = isPlainObject(block.arguments) ? block.arguments : {};
         const skill = name === 'read' ? invoke(resolveSkillFile(args.path || args.file_path, cwd), entryTime) : null;
-        if (skill) state = { ...state, skillId: skill.id };
+        if (skill) state = { ...state, skillKey: skill.key };
         let key;
         try { key = shortHash(`${name}\0${JSON.stringify(args)}`); } catch { key = null; }
-        if (typeof block.id === 'string') calls.set(block.id, { key, name, args, skillId: state.skillId });
+        if (typeof block.id === 'string') calls.set(block.id, { key, name, args, skillKey: state.skillKey });
         if (key && !inherited && failedOnBranch(state.failed, key)) {
-          addSignal(state.skillId, 'retry', 'repeated_call', { kind: 'tool_call', line, tool: safeToolName(name) });
+          addSignal(state.skillKey, 'retry', 'repeated_call', { kind: 'tool_call', line, tool: safeToolName(name) });
         }
       }
       if (!inherited) {
-        lastAssistant = { stopReason: message.stopReason, line, skillId: state.skillId };
-        if (message.stopReason === 'aborted') addSignal(state.skillId, 'user_interrupt', 'aborted', { kind: 'assistant', line, tool: null });
+        lastAssistant = { stopReason: message.stopReason, line, skillKey: state.skillKey };
+        if (message.stopReason === 'aborted') addSignal(state.skillKey, 'user_interrupt', 'aborted', { kind: 'assistant', line, tool: null });
       }
     } else if (message && message.role === 'toolResult' && message.isError === true) {
       const call = calls.get(message.toolCallId);
@@ -308,11 +352,11 @@ function extractSessionEvents(input) {
         const name = String(message.toolName || (call && call.name) || '').toLowerCase();
         const ref = { kind: 'tool_result', line, tool: safeToolName(name) };
         let [type, errorClass] = classifyToolError(name, messageText(message.content).slice(0, 4096));
-        let owner = call ? call.skillId : state.skillId;
+        let owner = call ? call.skillKey : state.skillKey;
         if (type === 'tool_error' && call) {
           for (const skill of skills.values()) {
-            if (callTargetsDirectory(call.args, skill.dir)) {
-              owner = skill.id;
+            if ([...skill.dirs].some((dir) => callTargetsDirectory(call.args, dir))) {
+              owner = skill.key;
               errorClass = 'skill_resource';
               break;
             }
@@ -326,27 +370,39 @@ function extractSessionEvents(input) {
   }
 
   if (lastAssistant && lastAssistant.stopReason === 'error') {
-    addSignal(lastAssistant.skillId, 'task_failure', 'model_error', { kind: 'assistant', line: lastAssistant.line, tool: null });
+    addSignal(lastAssistant.skillKey, 'task_failure', 'model_error', { kind: 'assistant', line: lastAssistant.line, tool: null });
   } else if (lastAssistant && lastAssistant.stopReason === 'length') {
-    addSignal(lastAssistant.skillId, 'task_failure', 'output_limit', { kind: 'assistant', line: lastAssistant.line, tool: null });
+    addSignal(lastAssistant.skillKey, 'task_failure', 'output_limit', { kind: 'assistant', line: lastAssistant.line, tool: null });
   }
 
   const sessionReference = sessionRef(sessionId);
   const projectReference = projectRef(projectDir);
-  const dogfoodRan = skills.has(DOGFOOD_SKILL_ID);
-  const events = [];
+  const dogfoodRan = [...skills.values()].some((skill) => skill.id === DOGFOOD_SKILL_ID);
+  const byEventId = new Map();
   const skillFiles = new Map();
   for (const skill of skills.values()) {
-    const digest = skillDigestAsOf(skill.file, skill.invokedAt);
-    if (digest !== 'unresolved') skillFiles.set(skillVersionKey(skill.id, digest), skill.file);
+    const digest = skillDigestAsOf(skill);
+    if (digest !== 'unresolved') {
+      const versionKey = skillVersionKey(skill.id, digest);
+      if (!skillFiles.has(versionKey)) skillFiles.set(versionKey, []);
+      skillFiles.get(versionKey).push(skill.file);
+    }
     const signals = [...skill.signals.values()];
     if (dogfoodRan && skill.id !== DOGFOOD_SKILL_ID) signals.push({ type: 'explicit_dogfood', errorClass: 'none', count: 1, refs: [] });
     if (!signals.length) signals.push({ type: 'none', errorClass: 'none', count: 0, refs: [] });
     for (const signal of signals) {
       const fingerprint = fingerprintOf(skill.id, digest, signal.type, signal.errorClass);
-      events.push({
+      const eventId = eventIdOf(sessionReference, fingerprint);
+      // Identical copies of one skill share a version, so their signals are one event.
+      const existing = byEventId.get(eventId);
+      if (existing) {
+        existing.signal.count += signal.count;
+        existing.evidence_refs = [...existing.evidence_refs, ...signal.refs].slice(0, MAX_EVIDENCE_REFS);
+        continue;
+      }
+      byEventId.set(eventId, {
         schema_version: SCHEMA_VERSION,
-        event_id: eventIdOf(sessionReference, fingerprint),
+        event_id: eventId,
         recorded_at: recordedAt,
         session_ref: sessionReference,
         project_ref: projectReference,
@@ -359,7 +415,7 @@ function extractSessionEvents(input) {
       });
     }
   }
-  return { events, skillFiles };
+  return { events: [...byEventId.values()], skillFiles };
 }
 
 module.exports = {
@@ -376,4 +432,5 @@ module.exports = {
   shortHash,
   skillDigest,
   skillVersionKey,
+  stableRealPath,
 };

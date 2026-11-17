@@ -43,8 +43,8 @@ function activeDecision(review, candidate, now) {
 
 /**
  * Skills whose recent events crossed the threshold. An event counts only when
- * its digest is resolved and the skill file the session loaded still has it,
- * so a removed, replaced or edited skill never qualifies on old trouble.
+ * its digest is resolved and a skill file a session loaded it from still has
+ * it, so a removed, replaced or edited skill never qualifies on old trouble.
  * @returns {object[]} candidates, most recently troubled first
  */
 function screen(options = {}) {
@@ -64,8 +64,7 @@ function screen(options = {}) {
   const candidates = [];
   for (const [versionKey, group] of groups) {
     const { id, digest } = group[0].skill;
-    const file = Object.prototype.hasOwnProperty.call(locations, versionKey) ? locations[versionKey] : null;
-    if (typeof file !== 'string' || skillDigest(file) !== digest) continue;
+    if (!store.knownLocations(locations, versionKey).some((file) => skillDigest(file) === digest)) continue;
     const byFingerprint = new Map();
     for (const event of group) {
       if (!byFingerprint.has(event.fingerprint)) byFingerprint.set(event.fingerprint, []);
@@ -115,10 +114,10 @@ function claimNudge(options = {}) {
   let claimed = [];
   const outcome = store.updateState(env, 'nudge', (state) => {
     claimed = screen(options)
-      .filter((candidate) => !candidate.decision && state.shown[candidate.skill] !== candidate.key)
+      .filter((candidate) => !candidate.decision && state.shown[skillVersionKey(candidate.skill, candidate.digest)] !== candidate.key)
       .slice(0, MAX_NUDGE_SKILLS);
     if (!claimed.length) return null;
-    for (const candidate of claimed) state.shown[candidate.skill] = candidate.key;
+    for (const candidate of claimed) state.shown[skillVersionKey(candidate.skill, candidate.digest)] = candidate.key;
     return state;
   }, { wait: options.wait });
   if (!outcome.ok || !claimed.length) return null;
