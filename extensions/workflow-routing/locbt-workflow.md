@@ -1,15 +1,3 @@
----
-name: locbt-router
-description: Route web-development requests automatically when the user asks for advice, brainstorming, planning, investigation, fixes or implementation; do not infer permission for releases or production actions.
-when_to_use: Use for natural-language task routing and delegation in the user's Pi workflow.
-category: runtime
-keywords: [routing, web-development, advice, implementation, browser]
-compatibility: Requires the pi-light-kit workflow-routing extension for request-bound routing and pi-light for the subagent tool.
-metadata:
-  author: locbt
-  version: "1.0.0"
----
-
 # Automatic web-development workflow
 
 ## Activation and authority

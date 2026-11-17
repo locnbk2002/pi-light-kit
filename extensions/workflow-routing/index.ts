@@ -11,12 +11,13 @@ import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_RECEIVED, parseInputSignal, piLigh
 import { bindingMessage, routeResultText, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
 import { isChildRun } from './run-mode.ts';
 
-const SKILL_URL = new URL('../../skills/locbt-router/SKILL.md', import.meta.url);
+// The routing policy is part of this extension, not a catalog skill: it is injected as locbt_workflow.
+const POLICY_URL = new URL('./locbt-workflow.md', import.meta.url);
 
 export default function workflowRouting(pi: ExtensionAPI): void {
   // Children keep their own policy and the parent's route; nothing is installed there.
   if (isChildRun()) return;
-  const personalPolicy = skillBody(readFileSync(SKILL_URL, 'utf8'));
+  const personalPolicy = skillBody(readFileSync(POLICY_URL, 'utf8'));
   const policy = new ControllerPolicy();
   let queuedBindingId: string | undefined;
   // pi-light's input preflight: the received input awaiting its outcome (no authority yet), and the

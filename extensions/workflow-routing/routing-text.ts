@@ -56,7 +56,7 @@ export function reviewPolicy(models: PiLightModels | undefined): string {
   return `Cross-family review: the implementing model is ${models.controllerModel} (${models.controllerFamily} family). Reviews of work it produced must run on a different vendor family. ${delegate} ${tail}`;
 }
 
-/** Strip YAML frontmatter from the locbt-router skill so only its policy body enters the prompt. */
+/** Strip any YAML frontmatter from the routing policy so only its body enters the prompt. */
 export function skillBody(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim();
 }
