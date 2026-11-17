@@ -168,7 +168,7 @@ When `--fix` is provided, apply fixes iteratively after the audit:
    - For hardcoded secrets: replace secret with an environment variable reference, add rotation instruction, and never rewrite git history automatically.
    - Commit: `security(fix-N): <short description>`.
 3. Stop early if guard fails — report the failure instead of proceeding.
-4. Uses `ak-autoresearch` guard pattern for regression prevention. Use `--iterations N` to cap fix iterations.
+4. Guards against regressions by rerunning the tests or lint after every fix. Use `--iterations N` to cap fix iterations.
 
 ---
 
@@ -248,8 +248,6 @@ See `references/red-team-personas.md` for the full persona catalog and TSV schem
 ## Lineage
 
 Faithful absorption of upstream `/autoresearch:security` ([uditgoenka/autoresearch](https://github.com/uditgoenka/autoresearch), MIT) merged with AgentKit fast secret/dependency/vulnerability scanning.
-
-See `/ak-autoresearch` for the full family map.
 
 ## Optional finding-triage experiment
 
