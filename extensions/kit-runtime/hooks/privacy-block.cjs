@@ -55,10 +55,6 @@ const MAX_GRANT_BYTES = 4096;
  *   exact call in the native prompt, so the grant never widens permissions;
  *   in a non-interactive run nobody can answer and the call is denied.
  * - Codex applies updatedInput only with "allow" and does not support "ask".
- * - Pi: the kit bridge applies updatedInput itself and blocks only on "deny";
- *   Pi has no native per-call prompt for "ask" to open. The user's chat answer
- *   before the APPROVED: retry is the approval, so "allow" (as on Codex) states
- *   what happens. The question is asked as a plain chat message.
  * - Without a known runtime, no decision: harnesses that honor updatedInput on
  *   its own (the Pi bridge) apply it; others run the unmodified call, whose
  *   marked path does not exist.
@@ -71,10 +67,6 @@ const RUNTIME_PROFILES = {
   codex: {
     askUser: 'Call request_user_input with the question above when it is available. '
       + 'Otherwise ask the question as a plain chat message and end your turn to wait for the answer.',
-    allowDecision: 'allow',
-  },
-  pi: {
-    askUser: 'Ask the user the question above as a plain chat message and end your turn to wait for the answer.',
     allowDecision: 'allow',
   },
 };
