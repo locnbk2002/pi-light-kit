@@ -1235,6 +1235,58 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
   }
 }
 
+const requireCjs = createRequire(import.meta.url);
+
+/**
+ * Skill self-improve: record content-free skill events when a session ends
+ * (subagent sessions too), nudge once at session start, and serve the
+ * /self-improve command. Off until the user enables it; every failure is
+ * silent because none of it may delay or break a session.
+ */
+export function registerSkillSelfImprove(pi, supplied = {}) {
+  const env = supplied.env || process.env;
+  let screening;
+  let cli;
+  try {
+    screening = requireCjs("./self-improve/self-improve-screening.cjs");
+    cli = requireCjs("./self-improve/self-improve-cli.cjs");
+  } catch {
+    return;
+  }
+  const isSubagent = () => Boolean(env.PI_SUBAGENT_ID);
+  pi.on("session_shutdown", (_event, ctx) => {
+    try {
+      screening.recordSessionFile({
+        file: ctx.sessionManager.getSessionFile(),
+        sessionId: ctx.sessionManager.getSessionId(),
+        cwd: ctx.cwd,
+        sessionKind: isSubagent() ? "subagent" : "main",
+        env,
+      });
+    } catch { /* best-effort */ }
+  });
+  pi.on("session_start", (_event, ctx) => {
+    // A child session has no user to nudge, and a headless run has no place to show it.
+    if (isSubagent() || !ctx?.hasUI) return;
+    try {
+      const nudge = screening.pendingNudge({ cwd: ctx.cwd, env });
+      if (!nudge) return;
+      ctx.ui.notify(nudge.line, "info");
+      nudge.markShown();
+    } catch { /* best-effort */ }
+  });
+  if (typeof pi.registerCommand === "function") {
+    pi.registerCommand("self-improve", {
+      description: "Skill self-improve: enable | disable | status | history | evidence | review",
+      handler: async (args, ctx) => {
+        const result = cli.run(cli.splitArguments(args), { cwd: ctx.cwd, env });
+        if (ctx?.hasUI) ctx.ui.notify(result.text, result.code === 0 ? "info" : "error");
+        else process.stdout.write(`${result.text}\n`);
+      },
+    });
+  }
+}
+
 const PACKAGE_AGENTS_DIR = fileURLToPath(new URL("../../agents/", import.meta.url));
 
 /** True while the AgentKit Pi runtime is still installed in the active profile. */
@@ -1266,6 +1318,7 @@ export default function agentKitHookExtension(pi) {
   pi.events.on("pi-light:agent-dirs:query", (query) => {
     if (query && typeof query.reply === "function") query.reply(PACKAGE_AGENTS_DIR);
   });
+  try { registerSkillSelfImprove(pi); } catch { /* optional feature */ }
   try {
     createAgentKitHookBridge(pi);
   } catch {

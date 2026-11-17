@@ -16,6 +16,14 @@
       "default": -1,
       "description": "User coding experience level: -1=disabled, 0=eli5, 1=junior, 2=mid-level, 3=senior, 4=tech-lead, 5=god-mode"
     },
+    "skillSelfImprove": {
+      "type": "object",
+      "description": "Skill self-improve: record content-free skill trouble events at session end and suggest a review. Off by default; a project file can only turn it off.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false, "description": "Record events and show the session-start nudge" }
+      },
+      "additionalProperties": false
+    },
     "privacyBlock": {
       "type": "boolean",
       "default": true,
