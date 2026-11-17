@@ -70,14 +70,12 @@ export const EVENT_POLICY = Object.freeze({
   UserPromptSubmit: Object.freeze({
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["*"] },
     "secret-output-guardrail.cjs": { failureMode: "open", matchers: ["*"] },
-    "simplify-gate.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   SessionStart: Object.freeze({
     "session-init.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   Stop: Object.freeze({
     "agent-behavior-linter.cjs": { failureMode: "open", matchers: ["*"] },
-    "cook-after-plan-reminder.cjs": { failureMode: "open", matchers: ["*"] },
     "session-state.cjs": { failureMode: "open", matchers: ["*"] },
   }),
 });
@@ -318,7 +316,6 @@ function childEnvironment(handler, sessionId, projectTrusted = false) {
   copyEnv("PI_KIT_HOOK_LOG_DIR", env);
   if (handler.failureMode === "open") copyEnv("PATH", env);
   else env.PATH = minimalPath();
-  if (handler.id === "simplify-gate.cjs") copyEnv("PI_KIT_SIMPLIFY_DISABLED", env);
   env.PI_SESSION_ID = sessionId;
   // The project's .pikit.json is honoured only for an explicitly trusted
   // project (ak-prefs-client.cjs). Set here, never inherited.

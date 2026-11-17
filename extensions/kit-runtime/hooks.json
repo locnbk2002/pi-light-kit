@@ -150,14 +150,6 @@
         ],
         "handlers": [
           {
-            "id": "cook-after-plan-reminder.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/cook-after-plan-reminder.cjs"
-            ],
-            "failureMode": "open"
-          },
-          {
             "id": "session-state.cjs",
             "command": "node",
             "args": [
@@ -195,14 +187,6 @@
             "command": "node",
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/dev-rules-reminder.cjs"
-            ],
-            "failureMode": "open"
-          },
-          {
-            "id": "simplify-gate.cjs",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/simplify-gate.cjs"
             ],
             "failureMode": "open"
           }

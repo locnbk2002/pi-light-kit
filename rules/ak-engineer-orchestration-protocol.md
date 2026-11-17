@@ -44,6 +44,5 @@ Handle `BLOCKED` and `NEEDS_CONTEXT` by changing context, scope, or approach. Do
 
 ## Model Escalation
 
-When the current session or a subagent runs on a model below `fable` (e.g. `opus`, `sonnet`, `haiku`) and hits a hard problem — repeated failed attempts, a high-stakes design fork, or fuzzy requirements — spawn the `kongming` agent for counsel instead of switching the session model. `kongming` runs autonomously on the strongest available model and returns full advice in one reply (no interview, no user round-trips). Give it the task, evidence gathered so far, approaches tried, and the specific question. It advises only; the caller stays responsible for the implementation. For interview-driven advisory with user participation, use `advisor` / `/ak-advise` instead.
+When the controller or a subagent hits a hard problem (repeated failed attempts, a high-stakes design fork, or fuzzy requirements), spawn the `counsel` agent instead of switching the session model. `counsel` runs autonomously on Fable and returns full advice in one reply (no interview, no user round-trips). Give it the task, evidence gathered so far, approaches tried, and the specific question. It advises only; the caller stays responsible for the implementation. For an interview with the user, use the `advisor` agent (herdr only; outside herdr run the interview with `ask_user`). <!-- pi-light-kit: Phase 12 kept rule (2026-11-17) -->
 
-For multi-session team work, use `/ak-team` and its skill-local rules.
