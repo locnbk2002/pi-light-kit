@@ -1,11 +1,19 @@
 {
   "name": "pi-light-kit",
   "private": true,
+  "version": "0.1.0",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "extensions": ["./extensions/kit-runtime/index.ts", "./extensions/workflow-routing/index.ts"],
-    "skills": ["./skills"]
+    "extensions": [
+      "./extensions/kit-runtime/index.ts",
+      "./extensions/workflow-routing/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
   },
   "scripts": {
     "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/",
