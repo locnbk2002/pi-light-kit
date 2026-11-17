@@ -92,15 +92,17 @@ if (!clear && args[0].startsWith('-')) {
   process.exit(1);
 }
 
+// Pi exports PI_SESSION_ID to every bash tool command (the same id the bridge
+// passes to hooks); PI_KIT_SESSION_ID is an optional explicit override.
 const { context: sessionContext, reason } = describeSessionStateContext({
-  sessionId: process['env'].PI_KIT_SESSION_ID,
+  sessionId: process['env'].PI_KIT_SESSION_ID || process['env'].PI_SESSION_ID,
   cwd: process['env'].PI_KIT_PROJECT_ROOT || process.cwd(),
   requireBinding: true
 });
 
 if (!sessionContext) {
   fail(`no bound session state (${reason}); the active plan was not changed. ` +
-    'Run this from a session started in the project, with PI_KIT_SESSION_ID set.');
+    'Run this from a Pi session started in the project (Pi sets PI_SESSION_ID for bash commands).');
 }
 
 // The session belongs to the project it was bound in. Invoking the script from
