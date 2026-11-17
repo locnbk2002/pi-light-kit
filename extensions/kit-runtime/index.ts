@@ -1138,7 +1138,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
       let sessionId;
       try { sessionId = boundedSessionID(ctx.sessionManager.getSessionId()); } catch {
         if (config.hooks.PreToolUse?.length) {
-          return { block: true, reason: "AgentKit security hooks rejected an invalid Pi session identity" };
+          return { block: true, reason: "pi-light-kit security hooks rejected an invalid Pi session identity" };
         }
         return;
       }
@@ -1150,7 +1150,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
         if (outcome.block) return { block: true, reason: outcome.reason };
       }
       if (ruleLoadFailed && MUTATING_RULE_TOOLS.has(toolName)) {
-        return { block: true, reason: "AgentKit owned rules are unavailable because an owned rule file could not be loaded" };
+        return { block: true, reason: "pi-light-kit owned rules are unavailable because an owned rule file could not be loaded" };
       }
       return applyScopedRules(sessionId, event, ctx);
     });
@@ -1277,7 +1277,7 @@ export default function agentKitHookExtension(pi) {
     pi.on("tool_call", (event) => {
       const toolName = String(event.toolName || "").toLowerCase();
       if (TOOL_NAMES[toolName]) {
-        return { block: true, reason: "AgentKit security hooks are unavailable because their emitted configuration was rejected" };
+        return { block: true, reason: "pi-light-kit security hooks are unavailable because their emitted configuration was rejected" };
       }
     });
   }

@@ -233,12 +233,12 @@ function formatBlockMessage({ result, runtime, retryAvailable }) {
   const retry = retryAvailable
     ? [
       '  If the user approves: retry the same tool call once, unchanged except that each',
-      '  protected path above is prefixed with APPROVED: . AgentKit removes the prefix before',
+      '  protected path above is prefixed with APPROVED: . pi-light-kit removes the prefix before',
       `  the tool runs. The approval covers one ${operation} of these paths in this session`,
       `  and expires in ${Math.round(GRANT_TTL_MS / 60000)} minutes.`,
     ]
     : [
-      '  Approval retry is unavailable here (no session identity or AgentKit state could not',
+      '  Approval retry is unavailable here (no session identity or pi-light-kit state could not',
       '  be written). Continue without this file.',
     ];
 
