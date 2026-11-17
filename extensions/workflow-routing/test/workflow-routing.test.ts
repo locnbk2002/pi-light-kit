@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import workflowRouting from '../index.ts';
 import { ControllerPolicy } from '../controller-policy.ts';
-import { MODELS_QUERY, parseModels, queryModels, type ModelsQuery } from '../models-query.ts';
+import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_PREFLIGHT_QUERY, INPUT_RECEIVED, MODELS_QUERY, parseInputSignal, parseModels, piLightDrivesInput,
+  queryModels, type ModelsQuery } from '../pi-light-events.ts';
 import { isChildRun, isHerdrSubagentChild, isOneShotInvocation } from '../run-mode.ts';
 
 // Names retired from the workflow, assembled at runtime so a repository grep finds no leftovers.
@@ -13,7 +14,6 @@ const RETIRED_COMMANDS = ['advisor', 'back', ['cancel', 'advisor'].join('-'), 'c
 
 const OPUS = 'anthropic/claude-opus-5-5';
 const SOL = 'openai-codex/gpt-6.1-sol';
-const EFFORT = 'Start each subagent task with one line "solutionSpace: ..." (at most 2,000 characters) saying how open-ended the problem is (fix given vs. open cause), not how much work it is; a small judge model uses it to pick the child\'s reasoning effort. Add a :level suffix to model only when the user asked for a specific effort.';
 
 function createBus() {
   const emitter = new EventEmitter();
@@ -29,7 +29,7 @@ type Answer = Record<string, unknown> | null;
  * Partial Pi doubles that exercise the registered real handlers. `piLight` stands in for
  * pi-light's models answer on the shared bus; null means pi-light is not installed.
  */
-function extensionHarness(piLight: Answer = { controllerModel: OPUS, controllerFamily: 'anthropic', reviewerModel: SOL, effortInstruction: EFFORT }) {
+function extensionHarness(piLight: Answer = { controllerModel: OPUS, controllerFamily: 'anthropic', reviewerModel: SOL }) {
   const commands = new Map<string, Parameters<ExtensionAPI['registerCommand']>[1]>();
   const tools = new Map<string, Parameters<ExtensionAPI['registerTool']>[0]>();
   const events = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
@@ -276,7 +276,7 @@ test('workflow tells the Opus controller to delegate reviews to the model pi-lig
   assert.match(none, /No configured model from another family is available for review/);
 });
 
-test('without pi-light the workflow uses generic review text and no effort instruction', async () => {
+test('without pi-light the workflow uses generic review text', async () => {
   for (const answer of [null, { controllerModel: 'not a model', controllerFamily: 'x' }]) {
     const workflow = await workflowText(extensionHarness(answer));
     assert.match(workflow, /Cross-family review: reviews of work you produced/);
@@ -286,13 +286,86 @@ test('without pi-light the workflow uses generic review text and no effort instr
   }
 });
 
-test('the solutionSpace line appears exactly once, only while pi-light reports its effort judge on', async () => {
-  const on = await workflowText(extensionHarness());
-  assert.equal(on.split('solutionSpace: ...').length, 2);
-  assert.match(on, /small judge model uses it to pick the child's reasoning effort/);
-  assert.ok(on.includes(`controller fallback chain. ${EFFORT} Outside herdr`));
-  const off = await workflowText(extensionHarness({ controllerModel: OPUS, controllerFamily: 'anthropic', reviewerModel: SOL }));
-  assert.doesNotMatch(off, /solutionSpace/);
+test('the effort-judge instruction is pi-light\'s own section, never part of locbt_workflow', async () => {
+  const workflow = await workflowText(extensionHarness({ controllerModel: OPUS, controllerFamily: 'anthropic', reviewerModel: SOL, effortInstruction: 'Start each subagent task with one line "solutionSpace: ..."' }));
+  assert.doesNotMatch(workflow, /solutionSpace/);
+  assert.match(workflow, /children then run on the controller fallback chain\. Outside herdr/);
+});
+
+/** A stand-in for pi-light's input preflight on the shared bus, driving the registered real handlers. */
+function preflight(harness: Harness) {
+  harness.bus.on(INPUT_PREFLIGHT_QUERY, data => (data as { reply(value: unknown): void }).reply(true));
+  return (channel: string, text: string, source = 'rpc', streamingBehavior?: string) =>
+    harness.bus.emit(channel, { text, source, ctx: harness.ctx, ...(streamingBehavior ? { streamingBehavior } : {}) });
+}
+const steerBindings = (harness: Harness) => harness.sentRecords.filter(r => (r.options as { deliverAs?: string }).deliverAs === 'steer')
+  .map(r => (r.message as { details: { requestId: string } }).details.requestId);
+
+test('with pi-light preflight: a dropped input revokes the earlier grant and publishes no binding, in either load order', async () => {
+  for (const order of ['pi-light-first', 'kit-first']) {
+    const harness = extensionHarness();
+    const signal = preflight(harness);
+    (harness.ctx as { isIdle: () => boolean }).isIdle = () => false;
+    const A = 'Implement hello.txt.';
+    signal(INPUT_RECEIVED, A, 'rpc', 'steer');
+    assert.deepEqual(await harness.event('input', { text: A, source: 'rpc', streamingBehavior: 'steer' }), { action: 'continue' });
+    signal(INPUT_ACCEPTED, A, 'rpc', 'steer');
+    const [idA] = steerBindings(harness);
+    await harness.route({ intent: 'implement', requestId: idA, requestQuote: A, scope: 'hello.txt' });
+    assert.equal(status(harness), 'controller | implement | ak-cook');
+    const B = 'Stop. Explain only.';
+    // pi-light first: the workflow's own handler never runs for B. Kit first: it runs, but defers.
+    if (order === 'kit-first') assert.deepEqual(await harness.event('input', { text: B, source: 'rpc', streamingBehavior: 'steer' }), { action: 'continue' });
+    signal(INPUT_RECEIVED, B, 'rpc', 'steer');
+    assert.equal(status(harness), UNROUTED, `${order}: revoked before controller selection finishes`);
+    await assert.rejects(harness.route({ intent: 'implement', requestId: idA, requestQuote: A, scope: 'hello.txt' }), /missing or stale/);
+    signal(INPUT_HANDLED, B, 'rpc', 'steer');
+    assert.deepEqual(steerBindings(harness), [idA], `${order}: no binding for the dropped input`);
+    assert.equal(status(harness), UNROUTED);
+    await assert.rejects(harness.route({ intent: 'advice', requestId: idA, requestQuote: B, scope: 'x' }), /missing or stale/);
+  }
+});
+
+test('with pi-light preflight: the received input is bound once when accepted', async () => {
+  const harness = extensionHarness();
+  const signal = preflight(harness);
+  await harness.event('input', { text: 'early', source: 'rpc' });
+  assert.equal(harness.sentRecords.length, 0, 'the own input handler defers to pi-light');
+  signal(INPUT_RECEIVED, 'Implement hello.txt.', 'interactive');
+  signal(INPUT_ACCEPTED, 'Implement hello.txt.', 'interactive');
+  assert.equal(harness.sentRecords.length, 0, 'an idle run is bound by before_agent_start, not by a steer record');
+  const route = await currentRouteBound(harness);
+  await harness.route({ ...route, requestQuote: 'Implement hello.txt.' });
+  assert.equal(status(harness), 'controller | implement | ak-cook');
+  (harness.ctx as { isIdle: () => boolean }).isIdle = () => false;
+  signal(INPUT_RECEIVED, 'Explain.', 'rpc', 'steer');
+  signal(INPUT_ACCEPTED, 'Explain.', 'rpc', 'steer');
+  signal(INPUT_ACCEPTED, 'Explain.', 'rpc', 'steer');
+  assert.equal(steerBindings(harness).length, 1, 'one steer binding per request');
+  // Malformed signals are ignored; extension-originated input still only revokes.
+  harness.bus.emit(INPUT_RECEIVED, { text: 42, source: 'rpc', ctx: harness.ctx });
+  signal(INPUT_RECEIVED, 'Implement it.', 'extension');
+  assert.equal(status(harness), UNROUTED);
+  await assert.rejects(harness.route({ intent: 'implement', requestId: steerBindings(harness)[0], requestQuote: 'Explain.', scope: 'x' }), /missing or stale/);
+});
+
+async function currentRouteBound(harness: Harness) {
+  const result = await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }) as { message: { content: string } };
+  const requestId = /Current human request ID: ([^.]+)\./.exec(result.message.content)?.[1] ?? '';
+  return { requestId, scope: 'hello.txt only', intent: 'implement' };
+}
+
+test('preflight protocol helpers: presence and payload validation', () => {
+  const bus = createBus();
+  assert.equal(piLightDrivesInput(bus), false);
+  bus.on(INPUT_PREFLIGHT_QUERY, data => (data as { reply(value: unknown): void }).reply('yes'));
+  assert.equal(piLightDrivesInput(bus), false, 'only an explicit true counts');
+  bus.on(INPUT_PREFLIGHT_QUERY, data => (data as { reply(value: unknown): void }).reply(true));
+  assert.equal(piLightDrivesInput(bus), true);
+  assert.deepEqual(parseInputSignal({ text: 'a', source: 'rpc', ctx: {} }), { text: 'a', source: 'rpc', ctx: {} });
+  for (const bad of [null, {}, { text: 'a', source: 'rpc' }, { text: 'a', source: 1, ctx: {} }, { text: 'a', source: 'rpc', ctx: {}, streamingBehavior: 3 }]) {
+    assert.equal(parseInputSignal(bad), undefined, JSON.stringify(bad));
+  }
 });
 
 test('durable routing bindings: the static section never carries per-turn IDs or modes', async () => {
@@ -345,8 +418,7 @@ test('models answer validation: malformed or oversized answers count as no answe
     { controllerModel: 'pi-light/controller', controllerFamily: 'anthropic', reviewerModel: SOL });
   for (const bad of [null, 'x', {}, { controllerModel: OPUS }, { controllerModel: OPUS, controllerFamily: 'a b' },
     { controllerModel: OPUS, controllerFamily: 'anthropic', reviewerModel: 'bad model"' },
-    { controllerModel: OPUS, controllerFamily: 'anthropic', effortInstruction: 'x'.repeat(2001) },
-    { controllerModel: OPUS, controllerFamily: 'anthropic', effortInstruction: ' ' }]) {
+    { controllerModel: 'x/' + 'y'.repeat(200), controllerFamily: 'anthropic' }]) {
     assert.equal(parseModels(bad), undefined, JSON.stringify(bad));
   }
   const bus = createBus();

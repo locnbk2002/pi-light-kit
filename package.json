@@ -8,7 +8,7 @@
     "skills": ["./skills"]
   },
   "scripts": {
-    "test": "tsx --test extensions/workflow-routing/test/*.test.ts && node --test extensions/kit-runtime/test/",
+    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {

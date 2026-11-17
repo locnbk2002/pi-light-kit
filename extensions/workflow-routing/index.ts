@@ -1,12 +1,13 @@
 // Request-bound routing workflow: the route_task tool, the per-request binding, the mode commands,
 // the route status and the `locbt_workflow` system-prompt section. Model features (controller
-// fallback, the main-model gate, the effort judge) belong to pi-light; their facts arrive over
-// pi.events (see models-query.ts) and the section falls back to generic text without them.
+// fallback, the main-model gate, the effort judge and its prompt guidance) belong to pi-light; its
+// model facts and input preflight arrive over pi.events (see pi-light-events.ts), and without
+// pi-light the section falls back to generic text and this extension binds inputs itself.
 import { readFileSync } from 'node:fs';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ControllerPolicy } from './controller-policy.ts';
-import { queryModels } from './models-query.ts';
+import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_RECEIVED, parseInputSignal, piLightDrivesInput, queryModels, type InputSignal } from './pi-light-events.ts';
 import { bindingMessage, routeResultText, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
 import { isChildRun } from './run-mode.ts';
 
@@ -19,6 +20,10 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   const policy = new ControllerPolicy();
   let queuedBindingId: string | undefined;
 
+  function revoke(ctx: ExtensionContext): void {
+    policy.reset();
+    update(ctx);
+  }
   function update(ctx: ExtensionContext): void {
     ctx.ui.setStatus(STATUS_KEY, statusText(policy));
   }
@@ -65,16 +70,34 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     });
   }
 
-  pi.on('input', (event, ctx) => {
-    // Only raw human interactive/RPC input can be a routing authority. Even
-    // extension input revokes an old grant; it can never create a new one.
-    policy.captureInput(event.text, event.source);
+  // Only raw human interactive/RPC input can be a routing authority. Even
+  // extension input revokes an old grant; it can never create a new one.
+  function capture(text: string, source: string, ctx: ExtensionContext): void {
+    policy.captureInput(text, source);
     update(ctx);
-    if (!ctx.isIdle() && event.streamingBehavior && policy.request) {
+  }
+  function publishSteerBinding(streamingBehavior: string | undefined, ctx: ExtensionContext): void {
+    if (!ctx.isIdle() && streamingBehavior && policy.request && queuedBindingId !== policy.request.id) {
       // Steering may not run before_agent_start. Queue one durable record at
       // the tail instead of moving temporary metadata across signed history.
       pi.sendMessage(bindingMessage(policy), { deliverAs: 'steer' });
       queuedBindingId = policy.request.id;
+    }
+  }
+  // With pi-light, follow its input preflight: capture (and revoke) before its asynchronous
+  // controller selection, bind only an accepted input, and revoke when it drops the input.
+  const onSignal = (handle: (signal: InputSignal & { ctx: ExtensionContext }) => void) => (data: unknown) => {
+    const signal = parseInputSignal(data);
+    if (!signal) return;
+    try { handle(signal as InputSignal & { ctx: ExtensionContext }); } catch { policy.reset(); }
+  };
+  pi.events.on(INPUT_RECEIVED, onSignal(signal => capture(signal.text, signal.source, signal.ctx)));
+  pi.events.on(INPUT_ACCEPTED, onSignal(signal => publishSteerBinding(signal.streamingBehavior, signal.ctx)));
+  pi.events.on(INPUT_HANDLED, onSignal(signal => revoke(signal.ctx)));
+  pi.on('input', (event, ctx) => {
+    if (!piLightDrivesInput(pi.events)) {
+      capture(event.text, event.source, ctx);
+      publishSteerBinding(event.streamingBehavior, ctx);
     }
     return { action: 'continue' };
   });
@@ -91,7 +114,6 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     return { message: bindingMessage(policy) };
   });
 
-  const revoke = (ctx: ExtensionContext) => { policy.reset(); update(ctx); };
   pi.on('agent_settled', (_event, ctx) => revoke(ctx));
   pi.on('session_tree', (_event, ctx) => revoke(ctx));
   pi.on('session_start', (_event, ctx) => {
