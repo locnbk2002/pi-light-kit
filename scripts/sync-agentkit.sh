@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Sync pi-light-kit with the latest AgentKit engineer beta.
 #
-# Usage: scripts/sync-agentkit.sh [--to <version>] [--from <version>] [--no-branch] [--no-self-update]
+# Usage: scripts/sync-agentkit.sh [--to <version>] [--no-self-update]
+#        scripts/sync-agentkit.sh --no-branch [--from <version>] [--to <version>] [--skip-checks]
 #
 # Reads the last synced version from .agentkit-upstream, finds the newest beta
 # engineer release, builds both Pi projections with `ak`, applies the change
 # (scripts/sync-agentkit-apply.mjs), rewrites mentions of non-shipped skills,
 # then runs the cross-reference guard, tests and typecheck. Work happens on a
-# sync/agentkit-<version> branch. Nothing is committed or pushed; the report
-# is written to sync-report.md at the repo root (untracked) for the PR body.
+# sync/agentkit-<version> branch cut from the current branch, whose
+# .agentkit-upstream is the baseline. When that sync branch already exists
+# locally or on origin (an open sync PR), the run stops without changes.
+# --from (replay an older baseline) and --skip-checks (tests of this script)
+# need --no-branch, which works in the current tree. Nothing is committed or
+# pushed; the report is written to sync-report.md at the repo root (untracked).
 #
 # Auth: an existing `ak` sign-in, or AGENTKIT_API_KEY in the environment.
-# Exit codes: 0 synced or already current, 1 setup/build failure,
-#             2 synced with conflicts or failing checks (see the report).
+# Exit codes: 0 synced cleanly, already current, or sync branch already open;
+#             1 setup, build or merge failure; 2 synced, but conflicts, files
+#             to review or failing checks (see the report).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,13 +28,15 @@ TO=""
 FROM=""
 BRANCH=1
 SELF_UPDATE=1
+CHECKS=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --to) TO="$2"; shift 2 ;;
     --from) FROM="$2"; shift 2 ;;
     --no-branch) BRANCH=0; shift ;;
     --no-self-update) SELF_UPDATE=0; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    --skip-checks) CHECKS=0; shift ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -37,6 +45,10 @@ die() { echo "sync-agentkit: $*" >&2; exit 1; }
 command -v ak >/dev/null || die "ak CLI not found (install: curl -fsSL https://agentkit.best/install.sh | AK_CHANNEL=beta sh)"
 command -v git >/dev/null || die "git not found"
 
+if [ "$BRANCH" = 1 ] && { [ -n "$FROM" ] || [ "$CHECKS" = 0 ]; }; then
+  die "--from and --skip-checks need --no-branch"
+fi
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has uncommitted changes"
 FROM="${FROM:-$(tr -d '[:space:]' < .agentkit-upstream)}"
 [ -n "$FROM" ] || die ".agentkit-upstream is empty"
 
@@ -58,6 +70,14 @@ if [ "$TO" = "$FROM" ]; then
   echo "sync-agentkit: already at AgentKit engineer $FROM; nothing to do"
   exit 0
 fi
+if [ "$BRANCH" = 1 ]; then
+  SYNC_BRANCH="sync/agentkit-$TO"
+  if git show-ref --verify --quiet "refs/heads/$SYNC_BRANCH" \
+    || { git remote get-url origin >/dev/null 2>&1 && [ -n "$(git ls-remote --heads origin "$SYNC_BRANCH")" ]; }; then
+    echo "sync-agentkit: $SYNC_BRANCH already exists; review or merge that sync before running again"
+    exit 0
+  fi
+fi
 echo "sync-agentkit: $FROM -> $TO"
 
 if ! ak whoami >/dev/null 2>&1; then
@@ -65,9 +85,8 @@ if ! ak whoami >/dev/null 2>&1; then
   ak login --no-interactive >/dev/null || die "ak login with AGENTKIT_API_KEY failed"
 fi
 
-[ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has uncommitted changes"
 if [ "$BRANCH" = 1 ]; then
-  git switch -c "sync/agentkit-$TO" >/dev/null 2>&1 || git switch "sync/agentkit-$TO" >/dev/null || die "cannot switch to sync/agentkit-$TO"
+  git switch -c "$SYNC_BRANCH" >/dev/null || die "cannot create $SYNC_BRANCH"
 fi
 
 WORK="$(mktemp -d)"
@@ -81,7 +100,16 @@ for version in "$FROM" "$TO"; do
   [ -d "$WORK/$version/engineer/.pi" ] || die "unexpected build layout for $version (no engineer/.pi)"
 done
 
-node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engineer/.pi" --report "$WORK/files.md" >/dev/null
+STATUS=0
+APPLY=0
+node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engineer/.pi" \
+  --report "$WORK/files.md" >/dev/null 2>"$WORK/apply.err" || APPLY=$?
+case "$APPLY" in
+  0) ;;
+  3) STATUS=2 ;;
+  *) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
+     die "applying $FROM -> $TO failed (exit $APPLY); the tree is partly updated, see the errors above" ;;
+esac
 
 mapfile -t TOUCHED < "$WORK/sync-touched-files.txt"
 if [ "${#TOUCHED[@]}" -gt 0 ]; then
@@ -89,10 +117,11 @@ if [ "${#TOUCHED[@]}" -gt 0 ]; then
 fi
 printf '%s\n' "$TO" > .agentkit-upstream
 
-STATUS=0
 check() {
   local name="$1"; shift
-  if "$@" >"$WORK/check.log" 2>&1; then
+  if [ "$CHECKS" = 0 ]; then
+    echo "- $name: skipped"
+  elif "$@" >"$WORK/check.log" 2>&1; then
     echo "- $name: pass"
   else
     STATUS=2

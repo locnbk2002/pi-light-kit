@@ -9,7 +9,10 @@
 // file, or a new file inside a shipped skill directory or extensions/kit-runtime.
 // Modified files get a 3-way merge (`git merge-file`: kit = ours, old upstream =
 // base, new upstream = theirs), so kit edits survive and real overlaps become
-// conflict markers. Nothing is committed. Exit 0 always; read the report.
+// conflict markers. Binary files are never text-merged: an unedited kit copy is
+// replaced, an edited one is a conflict. Nothing is committed.
+// Exit 0: applied cleanly. Exit 3: applied, but conflicts or files need review
+// (listed in the report). Exit 1: a merge failed outright (report lists errors).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -52,6 +55,7 @@ function mapPath(rel) {
 }
 
 const read = (file) => fs.readFileSync(file);
+const isBinary = (file) => read(file).includes(0);
 const kitPath = (rel) => path.join(root, rel);
 const dropped = new Set(map.droppedPaths);
 const kitOwned = new Set(map.kitOwnedPaths || []);
@@ -65,7 +69,8 @@ function insideShippedUnit(rel) {
   return rel.startsWith('extensions/kit-runtime/');
 }
 
-const report = { kitOwned: [], merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
+const touched = [];
+const report = { errors: [], kitOwned: [], merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
 const oldFiles = new Set(listFiles(oldDir));
 const newFiles = new Set(listFiles(newDir));
 
@@ -81,19 +86,46 @@ for (const rel of [...new Set([...oldFiles, ...newFiles])].sort()) {
 
   if (inOld && inNew) {
     if (!exists) { report.skipped.push(`${rel} (not shipped)`); continue; }
+    if (!fs.statSync(kitPath(target)).isFile()) { report.errors.push(`${target}: kit path is not a regular file`); continue; }
+    const base = path.join(oldDir, rel);
+    const theirs = path.join(newDir, rel);
+    if ([kitPath(target), base, theirs].some(isBinary)) {
+      if (read(kitPath(target)).equals(read(base))) {
+        fs.copyFileSync(theirs, kitPath(target));
+        report.merged.push(`${target} (binary, replaced)`);
+        touched.push(target);
+      } else {
+        report.conflicts.push(`${target} (binary file edited in kit and upstream; resolve by hand)`);
+      }
+      continue;
+    }
     const result = spawnSync('git', ['merge-file', '-L', 'pi-light-kit', '-L', 'upstream-old', '-L', 'upstream-new',
-      kitPath(target), path.join(oldDir, rel), path.join(newDir, rel)], { encoding: 'utf8' });
-    if (result.status === 0) report.merged.push(target);
-    else if (result.status > 0) report.conflicts.push(`${target} (${result.status} conflict${result.status > 1 ? 's' : ''})`);
-    else throw new Error(`git merge-file failed for ${target}: ${result.stderr}`);
+      kitPath(target), base, theirs], { encoding: 'utf8' });
+    // git merge-file exits with the conflict count (capped at 127); negative,
+    // >127 (255 is a fatal error) or a spawn error means nothing was merged.
+    if (result.error || result.status === null || result.status > 127) {
+      report.errors.push(`${target}: git merge-file failed (${result.error ? result.error.message : `exit ${result.status}`}) ${(result.stderr || '').trim()}`);
+    } else if (result.status === 0) {
+      report.merged.push(target);
+      touched.push(target);
+    } else {
+      report.conflicts.push(`${target} (${result.status} conflict${result.status > 1 ? 's' : ''})`);
+      touched.push(target);
+    }
   } else if (inNew) {
-    if (exists) { report.conflicts.push(`${target} (added upstream but already exists in kit; compare by hand)`); continue; }
+    if (exists) {
+      if (fs.statSync(kitPath(target)).isFile() && read(kitPath(target)).equals(read(path.join(newDir, rel)))) continue;
+      report.conflicts.push(`${target} (added upstream but already exists in kit; compare by hand)`);
+      continue;
+    }
     if (!insideShippedUnit(target)) { report.skipped.push(`${rel} (not shipped)`); continue; }
     fs.mkdirSync(path.dirname(kitPath(target)), { recursive: true });
     fs.copyFileSync(path.join(newDir, rel), kitPath(target));
     report.added.push(target);
+    touched.push(target);
   } else {
     if (!exists) continue;
+    if (!fs.statSync(kitPath(target)).isFile()) { report.errors.push(`${target}: kit path is not a regular file`); continue; }
     if (read(kitPath(target)).equals(read(path.join(oldDir, rel)))) {
       fs.rmSync(kitPath(target));
       report.removed.push(target);
@@ -110,6 +142,7 @@ for (const skill of oldSkills) if (!newSkillDirs.includes(skill) && shippedSkill
 const section = (title, items) => `## ${title} (${items.length})\n\n${items.length ? items.map((item) => `- ${item}`).join('\n') : '- none'}\n`;
 const text = [
   '# AgentKit sync: file changes\n',
+  section('Errors (not applied)', report.errors),
   section('Conflicts to resolve', report.conflicts),
   section('Kit-owned files changed upstream (review)', report.kitOwned),
   section('Merged cleanly', report.merged),
@@ -122,5 +155,6 @@ const text = [
 ].join('\n');
 if (reportFile) fs.writeFileSync(reportFile, text);
 console.log(text);
-const touched = [...report.merged, ...report.added, ...report.conflicts.map((item) => item.split(' (')[0])];
 fs.writeFileSync(path.join(process.env.SYNC_WORK_DIR || '/tmp', 'sync-touched-files.txt'), touched.join('\n') + (touched.length ? '\n' : ''));
+if (report.errors.length) process.exit(1);
+if (report.conflicts.length || report.keptRemoved.length || report.kitOwned.length) process.exit(3);
