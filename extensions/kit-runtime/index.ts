@@ -676,7 +676,30 @@ function normalizeAskOptions(raw) {
   return options;
 }
 
-export async function executeAskUser(params, signal, ctx) {
+// herdr's Pi integration counts `herdr:blocked` events: every active:true needs exactly one active:false.
+export const HERDR_BLOCKED_CHANNEL = "herdr:blocked";
+const HERDR_LABEL_MAX = 120;
+
+function emitHerdrBlocked(pi, data) {
+  try {
+    pi?.events?.emit?.(HERDR_BLOCKED_CHANNEL, data);
+  } catch {
+    /* pane status is best-effort */
+  }
+}
+
+/** Marks the herdr pane `blocked` while `fn` waits on the user, so herdr can notify them. */
+export async function withHerdrBlocked(pi, label, fn) {
+  const text = String(label).replace(/\s+/g, " ").trim();
+  emitHerdrBlocked(pi, { active: true, label: text.length > HERDR_LABEL_MAX ? `${text.slice(0, HERDR_LABEL_MAX - 1)}…` : text });
+  try {
+    return await fn();
+  } finally {
+    emitHerdrBlocked(pi, { active: false });
+  }
+}
+
+export async function executeAskUser(params, signal, ctx, pi) {
   const question = typeof params?.question === "string" ? params.question.trim() : "";
   if (!question) throw new Error("ask_user requires a question.");
   if (byteLength(question) > MAX_ASK_QUESTION_BYTES) throw new Error("ask_user question is too long.");
@@ -685,11 +708,12 @@ export async function executeAskUser(params, signal, ctx) {
   }
   const options = normalizeAskOptions(params?.options);
   const dialogOpts = signal ? { signal } : undefined;
+  const label = `Question: ${question}`;
   if (options.length > 0) {
     if (!ctx.ui || typeof ctx.ui.select !== "function") {
       throw new Error("ask_user select dialog is unavailable.");
     }
-    const choice = await ctx.ui.select(question, options, dialogOpts);
+    const choice = await withHerdrBlocked(pi, label, () => ctx.ui.select(question, options, dialogOpts));
     if (choice === undefined || choice === null) {
       throw new Error("User cancelled the question.");
     }
@@ -700,7 +724,7 @@ export async function executeAskUser(params, signal, ctx) {
     throw new Error("ask_user input dialog is unavailable.");
   }
   const placeholder = typeof params?.placeholder === "string" ? params.placeholder : undefined;
-  const answer = await ctx.ui.input(question, placeholder, dialogOpts);
+  const answer = await withHerdrBlocked(pi, label, () => ctx.ui.input(question, placeholder, dialogOpts));
   if (answer === undefined || answer === null) {
     throw new Error("User cancelled the question.");
   }
@@ -729,7 +753,7 @@ export function registerAskUserIfAbsent(pi, options = {}) {
       promptSnippet: "Ask the user a question (choices or free text) when an interactive UI is available.",
       parameters,
       async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-        return executeAskUser(params, signal, ctx);
+        return executeAskUser(params, signal, ctx, pi);
       },
     });
   } catch (error) {
