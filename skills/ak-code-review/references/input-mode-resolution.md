@@ -41,17 +41,32 @@ staged plus unstaged). Pass reviewers the intent, the full diff and the changed-
 ### Check out a PR or MR in a worktree
 
 When reviewing a PR or MR needs the source tree (running tests, reading files beyond the
-diff, scouting edge cases), never switch the current checkout. Take the source branch from
-`gh pr view <n> --json headRefName` or `glab mr view <iid>`, then create a worktree for it with
-`ak-worktree`:
+diff, scouting edge cases), never switch the current checkout and never review a branch
+name: fetch the exact head commit the platform reports, check it out detached in a worktree
+under the `ak-worktree` root, and prove the checkout matches before reviewing.
 
 ```bash
-node ../ak-worktree/scripts/worktree.cjs create "<source-branch>" --no-prefix --json
+# PR (GitHub). The pull/<n>/head ref also covers branches from forks.
+REF=refs/review/pr-<n>
+git fetch --force origin "pull/<n>/head:$REF"
+EXPECTED="$(gh pr view <n> --json headRefOid --jq .headRefOid)"
+
+# MR (GitLab). The merge-requests/<iid>/head ref also covers forks.
+REF=refs/review/mr-<iid>
+git fetch --force origin "merge-requests/<iid>/head:$REF"
+EXPECTED="$(glab mr view <iid> -F json | node -e 'let r="";process.stdin.on("data",c=>r+=c).on("end",()=>console.log(JSON.parse(r).sha))')"
+
+# Both: place the worktree where ak-worktree would (worktree.root from .pikit.json, etc.).
+ROOT="$(node <ak-worktree skill dir>/scripts/worktree.cjs info --json | node -e 'let r="";process.stdin.on("data",c=>r+=c).on("end",()=>console.log(JSON.parse(r).worktreeRoot))')"
+WT="$ROOT/review-${REF##*/}"
+git worktree add --detach "$WT" "$REF"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECTED" ] || { echo "review checkout is not the PR/MR head" >&2; exit 1; }
 ```
 
-Review inside the returned `worktreePath` and remove it with
-`node ../ak-worktree/scripts/worktree.cjs remove <worktreePath>` when the review ends. A branch
-from a fork is not on `origin`; fall back to the diff alone and say so.
+If the fetch fails, the head cannot be resolved, or the check fails, stop using the tree:
+review the diff alone and say in the report that the source tree was not checked out. Never
+fall back to creating or checking out a branch by name. When the review ends, clean up with
+`git worktree remove --force "$WT" && git update-ref -d "$REF"`.
 
 Codebase modes skip diff resolution: `codebase` hands off to
 `references/codebase-scan-workflow.md`, `codebase parallel` to

@@ -161,24 +161,17 @@ the JSON by hand (merge into any existing keys):
   `worktree.root` for anything you want to persist.
 - `--worktree-root` on the CLI always wins over every other source.
 
-## Reviewing an existing branch
+## Reviewing a merge request or pull request
 
-To review a merge request or pull request without touching the current
-checkout, fetch its source branch and create a worktree for it with
-`--no-prefix` (the branch name is kept as-is and an existing remote branch is
-checked out instead of created):
-
-```bash
-git fetch origin <source-branch>
-node scripts/worktree.cjs create "<source-branch>" --no-prefix --json
-```
-
-Remove it with `remove <path>` when the review is done.
+Do not use `create` for review: a branch name can be stale or missing, and `create`
+then makes a new branch from the base. `ak-code-review` instead fetches the exact head
+commit, checks it out detached under this skill's `worktreeRoot` (`info --json`), and
+verifies the commit (see `ak-code-review/references/input-mode-resolution.md`).
 
 **Not for bare-repo dotfiles:** a bare repository whose work-tree is `$HOME`
 has no normal checkout to branch from; do not run this skill there.
 
 ## Workflow Position
 
-**Typically precedes:** `/ak-cook` (implement in worktree), `/ak-fix` (fix in worktree), `/ak-code-review` (review an MR/PR branch)
+**Typically precedes:** `/ak-cook` (implement in worktree), `/ak-fix` (fix in worktree), `/ak-code-review` (supplies the root for MR/PR review checkouts)
 **Setup skill** — creates isolated environment before implementation.

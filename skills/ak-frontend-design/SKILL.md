@@ -120,4 +120,3 @@ Use `references/handoff-gate.md` for the final artifact handoff when needed.
 | Generate, optimize and check images/assets | `references/asset-pipeline.md` |
 | Analyze screenshots, extract a design system from references | `references/visual-analysis.md` |
 | Shared anti-slop preflight for other design skills | `references/design-quality-preflight.md` |
-
