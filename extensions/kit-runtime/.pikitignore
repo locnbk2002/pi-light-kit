@@ -13,3 +13,4 @@ target
 .git
 coverage
 !node_modules
+!dist
