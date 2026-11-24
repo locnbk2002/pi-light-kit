@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Sync pi-light-kit with the latest AgentKit engineer beta.
+#
+# Usage: scripts/sync-agentkit.sh [--to <version>] [--from <version>] [--no-branch] [--no-self-update]
+#
+# Reads the last synced version from .agentkit-upstream, finds the newest beta
+# engineer release, builds both Pi projections with `ak`, applies the change
+# (scripts/sync-agentkit-apply.mjs), rewrites mentions of non-shipped skills,
+# then runs the cross-reference guard, tests and typecheck. Work happens on a
+# sync/agentkit-<version> branch. Nothing is committed or pushed; the report
+# is written to sync-report.md at the repo root (untracked) for the PR body.
+#
+# Auth: an existing `ak` sign-in, or AGENTKIT_API_KEY in the environment.
+# Exit codes: 0 synced or already current, 1 setup/build failure,
+#             2 synced with conflicts or failing checks (see the report).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+TO=""
+FROM=""
+BRANCH=1
+SELF_UPDATE=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --to) TO="$2"; shift 2 ;;
+    --from) FROM="$2"; shift 2 ;;
+    --no-branch) BRANCH=0; shift ;;
+    --no-self-update) SELF_UPDATE=0; shift ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+
+die() { echo "sync-agentkit: $*" >&2; exit 1; }
+command -v ak >/dev/null || die "ak CLI not found (install: curl -fsSL https://agentkit.best/install.sh | AK_CHANNEL=beta sh)"
+command -v git >/dev/null || die "git not found"
+
+FROM="${FROM:-$(tr -d '[:space:]' < .agentkit-upstream)}"
+[ -n "$FROM" ] || die ".agentkit-upstream is empty"
+
+if [ "$SELF_UPDATE" = 1 ]; then
+  ak self-update --beta --yes >/dev/null 2>&1 || echo "sync-agentkit: ak self-update failed; continuing with $(ak --version)" >&2
+fi
+
+if [ -z "$TO" ]; then
+  TO="$(ak changelog --kit engineer --channel beta --json | node -e '
+    let raw = ""; process.stdin.on("data", (c) => (raw += c)).on("end", () => {
+      const releases = JSON.parse(raw).data.releases || [];
+      const hit = releases.find((r) => (r.components || []).some((c) => c.target === "kit-engineer"));
+      process.stdout.write(hit ? hit.version : "");
+    });')"
+  [ -n "$TO" ] || die "could not resolve the latest beta engineer release"
+fi
+
+if [ "$TO" = "$FROM" ]; then
+  echo "sync-agentkit: already at AgentKit engineer $FROM; nothing to do"
+  exit 0
+fi
+echo "sync-agentkit: $FROM -> $TO"
+
+if ! ak whoami >/dev/null 2>&1; then
+  [ -n "${AGENTKIT_API_KEY:-}" ] || die "not signed in to AgentKit and AGENTKIT_API_KEY is unset"
+  ak login --no-interactive >/dev/null || die "ak login with AGENTKIT_API_KEY failed"
+fi
+
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has uncommitted changes"
+if [ "$BRANCH" = 1 ]; then
+  git switch -c "sync/agentkit-$TO" >/dev/null 2>&1 || git switch "sync/agentkit-$TO" >/dev/null || die "cannot switch to sync/agentkit-$TO"
+fi
+
+WORK="$(mktemp -d)"
+export SYNC_WORK_DIR="$WORK"
+trap 'rm -rf "$WORK"' EXIT
+
+for version in "$FROM" "$TO"; do
+  ak kit init engineer --beta --version "$version" --target pi --build-only \
+    --out "$WORK/$version" --no-interactive >"$WORK/build-$version.log" 2>&1 \
+    || { cat "$WORK/build-$version.log" >&2; die "ak kit init failed for $version"; }
+  [ -d "$WORK/$version/engineer/.pi" ] || die "unexpected build layout for $version (no engineer/.pi)"
+done
+
+node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engineer/.pi" --report "$WORK/files.md" >/dev/null
+
+mapfile -t TOUCHED < "$WORK/sync-touched-files.txt"
+if [ "${#TOUCHED[@]}" -gt 0 ]; then
+  node scripts/rewrite-nonshipped-refs.mjs "${TOUCHED[@]}" >"$WORK/rewrite.log" || true
+fi
+printf '%s\n' "$TO" > .agentkit-upstream
+
+STATUS=0
+check() {
+  local name="$1"; shift
+  if "$@" >"$WORK/check.log" 2>&1; then
+    echo "- $name: pass"
+  else
+    STATUS=2
+    echo "- $name: FAIL"
+    echo '  ```'
+    tail -n 40 "$WORK/check.log" | sed 's/^/  /'
+    echo '  ```'
+  fi
+}
+
+CONFLICTS="$(git grep --untracked -l -e '^<<<<<<< pi-light-kit' -- . ':!node_modules' || true)"
+[ -z "$CONFLICTS" ] || STATUS=2
+
+{
+  echo "# Sync AgentKit engineer $FROM -> $TO"
+  echo
+  echo "Changelog: https://releases.agentkit.best/changelog/beta/$TO/kit-engineer.md"
+  echo
+  echo "## Checks"
+  echo
+  check "cross-reference guard" python3 extensions/kit-runtime/scripts/validate-skill-crossrefs.py skills \
+    --mentions skills agents rules extensions --allow-file scripts/agentkit-name-map.json
+  check "pnpm test" pnpm test
+  check "pnpm typecheck" pnpm typecheck
+  echo
+  echo "## Files with conflict markers"
+  echo
+  if [ -n "$CONFLICTS" ]; then printf -- '- %s\n' $CONFLICTS; else echo "- none"; fi
+  echo
+  if [ -s "$WORK/rewrite.log" ]; then
+    echo "## Rewritten non-shipped mentions"
+    echo
+    sed 's/^/- /' "$WORK/rewrite.log"
+    echo
+  fi
+  sed 's/^# AgentKit sync: file changes$/## File changes/; s/^## /### /; s/^### File changes$/## File changes/' "$WORK/files.md"
+} > sync-report.md
+
+echo "sync-agentkit: report written to $ROOT/sync-report.md"
+exit "$STATUS"
