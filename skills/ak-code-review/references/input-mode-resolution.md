@@ -42,31 +42,33 @@ staged plus unstaged). Pass reviewers the intent, the full diff and the changed-
 
 When reviewing a PR or MR needs the source tree (running tests, reading files beyond the
 diff, scouting edge cases), never switch the current checkout and never review a branch
-name: fetch the exact head commit the platform reports, check it out detached in a worktree
-under the `ak-worktree` root, and prove the checkout matches before reviewing.
+name. `scripts/review-checkout.sh` (in this skill's directory) fetches the exact head commit
+into a ref unique to this run, checks it out detached in a new worktree under the
+`ak-worktree` root, and fails, leaving nothing behind, unless HEAD equals the SHA the
+platform reports:
 
 ```bash
-# PR (GitHub). The pull/<n>/head ref also covers branches from forks.
-REF=refs/review/pr-<n>
-git fetch --force origin "pull/<n>/head:$REF"
+# PR (GitHub). pull/<n>/head also covers branches from forks.
 EXPECTED="$(gh pr view <n> --json headRefOid --jq .headRefOid)"
+<ak-code-review skill dir>/scripts/review-checkout.sh create pr-<n> "pull/<n>/head" "$EXPECTED"
 
-# MR (GitLab). The merge-requests/<iid>/head ref also covers forks.
-REF=refs/review/mr-<iid>
-git fetch --force origin "merge-requests/<iid>/head:$REF"
+# MR (GitLab). merge-requests/<iid>/head also covers forks.
 EXPECTED="$(glab mr view <iid> -F json | node -e 'let r="";process.stdin.on("data",c=>r+=c).on("end",()=>console.log(JSON.parse(r).sha))')"
-
-# Both: place the worktree where ak-worktree would (worktree.root from .pikit.json, etc.).
-ROOT="$(node <ak-worktree skill dir>/scripts/worktree.cjs info --json | node -e 'let r="";process.stdin.on("data",c=>r+=c).on("end",()=>console.log(JSON.parse(r).worktreeRoot))')"
-WT="$ROOT/review-${REF##*/}"
-git worktree add --detach "$WT" "$REF"
-[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECTED" ] || { echo "review checkout is not the PR/MR head" >&2; exit 1; }
+<ak-code-review skill dir>/scripts/review-checkout.sh create mr-<iid> "merge-requests/<iid>/head" "$EXPECTED"
 ```
 
-If the fetch fails, the head cannot be resolved, or the check fails, stop using the tree:
-review the diff alone and say in the report that the source tree was not checked out. Never
-fall back to creating or checking out a branch by name. When the review ends, clean up with
-`git worktree remove --force "$WT" && git update-ref -d "$REF"`.
+`create` prints `worktree=<path>` and `ref=<ref>`; review inside that path. If `create`
+fails, review the diff alone and say in the report that the source tree was not checked
+out; never fall back to a branch by name. When the review ends, remove only what this run
+created:
+
+```bash
+<ak-code-review skill dir>/scripts/review-checkout.sh remove "<worktree>" "<ref>"
+```
+
+`remove` never forces: a worktree with uncommitted changes is kept and reported, so report
+its path to the user instead of deleting it. Never `git worktree remove --force` a review
+path, and never reuse or remove another run's review worktree.
 
 Codebase modes skip diff resolution: `codebase` hands off to
 `references/codebase-scan-workflow.md`, `codebase parallel` to

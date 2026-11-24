@@ -166,7 +166,8 @@ the JSON by hand (merge into any existing keys):
 Do not use `create` for review: a branch name can be stale or missing, and `create`
 then makes a new branch from the base. `ak-code-review` instead fetches the exact head
 commit, checks it out detached under this skill's `worktreeRoot` (`info --json`), and
-verifies the commit (see `ak-code-review/references/input-mode-resolution.md`).
+verifies the commit with its `scripts/review-checkout.sh` (see
+`ak-code-review/references/input-mode-resolution.md`).
 
 **Not for bare-repo dotfiles:** a bare repository whose work-tree is `$HOME`
 has no normal checkout to branch from; do not run this skill there.

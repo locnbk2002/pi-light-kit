@@ -29,6 +29,9 @@ case "$1 $2" in
 esac
 `;
 
+const TEMP_DIRS = [];
+test.after(() => { for (const dir of TEMP_DIRS) fs.rmSync(dir, { recursive: true, force: true }); });
+
 function write(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
@@ -43,6 +46,7 @@ function git(cwd, ...args) {
 // kitFiles: path -> content in the kit repo; builds: version -> { path -> content } (Pi build layout).
 function fixture({ kitFiles = {}, builds = {}, baseline = '1.0.0' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plk-sync-test-'));
+  TEMP_DIRS.push(dir);
   const repo = path.join(dir, 'kit');
   for (const name of SCRIPTS) write(path.join(repo, 'scripts', name), fs.readFileSync(path.join(KIT, 'scripts', name)));
   fs.chmodSync(path.join(repo, 'scripts', 'sync-agentkit.sh'), 0o755);
