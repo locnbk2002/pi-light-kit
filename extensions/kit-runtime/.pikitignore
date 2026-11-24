@@ -1,5 +1,5 @@
 # Scout-block patterns. A non-empty file REPLACES the hook's built-in defaults,
-# so the defaults are restated here; node_modules is allowlisted (user request 2026-11-08).
+# so the defaults are restated here; node_modules (2026-11-08), dist and build (2026-11-18) are allowlisted by user request.
 node_modules
 dist
 build
@@ -14,3 +14,4 @@ target
 coverage
 !node_modules
 !dist
+!build
