@@ -7,7 +7,7 @@ keywords: [review, quality, verification, reliability]
 argument-hint: "[#PR | COMMIT | --pending | codebase [parallel]] [--ultra] [--advice] [--yagni]"
 metadata:
   author: agentkit
-  version: "2.0.4"
+  version: "2.0.5"
   workflow:
     follows: [ak-test]
     precedes: [ak-ship]
@@ -21,11 +21,13 @@ current source/revision and use evidence; scores never substitute for checks or 
 
 ## Input Modes
 
-Auto-detect from arguments. If ambiguous or no arguments, prompt via `ask_user capability`.
+Auto-detect from arguments. A bare `#123` is a GitLab MR when the `origin` remote is not on
+github.com. If ambiguous or no arguments, prompt via `ask_user capability`.
 
 | Input | Mode | What Gets Reviewed |
 |-------|------|--------------------|
 | `#123` or PR URL | **PR** | Full PR diff fetched via `gh pr diff` |
+| `!123` or MR URL | **MR** | Full GitLab MR diff fetched via `glab mr diff` |
 | `abc1234` (7+ hex chars) | **Commit** | Single commit diff via `git show` |
 | `--pending` | **Pending** | Staged + unstaged changes via `git diff` |
 | *(no args, recent changes)* | **Default** | Recent changes in context |

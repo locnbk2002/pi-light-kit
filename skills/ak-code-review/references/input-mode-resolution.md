@@ -15,20 +15,24 @@ Parse arguments left-to-right. First match wins.
 |---------|------|---------|
 | `#\d+` | PR | `#123`, `#45` |
 | GitHub PR URL | PR | `https://github.com/org/repo/pull/123` |
+| `!\d+` | MR | `!123` |
+| GitLab MR URL | MR | `https://gitlab.example.com/group/repo/-/merge_requests/123` |
 | `[0-9a-f]{7,40}` | Commit | `abc1234`, full SHA |
 | `--pending` | Pending | explicit flag |
 | `codebase` | Codebase | existing mode |
 | *(none + context)* | Default | recent changes |
 | *(none + no context)* | Prompt | ask user via `ask_user capability` |
 
-Input that could be a PR or a commit resolves as a PR; state the assumption.
+Input that could be a PR or a commit resolves as a PR; state the assumption. `#123` is a
+GitHub PR when `git remote get-url origin` is on github.com and a GitLab MR otherwise.
 
 ## Context per mode
 
-Resolve the diff with `gh pr diff` (PR), `git show` (commit) or `git diff HEAD` (pending:
+Resolve the diff with `gh pr diff` (PR), `glab mr diff <iid> --raw` (MR; `glab mr view <iid>`
+gives title, description and target branch), `git show` (commit) or `git diff HEAD` (pending:
 staged plus unstaged). Pass reviewers the intent, the full diff and the changed-file list:
 
-- PR: title, description and base branch.
+- PR or MR: title, description and base (target) branch.
 - Commit: commit message and parent.
 - Pending: there is no commit message yet, so ask the user for a one-line intent.
 - Default: recent changes already in the conversation; with none, fall back to Prompt.
@@ -48,5 +52,5 @@ Resolved diff
   └─ Findings → Fix accepted issues and verify
 ```
 
-Report a missing PR, an unknown commit (it may be unpushed) or an empty pending diff
+Report a missing PR or MR, an unknown commit (it may be unpushed) or an empty pending diff
 instead of reviewing nothing.
