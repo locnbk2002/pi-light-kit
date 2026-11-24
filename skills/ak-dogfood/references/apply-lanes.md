@@ -21,7 +21,7 @@ the source checkout, on a branch, so it is reviewed and can be reverted with git
 3. **Edit** `skills/<skill>/` in the worktree. Keep the change to the accepted hunk
    and bump `metadata.version` (patch for a fix, minor for new behavior).
 4. **Validate** in the worktree, and include the output in the report:
-   - `python3 extensions/kit-runtime/scripts/validate-skill-crossrefs.py skills`
+   - `python3 extensions/kit-runtime/scripts/validate-skill-crossrefs.py skills --mentions skills agents rules extensions --allow-file scripts/agentkit-name-map.json`
    - the package tests (`pnpm test`) when a script or anything under `extensions/`
      changed. When dependencies are not installed in the worktree, report the tests as
      `not run` with that reason.

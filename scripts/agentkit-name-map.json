@@ -41,7 +41,8 @@
     "extensions/kit-runtime/scripts/worktree.cjs",
     "extensions/kit-runtime/scripts/worktree.test.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.cjs",
-    "extensions/kit-runtime/sidecars/scripts/worktree.test.cjs"
+    "extensions/kit-runtime/sidecars/scripts/worktree.test.cjs",
+    "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py"
   ],
   "allow": [
     "ak-optional",
