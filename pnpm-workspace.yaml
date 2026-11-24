@@ -1,0 +1,6 @@
+# Build-script policy (pnpm 11+ refuses unlisted install scripts).
+# esbuild: tsx needs its binary. The others' scripts are not needed by this kit.
+allowBuilds:
+  esbuild: true
+  "@google/genai": false
+  protobufjs: false
