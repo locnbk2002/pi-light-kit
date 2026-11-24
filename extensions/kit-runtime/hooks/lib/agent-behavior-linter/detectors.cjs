@@ -4,8 +4,8 @@
  * Every detector is a pure function of stored state and returns either `null`
  * or a finding carrying three things: the evidence it saw, the alternative the
  * agent could have taken, and a pointer to the principle that makes it a
- * problem. The principle text itself lives in `ak-context-engineering` and is
- * referenced, never copied, so there is one place to change it.
+ * problem. The principle text lives in PRINCIPLES below, the one place to
+ * change it.
  *
  * A detector that cannot prove its claim from stored evidence does not ship.
  * See the plan's non-goals for the one detector deliberately left out.
@@ -15,14 +15,14 @@
 
 'use strict';
 
-const SKILL_ROOT = 'ak-context-engineering (kits/engineer/skills/ak-context-engineering)';
+const SKILL_ROOT = 'Context hygiene';
 
 const PRINCIPLES = Object.freeze({
-  reuseVerifiedFacts: `${SKILL_ROOT} SKILL.md, "Proportional hygiene": reuse verified facts until the source, revision, environment or decision changes`,
-  boundedRetry: `${SKILL_ROOT} SKILL.md, "Proportional hygiene": retry a transient failure within a bounded policy; for a deterministic error, change something first`,
-  searchBeforeRead: `${SKILL_ROOT} SKILL.md, "Proportional hygiene": search before large reads`,
-  boundOutput: `${SKILL_ROOT} SKILL.md, "Proportional hygiene": prefer native output limits or structured filters`,
-  focusedChecksFirst: `${SKILL_ROOT} SKILL.md, "Proportional hygiene": run focused checks first; broaden when required by repository gates or risk`
+  reuseVerifiedFacts: `${SKILL_ROOT}: reuse verified facts until the source, revision, environment or decision changes`,
+  boundedRetry: `${SKILL_ROOT}: retry a transient failure within a bounded policy; for a deterministic error, change something first`,
+  searchBeforeRead: `${SKILL_ROOT}: search before large reads`,
+  boundOutput: `${SKILL_ROOT}: prefer native output limits or structured filters`,
+  focusedChecksFirst: `${SKILL_ROOT}: run focused checks first; broaden when required by repository gates or risk`
 });
 
 const SEVERITY = Object.freeze({ low: 'low', medium: 'medium' });

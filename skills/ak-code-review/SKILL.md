@@ -10,7 +10,6 @@ metadata:
   version: "2.0.5"
   workflow:
     follows: [ak-test]
-    precedes: [ak-ship]
 ---
 
 # Code review

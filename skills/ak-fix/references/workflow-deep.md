@@ -14,7 +14,7 @@ the delegation; every later phase starts only after the ones before it have thei
 2. **Diagnose.** Capture all pre-fix errors, failing tests, stack traces and logs, then use
    `ak-debug` (systematic debugging and root-cause tracing) to prove the cause against
    `references/diagnosis-gates.md`. After two refuted hypotheses, consider
-   `ak-problem-solving`.
+   a `counsel` subagent.
 3. **Research** current docs, similar issues and relevant security advisories.
 4. **Brainstorm** approaches with `ak-brainstorm`, comparing each against the opening
    constraints, non-goals and acceptance criteria. Explicit auto mode may take the documented
@@ -29,9 +29,9 @@ the delegation; every later phase starts only after the ones before it have thei
    the architecture with the user.
 8. **Review** per `references/review-cycle.md`.
 9. **Finalize.** Report root cause, evidence chain, changes, prevention and confidence; sync
-   plan status with `ak-project-management`; update docs only for affected authority surfaces;
+   plan status in the plan files; update docs only for affected authority surfaces;
    commit only when authorized; run `/ak-journal` unless the shared "Journal step — opt-out"
    applies (see SKILL.md; skip when `--skip-journal` or `journal.auto=false`).
 
-For frontend fixes, verify in a browser with `ak-agent-browser`, Chrome MCP /
-`chrome-devtools-mcp`, or project-native browser tests.
+For frontend fixes, verify with the pi-light `browser` tool or project-native browser tests
+(see `ak-debug/references/frontend-verification.md`).

@@ -46,12 +46,10 @@ Load a reference only when the task needs its detail.
 ## Tools and handoffs
 
 - **Codebase:** `/ak-scout` or `/ak-scout ext` to find files; `ak-docs-seeker` for package
-  docs; `ak-repomix` for a codebase summary.
-- **Frontend:** `ak-agent-browser`, `ak-chrome-profile`, Chrome MCP / `chrome-devtools-mcp`,
-  or project-native browser tests. When real Chrome profile state matters, let
-  `chrome-profile open --json` create the tab and bind to its returned selector before using
-  MCP inspection tools; raw Chrome MCP navigation is only for profile-independent inspection.
-- **Stuck:** `ak-problem-solving` for complex issues.
+  docs.
+- **Frontend:** the pi-light `browser` tool (Pi-owned tabs in your signed-in Chromium
+  profile) or project-native browser tests.
+- **Stuck:** a `counsel` subagent for complex issues.
 - **Position:** usually follows `/ak-scout`; hands off to `/ak-fix` to repair the diagnosed
   issue, or `/ak-brainstorm` when several fixes are viable.
 

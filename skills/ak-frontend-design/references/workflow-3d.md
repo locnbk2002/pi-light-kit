@@ -1,7 +1,7 @@
 # 3D design workflow
 
-Interactive 3D and WebGL experiences with Three.js. When `ak-threejs` is installed,
-it owns Three.js APIs, shaders and performance details; this file covers the design side.
+Interactive 3D and WebGL experiences with Three.js. This file covers the design side;
+check current Three.js docs (`ak-docs-seeker`) for APIs, shaders and performance details.
 
 1. **Brief.** Write the brief from `../SKILL.md`. Decide what the 3D element means in
    the content (the product, a data shape, a place). 3D without meaning is decoration.

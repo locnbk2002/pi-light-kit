@@ -51,7 +51,7 @@ Analyze the skills catalog and activate the skills the task needs as you work.
 - Engage the `docs-manager` agent to understand existing project implementation and constraints
 - Use `WebSearch` tool to find efficient approaches and learn from others' experiences
 - Use `docs-seeker` skill to read latest documentation of external plugins/packages
-- Leverage `ai-multimodal` skill to analyze visual materials and mockups
+- Analyze visual materials and mockups with native vision
 - Query `psql` command to understand current database structure and existing data
 - Employ the `fable-thinking` skill (sequential mode) for complex problem-solving that requires structured analysis
 - When you are given a Github repository URL, use `repomix` bash command to generate a fresh codebase summary:

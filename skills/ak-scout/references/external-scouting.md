@@ -8,12 +8,10 @@ the runtime-native search capabilities are insufficient.
 ```text
 Native/local search sufficient  -> use search_files, read_file, rg, wc, sed
 External probe permitted        -> use OpenCode for bounded read-only scopes
-Antigravity requested           -> route through ak-orchestrate
+Parallel scouting               -> spawn Explore subagents with `subagent`
 ```
 
-Ordinary scouting must not invoke Antigravity directly. The `ak-orchestrate`
-skill owns its version, authentication, safety, and first-class verification
-gates. Use that skill when the user explicitly requests Antigravity.
+Antigravity is not available in this kit; do not invoke it.
 
 ## OpenCode CLI
 

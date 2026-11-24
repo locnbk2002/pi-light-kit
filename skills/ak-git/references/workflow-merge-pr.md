@@ -13,13 +13,10 @@ Merge a GitHub pull request via `gh`, then watch post-merge CI on the target bra
 
 ## GitHub API compatibility
 
-Every bash block in this workflow that reads or writes PR state MUST source the `ak-review-pr` compatibility helper first — it probes the GitHub GraphQL API once and provides REST fallbacks for environments (notably Claude Cloud Environment) that block GraphQL at the egress proxy. Native `gh pr view / checks / merge / list` all issue GraphQL and 403 in that environment.
+Every bash block in this workflow that reads or writes PR state MUST source the compatibility helper `references/gh-api-helpers.sh` (in this skill's directory) first — it probes the GitHub GraphQL API once and provides REST fallbacks for environments (notably Claude Cloud Environment) that block GraphQL at the egress proxy. Native `gh pr view / checks / merge / list` all issue GraphQL and 403 in that environment.
 
 ```bash
-_ak_lib=.claude/skills/ak-review-pr/references/gh-api-helpers.sh
-[ -f "$_ak_lib" ] || _ak_lib="${HOME:-}/.claude/skills/ak-review-pr/references/gh-api-helpers.sh"
-[ -f "$_ak_lib" ] || _ak_lib=kits/engineer/skills/ak-review-pr/references/gh-api-helpers.sh
-[ -f "$_ak_lib" ] || { (set +u; [ -n "${CLAUDE_PLUGIN_ROOT}" ]) && _ak_lib="${CLAUDE_PLUGIN_ROOT}/skills/ak-review-pr/references/gh-api-helpers.sh"; }
+_ak_lib="<ak-git skill dir>/references/gh-api-helpers.sh"  # use the absolute directory of ak-git/SKILL.md
 [ -f "$_ak_lib" ] || { echo "gh-api-helpers.sh not found" >&2; exit 1; }
 . "$_ak_lib"
 read OWNER REPO NUMBER < <(_ak_split_pr "$PR_REF")

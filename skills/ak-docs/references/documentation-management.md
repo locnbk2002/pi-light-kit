@@ -48,8 +48,5 @@ another reconciliation layer.
   criteria above apply.
 - The installed planning skill reads routed project context before creating an
   execution plan.
-- `/ak-preview`: keep temporary visuals with the active plan; link them from
-  evergreen docs only when they remain useful.
-- `/ak-tech-graph`: use for publish-grade diagrams when a visual materially
-  improves the document.
+- Diagrams: use inline Mermaid when a visual materially improves the document.
 - Any skill editing `docs/` applies `doc-content-rules.md`.

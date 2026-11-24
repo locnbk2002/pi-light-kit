@@ -8,8 +8,8 @@
  * accumulating output that changed nothing, and verifying a documentation-only
  * change with a repository-wide suite.
  *
- * The governing principles live in `ak-context-engineering`; findings link to
- * them rather than restating them.
+ * The governing principles live in `lib/agent-behavior-linter/detectors.cjs`
+ * (PRINCIPLES); findings quote them.
  *
  * This hook is deliberately never registered on `PreToolUse`, the only event
  * that can deny a tool call. Observation therefore cannot block anything as a

@@ -7,17 +7,14 @@ supply, and they never carry the design on their own.
 ## Route
 
 1. Use assets the user or brand already has (product screenshots, photography, logos).
-2. Otherwise generate with the installed image-generation owner, normally
-   `ak-ai-multimodal`, which owns provider routing, credentials and current command syntax.
-3. Optional fallback when that owner is unavailable but a compatible key is already
-   configured: the Multix CLI (https://github.com/mrgoonie/multix-cli). Check the
+2. Otherwise, when a compatible key is already configured, generate with the Multix CLI (https://github.com/mrgoonie/multix-cli). Check the
    current syntax with `--help` before use; never probe for or print credentials.
 
    ```bash
    npx --yes --package=@mrgoonie/multix@latest -- multix --help
    ```
 
-4. With no generation route: use honest labeled placeholders such as
+3. With no generation route: use honest labeled placeholders such as
    `https://picsum.photos/seed/<descriptive-keyword>/1600/900`, verified to load, or a
    clearly marked slot, and tell the user which assets remain to be supplied.
 

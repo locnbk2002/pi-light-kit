@@ -73,12 +73,11 @@ Never create a public fallback.
 - A URL with a token, a signed query, or a bearer grant is still a secret.
 <!-- pi-light-kit: ak-optional -->
 - Detect `.env`/`.env.*` files by name only, never by opening them. The approved
-  store, when the user has named one, is one of: `ak-vault` (document `ak secrets` ref names and hand
-  credential work to `ak-vault`), `env-file`, or `external:<name>` (document
-  that route and never suggest the vault; flag an unignored secrets file once,
-  without blocking). Unset and interactive: recommend `ak-vault` once, with
-  `.env.*` and another manager as equal answers plus this-project or
-  every-project scope, then note the choice in the project docs. Unset and `--json`/CI: do
+  store, when the user has named one, is one of: `env-file` or `external:<name>`
+  (document that route; flag an unignored secrets file once, without blocking).
+  Unset and interactive: ask once, offering `.env.*` and another manager as equal
+  answers plus this-project or every-project scope, then note the choice in the
+  project docs. Unset and `--json`/CI: do
   not ask; treat the store as unknown.
 
 ## Logs by environment

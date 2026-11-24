@@ -12,10 +12,9 @@ map only; load the owning `SKILL.md` before executing details.
 | Quick implementation | bounded brainstorm gate -> `/ak-cook --fast` |
 | Bug, error, failed test, or CI failure | opening intent frame -> `/ak-fix` |
 | Investigate before deciding | `/ak-scout` -> `the engineer debug skill` -> `/ak-brainstorm` -> `the engineer plan skill` |
-| Review a PR | `the installed review-pr skill <PR>` |
-| Fix review feedback | `the installed review-pr skill <PR> --fix` or `/ak-fix --parallel` |
-| Ship a completed branch | `the engineer ship skill` |
-| Explain work visually | `/ak-preview --explain` or `/ak-preview --html --diff` |
+| Review a PR or MR | `/ak-code-review #<n>` (PR) or `/ak-code-review !<iid>` (MR) |
+| Fix review feedback | `/ak-fix` with the findings, or `/ak-fix --parallel` |
+| Ship a completed branch | the repository's own MR/PR skill (for example `create-mr`), else `/ak-git` |
 | Update project docs | `/ak-docs update` |
 
 ## Implementation Owner

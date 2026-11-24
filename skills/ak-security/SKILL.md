@@ -201,9 +201,9 @@ This skill does NOT handle: Live active network penetration testing, DDoS simula
 
 ## Integration with Other Skills
 
-- Run after `ak-predict` when the security persona flags concerns
+- Run after a cross-family review flags security concerns
 - Use this skill’s explicit `--fix` mode for guarded remediation of confirmed findings
-- Use `ak-scenario` with `--focus authorization` for deeper auth flow testing
+- Use `ak-code-review`'s edge-case pass, focused on authorization, for deeper auth flow testing
 - Pair with `ak-plan` to schedule Medium/Low findings as sprint tasks
 
 ---

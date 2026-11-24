@@ -71,8 +71,8 @@ Created files use `YYYY-MM-DD-<slug>.md` with `-2`, `-3`, … collision suffixes
 Explicit `/ak-journal` and `ak journal create` are always available and are
 unaffected by any preference or flag.
 
-The **automatic** journal step at the end of the `ak-plan`, `/ak-cook`,
-`/ak-fix`, `ak-ship`, and `ak-bootstrap` skills honors:
+The **automatic** journal step at the end of the `ak-plan`, `/ak-cook` and
+`/ak-fix` skills honors:
 - The `--skip-journal` flag on the invoking skill.
 <!-- pi-light-kit: ak-optional -->
 - Journal auto-run is on unless the user passes `--skip-journal` (no preference lookup in this kit).

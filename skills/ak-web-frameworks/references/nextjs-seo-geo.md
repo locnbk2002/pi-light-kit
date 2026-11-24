@@ -340,6 +340,4 @@ curl -s  localhost:3000/docs/intro | grep -E 'rel="(canonical|alternate)"|og:ima
 curl -sI localhost:3000/docs/intro/opengraph-image
 ```
 
-Then click each page action in a browser on desktop and mobile widths. For the
-full audit contract, use the marketing kit's `ak-seo geo` checklist when that
-kit is installed.
+Then click each page action in a browser on desktop and mobile widths.

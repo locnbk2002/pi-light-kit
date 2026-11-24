@@ -106,43 +106,6 @@ function cleanupOrphanedShadowedSkills() {
   }
 }
 
-/**
- * Detect if this session is running inside an Agent Team.
- * Scans ~/.claude/teams/ for the team that belongs to this session: Claude Code
- * names a session's team `session-<first 8 chars of the session id>` and keeps
- * session ids in the team config. Any other team directory belongs to another
- * session (one that crashed can leave its directory behind), so it is ignored.
- * Note: Team lifecycle (creation/cleanup) is managed by Claude Code, not this hook.
- * @param {string|null} sessionId - The SessionStart payload's session id
- * @returns {{ teamName: string, memberCount: number } | null}
- */
-function detectAgentTeam(sessionId) {
-  if (!sessionId || typeof sessionId !== 'string') return null;
-  try {
-    const teamsDir = path.join(os.homedir(), '.claude', 'teams');
-    if (!fs.existsSync(teamsDir)) return null;
-
-    const defaultTeamName = `session-${sessionId.slice(0, 8)}`;
-    const teams = fs.readdirSync(teamsDir, { withFileTypes: true });
-    for (const entry of teams) {
-      if (!entry.isDirectory()) continue;
-      const configPath = path.join(teamsDir, entry.name, 'config.json');
-      if (!fs.existsSync(configPath)) continue;
-      try {
-        const raw = fs.readFileSync(configPath, 'utf8');
-        if (entry.name !== defaultTeamName && !raw.includes(sessionId)) continue;
-        const config = JSON.parse(raw);
-        if (config.members && config.members.length > 0) {
-          return { teamName: entry.name, memberCount: config.members.length };
-        }
-      } catch { /* skip malformed configs */ }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 function shouldWarmStatuslineCache(source, snapshot) {
   if (!['startup', 'resume', 'compact'].includes(source)) return false;
   return !snapshot || snapshot.warmed !== true;
@@ -218,9 +181,6 @@ async function main() {
       claudeSettingsDir: path.resolve(__dirname, '..')
     };
 
-    // Agent Teams detection, used for console output
-    const teamInfo = detectAgentTeam(sessionId);
-
     const displaySource = ['startup', 'resume', 'clear', 'compact'].includes(source) ? source : 'unknown';
     console.log(`Session ${displaySource}. ${safeDisplayValue(buildContextOutput(config, detections, resolved, staticEnv.gitRoot), 4096)}`);
 
@@ -258,13 +218,6 @@ async function main() {
           ? 'Context was compacted. Re-read the active plan and todo list before continuing.'
           : 'Review the previous-session status data, then continue or start fresh.');
       }
-    }
-
-    // Agent Teams: Show team context if running inside a team (uses cached result)
-    if (teamInfo) {
-      console.log(`[i] Agent Team detected: "${teamInfo.teamName}" (${teamInfo.memberCount} members)`);
-      console.log(`    Team config: ~/.claude/teams/${teamInfo.teamName}/config.json`);
-      console.log(`    Use /ak-team skill for orchestration templates.`);
     }
 
     // Show the git root when running from a supported subdirectory.

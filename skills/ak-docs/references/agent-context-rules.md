@@ -2,7 +2,8 @@
 
 Load for `/ak-docs agent-context`: author, audit, or optimize a project's
 **root** agent context file (`CLAUDE.md` / `AGENTS.md`). For a subfolder context
-file use `/ak-folder-context`; for human `docs/` use `init` or `update`.
+file (Pi loads nested `AGENTS.md`/`CLAUDE.md` too) apply the same rules to that folder;
+for human `docs/` use `init` or `update`.
 
 ## Artifact class
 

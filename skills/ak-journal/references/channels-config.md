@@ -12,10 +12,10 @@ channels:
     platform: <string>              # x | threads | linkedin | facebook | bluesky | mastodon | ...
     account_id: <string>            # zernio account id (see `zernio accounts:list`)
     language: <string, optional>    # per-channel override of journal.language
-    build_in_public: <bool, optional>  # tag for ak-ship --social targeting
+    build_in_public: <bool, optional>  # tag for build-in-public targeting
 
 groups:
-  build_in_public: [<channel-id>, ...]  # optional named group, e.g. used by ak-ship --social
+  build_in_public: [<channel-id>, ...]  # optional named group for build-in-public posts
 ```
 
 ### Field reference
@@ -26,7 +26,7 @@ groups:
 | `platform` | yes | Determines char limit + thread behavior (`x` and `threads` get auto-split; others post as one call). |
 | `account_id` | yes | The zernio-side account id — run `zernio accounts:list --pretty` after `zernio auth:login` to find it. |
 | `language` | no | Falls back to `journal.language` (see `references/config-schema.md`) when unset. |
-| `build_in_public` | no | Informational tag; `groups.build_in_public` is what `ak-ship --social` actually reads. |
+| `build_in_public` | no | Informational tag; `groups.build_in_public` is the list a build-in-public post reads. |
 
 ## Character limits by platform
 

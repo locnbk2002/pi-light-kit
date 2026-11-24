@@ -3,7 +3,7 @@
 <!-- pi-light-kit: ak-optional -->
 `ak eval` is optional; skip it when `ak` is not on PATH.
 
-Use `ak-agent-browser` for live browser interaction when a fresh/tool-managed browser is enough. Use `ak-chrome-profile` only when the test needs the user's real Chrome profile, cookies, or already-logged-in state. Use `ak-web-testing` or project-native Playwright/Vitest/k6 commands for repeatable test runs.
+Use the pi-light `browser` tool for live browser interaction; it opens Pi-owned tabs in the user's signed-in Chromium profile. Use `ak-web-testing` or project-native Playwright/Vitest/k6 commands for repeatable test runs.
 
 ## Purpose
 Verify the requested UI contracts with bounded browser work and report the
@@ -20,33 +20,19 @@ Prefer approved project test accounts and auth fixtures in an isolated environme
 Ask for manual login only when needed; do not request cookie/token exports or use
 real customer data. Existing real-profile access must be necessary and authorized.
 
-### Step 2: Persist Auth State Or Select The Chrome Profile
-Prefer project-native auth helpers for repeatable tests. For ad-hoc browser driving with real user auth/cookies, invoke `ak-chrome-profile` and run:
-
-```bash
-chrome-profile doctor
-chrome-profile setup
-chrome-profile list
-```
-
-If real user Chrome state is not needed, use `agent-browser` state commands after manual login when available.
+### Step 2: Persist Auth State
+Prefer project-native auth helpers (for example Playwright `storageState`) for repeatable
+tests. For ad-hoc checks, the `browser` tool already runs in the user's signed-in profile:
+log in once by hand if needed, then reuse that session.
 
 ### Step 3: Run Tests
-If real user Chrome state is not needed:
-```bash
-agent-browser open https://example.com/dashboard
-agent-browser screenshot -o profile.png
+
+```text
+browser open {url: "https://example.com/dashboard", name: "ui"}
+browser screenshot {tab: "ui"}
+browser console {tab: "ui"}
+browser close {tab: "ui"}
 ```
-
-If real user Chrome state is needed:
-
-```bash
-chrome-profile open --json work https://example.com/dashboard
-```
-
-Then select the MCP page whose URL contains the returned `bind_selector` such as `cdp-open=<token>`, verify it also contains `cdp-profile=work`, and capture screenshots or snapshots through the active bridge.
-
-This restriction applies only when real user Chrome state is required. For profile-scoped testing, do not use raw Chrome MCP `new_page` or `navigate_page` as the opening path. Those tools use whichever profile/page the bridge currently targets.
 
 ## Workflow
 

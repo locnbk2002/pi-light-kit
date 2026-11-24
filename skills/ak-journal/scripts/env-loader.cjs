@@ -4,7 +4,7 @@
  *
  * Vendored (not shared) — this skill installs standalone and cannot import
  * across the source `kits/` tree once installed, so it carries its own copy
- * of the env-cascade loader. Mirrors the ak-seo skill's env-loader.cjs
+ * of the env-cascade loader. Follows the AgentKit env-loader.cjs
  * pattern (see references/env-cascade.md for rationale).
  *
  * Cascade (highest → lowest priority):
@@ -28,7 +28,7 @@ const os = require('os');
  * Parse .env-formatted text into a plain key/value object.
  * Supports: comments (#...), blank lines, unquoted values, single- and
  * double-quoted values, `KEY=value=with=equals`, and `\n`/`\t` escapes
- * inside double-quoted values only (matches ak-seo's env-loader.cjs).
+ * inside double-quoted values only (matches the AgentKit env-loader.cjs).
  *
  * @param {string} content
  * @returns {Record<string, string>}

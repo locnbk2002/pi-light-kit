@@ -103,7 +103,7 @@ and any item below 2; mark anything you could not render or see as unverified.
 - Product UI meets `references/ux-polish-standards.md` ("don't make me think").
 - No overflow, clipping or broken wrapping at any viewport; build and tests pass.
 
-Use `../ak-design/references/handoff-gate.md` for the final artifact handoff when needed.
+Use `references/handoff-gate.md` for the final artifact handoff when needed.
 
 ## References
 
@@ -121,5 +121,3 @@ Use `../ak-design/references/handoff-gate.md` for the final artifact handoff whe
 | Analyze screenshots, extract a design system from references | `references/visual-analysis.md` |
 | Shared anti-slop preflight for other design skills | `references/design-quality-preflight.md` |
 
-`ak-ui-ux-pro-max`, when installed, adds searchable style, palette and typography data;
-it is optional input to the brief, never a prerequisite.

@@ -11,7 +11,7 @@ Run the phases in this order; each starts only after the previous one has its ev
    runtime permits it; see `references/parallel-exploration.md`.
 2. **Diagnose.** Capture the pre-fix state (exact errors, failing output, stack traces), then
    use `ak-debug` to prove the cause against `references/diagnosis-gates.md`. After two refuted
-   hypotheses, consider `ak-problem-solving`. Compare only cause-aligned fixes; if several
+   hypotheses, consider a `counsel` subagent. Compare only cause-aligned fixes; if several
    viable approaches or an architecture decision remain, use `ak-brainstorm` and switch to
    `references/workflow-deep.md`.
 3. **Implement** the cause-aligned fix with minimal changes, preserving the opening
@@ -21,10 +21,10 @@ Run the phases in this order; each starts only after the previous one has its ev
    then typecheck, lint, build and tests. On failure, return to Diagnose; after three attempts,
    stop and question the architecture with the user.
 5. **Review** the changed files per `references/review-cycle.md`.
-6. **Finalize.** Report root cause, changes, prevention and confidence; sync plan status with
-   `ak-project-management`; update docs only for affected authority surfaces; commit only when
+6. **Finalize.** Report root cause, changes, prevention and confidence; sync plan status in
+   the plan files; update docs only for affected authority surfaces; commit only when
    authorized; run `/ak-journal` unless the shared "Journal step — opt-out" applies (see
    SKILL.md; skip when `--skip-journal` or `journal.auto=false`).
 
-For frontend fixes, verify in a browser with `ak-agent-browser`, Chrome MCP /
-`chrome-devtools-mcp`, or project-native browser tests.
+For frontend fixes, verify with the pi-light `browser` tool or project-native browser tests
+(see `ak-debug/references/frontend-verification.md`).

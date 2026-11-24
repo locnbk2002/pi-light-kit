@@ -15,9 +15,8 @@ stages in order, because analysis without collected evidence turns into guessing
    `log-and-ci-analysis.md`), database state and recent migrations, system metrics, and
    external dependency status. For codebase context, follow the repository instructions and
    docs navigation, verify them against current source, tests, configuration and logs, and use
-   `/ak-scout` or `/ak-scout ext` when context is missing or conflicting. Use `ak-repomix` only
-   when a broad packaged snapshot materially helps; do not generate a mandatory summary
-   document. Use `ak-docs-seeker` for package/plugin documentation.
+   `/ak-scout` or `/ak-scout ext` when context is missing or conflicting; do not generate a
+   mandatory summary document. Use `ak-docs-seeker` for package/plugin documentation.
 3. **Analyze**: build a timeline across log sources, find patterns (deployment or time
    correlation, intermittent or consistent, all users or a subset), trace the request path,
    and map which components depend on the failing one.

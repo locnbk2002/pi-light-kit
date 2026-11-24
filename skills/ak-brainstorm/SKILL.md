@@ -5,7 +5,7 @@ when_to_use: "Use when opening multi-step delivery or picking between viable fix
 category: workflow
 keywords: [ideation, tradeoffs, decisions, intent, acceptance]
 license: Proprietary
-argument-hint: "[topic or problem] [--ask] [--advice] [--html] [--ak-render] [--report] [--ultra] [--yagni] [--no-antv|--no-diagram-design|--no-editorial-visuals]"
+argument-hint: "[topic or problem] [--ask] [--advice] [--report] [--ultra] [--yagni]"
 metadata:
   author: agentkit
   version: "2.9.1"
@@ -86,15 +86,12 @@ additionally challenge and cut any scope not needed for the stated outcome.
 | Flag | Selective reference / behavior |
 |---|---|
 | `--ask` | `references/interview-mode.md`; interview once, never forward this flag |
-| `--html` | `references/html-output-mode.md`; additional HTML brief |
-| `--ak-render` | Opt-in (implies `--html`): compile the brief with AK Render (also selected by a project `.ak-render/` directory); see `references/html-output-mode.md` |
-| `--report` | `references/report-output-mode.md`; durable Markdown, composes with HTML |
+| `--report` | `references/report-output-mode.md`; durable Markdown |
 | `--advice` | `references/advice-mode.md`; explicit supervisor checkpoints |
 | `--ultra` | `references/brainstorm-ultra-mode.md`; five candidates and verifier |
 | `--yagni` | Scope-cutting opt-in; forward downstream |
-| `--no-antv`, `--no-diagram-design`, `--no-editorial-visuals` | HTML visual-layer switches; retain in HTML route |
 
-All flags compose as their selected reference specifies.
+All flags compose as their selected reference specifies. `--html` and `--ak-render` are not supported in pi-light-kit (no preview/diagram skills); say so and continue with Markdown.
 
 ## Handoff
 

@@ -109,23 +109,8 @@ user explicitly requests them. Prefer essential, citation-worthy content.
 
 ## 6. Generation path
 
-When the engineer `ak-llms` skill and its `generate-llms-txt.py` script are
-installed in this environment, you MAY delegate generation to it:
-
-```bash
-# from the installed ak-llms skill directory
-# index only
-../ak-llms/scripts/generate-llms-txt.py --source <docs-route> --output <output-dir> [--base-url <url>]
-
-# index + full content
-../ak-llms/scripts/generate-llms-txt.py --source <docs-route> --output <output-dir> --full [--base-url <url>]
-```
-
-After delegation: curate section order, one-line notes, the `## Optional` split,
-and drop noise the script included. Do not ship raw generator output unreviewed.
-
-Otherwise write both files manually from the discovered docs route, following
-sections 4–5.
+Write both files from the discovered docs route, following sections 4–5. Curate
+section order, one-line notes and the `## Optional` split; drop noise.
 
 ## 7. Validate before finishing
 

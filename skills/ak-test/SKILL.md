@@ -59,7 +59,7 @@ Execute test suites, analyze results, generate coverage, verify builds. `run` an
 
 ### 2. UI Testing (`references/ui-testing-workflow.md`)
 
-Browser-based visual testing via `ak-agent-browser`, `ak-chrome-profile`, `ak-web-testing`, or project-native Playwright/Vitest/k6 commands. Covers screenshots, responsive checks, accessibility audits, form automation, and console error collection.
+Browser-based visual testing via the pi-light `browser` tool, `ak-web-testing`, or project-native Playwright/Vitest/k6 commands. Covers screenshots, responsive checks, accessibility audits, form automation, and console error collection.
 
 **Load when:** Visual regression testing, UI bugs, responsive layout checks, accessibility audits
 
@@ -145,7 +145,7 @@ nor a model provider.
 
 ## Tools Integration
 
-- **Analysis**: `ak-ai-multimodal` skill for screenshot analysis
+- **Analysis**: native vision for screenshot analysis
 - **Debugging**: `ak-debug` skill when tests reveal bugs requiring investigation
 
 ## Report Output

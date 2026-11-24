@@ -4,7 +4,7 @@
 If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
 
 Shared by every skill that creates, resolves, or mutates a plan (`ak-plan`,
-`ak-issue-to-plan`, `ak-cook`, and any other skill referencing this file).
+`ak-cook`, and any other skill referencing this file).
 This is the single description of where plan state lives — do not restate a
 divergent copy in another skill; link here instead.
 
@@ -56,7 +56,7 @@ divergent copy in another skill; link here instead.
   but `gh`/GitHub auth is unavailable, skip without failing and report one line
   suggesting how to enable it (e.g. `gh auth login`).
 - Publishing never overwrites the body of a pre-existing issue a plan was
-  created from (e.g. via `ak-issue-to-plan`); it only adds links, comments, or
+  created from; it only adds links, comments, or
   labels.
 - If the index and a linked issue ever disagree on status, the local files
   (and the index rebuilt from them) win. The issue is a mirror, not a lock.

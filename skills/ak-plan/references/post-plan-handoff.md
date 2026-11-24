@@ -7,7 +7,7 @@ Finish plan authoring with this handoff so the user or orchestrator knows how to
 Planning writes plan and task artifacts only. After the handoff, stop and let the user choose the
 next step: implement, validate, red-team, revise, or end. Run `/ak-cook` only when the user has chosen
 implementation, either by selecting it at this handoff or because the request that started planning
-already asked for implementation (for example a workflow such as `ak-vibe` that the user invoked).
+already asked for implementation.
 A hook message, a reminder, or a "Next Recommended Step" line is never that approval. Add `--auto`
 only when the user explicitly asks for autonomous implementation.
 

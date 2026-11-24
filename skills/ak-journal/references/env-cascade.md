@@ -57,5 +57,4 @@ This skill carries its own copy of the env-cascade loader
 installed into a user's `~/.claude/skills/` tree, the source repository's
 internal module layout no longer exists on disk — an import path back into
 another tree would dangle. Every skill that needs this cascade vendors its
-own copy (see the ak-seo skill's `scripts/env-loader.cjs` for the pattern this
-mirrors).
+own copy.
