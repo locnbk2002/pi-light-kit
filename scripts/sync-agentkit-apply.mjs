@@ -54,6 +54,7 @@ function mapPath(rel) {
 const read = (file) => fs.readFileSync(file);
 const kitPath = (rel) => path.join(root, rel);
 const dropped = new Set(map.droppedPaths);
+const kitOwned = new Set(map.kitOwnedPaths || []);
 const shippedSkills = new Set(fs.readdirSync(path.join(root, 'skills')));
 const oldSkills = new Set(fs.existsSync(path.join(oldDir, 'skills')) ? fs.readdirSync(path.join(oldDir, 'skills')) : []);
 
@@ -64,7 +65,7 @@ function insideShippedUnit(rel) {
   return rel.startsWith('extensions/kit-runtime/');
 }
 
-const report = { merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
+const report = { kitOwned: [], merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
 const oldFiles = new Set(listFiles(oldDir));
 const newFiles = new Set(listFiles(newDir));
 
@@ -76,6 +77,7 @@ for (const rel of [...new Set([...oldFiles, ...newFiles])].sort()) {
   const target = mapPath(rel);
   const exists = fs.existsSync(kitPath(target));
   if (dropped.has(target)) { report.skipped.push(`${rel} (dropped by kit)`); continue; }
+  if (kitOwned.has(target)) { report.kitOwned.push(`${target} (upstream ${inNew ? (inOld ? 'changed' : 'added') : 'removed'} ${rel}; review by hand)`); continue; }
 
   if (inOld && inNew) {
     if (!exists) { report.skipped.push(`${rel} (not shipped)`); continue; }
@@ -109,6 +111,7 @@ const section = (title, items) => `## ${title} (${items.length})\n\n${items.leng
 const text = [
   '# AgentKit sync: file changes\n',
   section('Conflicts to resolve', report.conflicts),
+  section('Kit-owned files changed upstream (review)', report.kitOwned),
   section('Merged cleanly', report.merged),
   section('Added', report.added),
   section('Removed', report.removed),
