@@ -7,7 +7,7 @@ keywords: [implementation, workflow, feature, pipeline]
 argument-hint: "[task|plan-path] [--interactive|--fast|--parallel|--auto|--no-test] [--tdd] [--advice] [--yagni] [--skip-journal]"
 metadata:
   author: agentkit
-  version: "2.5.2"
+  version: "2.5.3"
   workflow:
     follows: [ak-plan]
     precedes: [ak-test]
@@ -39,6 +39,8 @@ decision or an action outside that authorization.
 accepted plan's advice handover or Failure Protocol. Its failed-verification counsel
 checkpoint remains active in every mode. `--yagni` opts into scope cutting; otherwise
 deliver all requested scope and nothing extra. Pass selected flags to delegates.
+End each delegate (close or interrupt it) once its result is consumed, including
+advisory checkpoints; keep open only workers that still own unfinished work.
 
 Parse detailed signals with `references/intent-detection.md` only when necessary.
 For cross-skill sequence decisions use `references/workflow-routing.md`.

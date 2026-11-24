@@ -24,6 +24,10 @@ Spawn `kongming` at these checkpoints:
 - **Before a high-stakes decision**: a design fork, a public-contract or
   security-sensitive change, or an irreversible action.
 
+Each checkpoint `kongming` is one-shot: once its counsel is consumed, end that
+delegate (close or interrupt it) before continuing. Spawn a fresh one at the next
+checkpoint instead of leaving finished advisors open.
+
 Treat `--advice` as active when the flag is passed OR the plan being executed
 declares the `--advice` handover contract or contains a `## Failure Protocol`
 block. Each phase file then carries its own Failure Protocol; honor it verbatim

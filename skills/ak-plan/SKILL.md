@@ -8,7 +8,7 @@ argument-hint: "[task] [--fast|--hard|--deep|--parallel|--two|--debate|--ultra] 
 license: Proprietary
 metadata:
   author: agentkit
-  version: "2.3.1"
+  version: "2.3.2"
 ---
 
 # Plan (`ak-plan`)
@@ -18,7 +18,7 @@ Create structured, verifiable implementation plans with phased execution roadmap
 ## Plan Location & Invariants
 
 - **Location**: All plans live under `plans/<timestamp>-<descriptive-slug>/`.
-- **Primary Files**: `plan.md` (index/summary) and `phase-NN-<name>.md` (execution details).
+- **Primary Files**: `plan.md` (index/summary) and `phase-NN-<name>.md` (execution details). `NN` is a whole number (`phase-02-api.md`); split work gets its own number, never a letter suffix such as `phase-02a-*`, which `ak plan` does not track and `ak plan validate` rejects.
 - **HTML Artifact**: When `--html` is passed, `plan.html` is the authoritative user-facing plan deliverable.
 - **Task Hydration**: Phases hydrate into project task management unless `--no-tasks` is specified.
 
