@@ -190,6 +190,10 @@ function matchPath(matcher, testPath) {
     while (normalized.startsWith('../')) normalized = normalized.slice(3);
   } while (normalized !== previous);
 
+  // Drop `.`, `..`, and other dot-only segments: the ignore lib throws on
+  // them, and none of them names a directory a pattern can block.
+  normalized = normalized.split('/').filter(segment => segment && !/^\.+$/.test(segment)).join('/');
+
   // Empty after normalization, or still not a valid relative path (a command-text
   // token such as a regex), is not a blockable path. Never let the ignore lib
   // throw: the sentinel would turn the crash into a blocked command.
