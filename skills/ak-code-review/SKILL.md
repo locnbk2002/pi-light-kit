@@ -34,7 +34,8 @@ github.com. If ambiguous or no arguments, prompt via `ask_user capability`.
 | `codebase` | **Codebase** | Full codebase scan |
 | `codebase parallel` | **Codebase+** | Parallel multi-reviewer audit |
 
-**Resolution details:** `references/input-mode-resolution.md`
+**Resolution details:** `references/input-mode-resolution.md`. PR and MR reviews that need
+the source tree check the branch out with `ak-worktree`, never in the current checkout.
 
 With no arguments and no recent changes in context, ask (header "Review Target") which
 target to review: pending changes, a PR number, a commit hash, a full codebase scan or a

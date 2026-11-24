@@ -16,7 +16,7 @@
     ]
   },
   "scripts": {
-    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/",
+    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/ skills/ak-worktree/scripts/*.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
