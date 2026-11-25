@@ -23,7 +23,7 @@ const {
   shellEscapeChar,
   normalizeShellCommand,
   stripCommandPrefix,
-  unwrapShellExecutor,
+  unwrapShellExecutorWithDialect,
   isAllowedCommand,
   detectBroadPatternIssue
 } = require('../scout-checker.cjs');
@@ -401,6 +401,35 @@ function splitStages(pipeline, dialect) {
 }
 
 /**
+ * Replace every character inside quotes, quotes included, with `_`, so text
+ * patterns only see the shell syntax outside strings.
+ *
+ * @param {string} text
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'; selects the escape character
+ * @returns {string}
+ */
+function maskQuoted(text, dialect) {
+  const escape = shellEscapeChar(dialect);
+  let masked = '';
+  let quote = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote) {
+      masked += '_';
+      if (char === quote && text[index - 1] !== escape) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      masked += '_';
+      continue;
+    }
+    masked += char;
+  }
+  return masked;
+}
+
+/**
  * Whether a pipeline sends its stdout to a file rather than back to the model.
  *
  * Output that never reaches context has no blast radius, so this is the single
@@ -415,6 +444,11 @@ function splitStages(pipeline, dialect) {
  * @returns {boolean}
  */
 function redirectsToFile(pipeline, dialect) {
+  // A `>` or `| tee` inside quotes is text, not a redirect: in an executor
+  // body (`bash -c "npm test > out; cat big.log"`) it only covers the inner
+  // command it belongs to, which the body's own pipelines judge. Quoted text
+  // is masked with a non-space stand-in so `> "out file"` still counts.
+  pipeline = maskQuoted(pipeline, dialect);
   if (/(^|\s)\|\s*tee\b/.test(pipeline)) return true;
   if (dialect === SHELL_DIALECT_POWERSHELL) {
     const stages = splitStages(pipeline, dialect);
@@ -449,7 +483,7 @@ const BOUNDING_STAGE_VERBS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'jq'
  */
 function isTerminallyBounded(stages, dialect) {
   if (stages.length < 2) return false;
-  const last = stripCommandPrefix(stages[stages.length - 1]);
+  const last = stripCommandPrefix(stages[stages.length - 1], dialect);
   const tokens = last.split(/\s+/).filter(Boolean);
   const verb = tokens[0];
 
@@ -540,10 +574,14 @@ function powerShellSignals({ tokens, cwd, thresholds }) {
   return null;
 }
 
+// How many nested executor bodies (`bash -c "sh -c '...'"`) are read before
+// the innermost body is judged as one command.
+const MAX_EXECUTOR_DEPTH = 4;
+
 /**
  * Signals for the leading stage of one pipeline.
  */
-function pipelineSignals({ pipeline, cwd, thresholds, dialect }) {
+function pipelineSignals({ pipeline, cwd, thresholds, dialect, depth = 0 }) {
   // Output that lands in a file, or is capped by a final stage, cannot flood
   // the model's context whatever the leading command is.
   if (redirectsToFile(pipeline, dialect)) return [];
@@ -551,11 +589,23 @@ function pipelineSignals({ pipeline, cwd, thresholds, dialect }) {
   const stages = splitStages(pipeline, dialect);
   if (isTerminallyBounded(stages, dialect)) return [];
 
-  const command = stripCommandPrefix(unwrapShellExecutor(stages[0]) || stages[0]);
+  // An executor body (`bash -c "..."`) is a script of its own: split it into
+  // pipelines and stages in the inner shell's dialect and judge each one, so
+  // `bash -c "npm test; cat big.log"` sizes the `cat` and
+  // `bash -c "cat big.log | head"` sees the bounding `head`.
+  const unwrapped = unwrapShellExecutorWithDialect(stages[0]);
+  if (unwrapped.dialect && depth < MAX_EXECUTOR_DEPTH) {
+    const bodyDialect = unwrapped.dialect;
+    const body = normalizeShellCommand(String(unwrapped.command || ''), bodyDialect);
+    return splitPipelines(body, bodyDialect).flatMap(inner =>
+      pipelineSignals({ pipeline: inner, cwd, thresholds, dialect: bodyDialect, depth: depth + 1 }));
+  }
+  const commandDialect = unwrapped.dialect || dialect;
+  const command = stripCommandPrefix(unwrapped.command || stages[0], commandDialect);
   if (!command) return [];
 
   const tokens = command.split(/\s+/).filter(Boolean);
-  if (dialect === SHELL_DIALECT_POWERSHELL) {
+  if (commandDialect === SHELL_DIALECT_POWERSHELL) {
     const powerShell = powerShellSignals({ tokens, cwd, thresholds });
     if (powerShell) return powerShell;
   }
@@ -570,7 +620,7 @@ function pipelineSignals({ pipeline, cwd, thresholds, dialect }) {
   // without bound, which is exactly what this hook exists to catch.
   if (!logFlags) {
     try {
-      if (isAllowedCommand(command)) return [];
+      if (isAllowedCommand(command, commandDialect)) return [];
     } catch { /* fall through to the signal checks */ }
   }
 

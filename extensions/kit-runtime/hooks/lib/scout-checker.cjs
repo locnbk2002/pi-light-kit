@@ -12,9 +12,15 @@ const fs = require('fs');
 const path = require('path');
 
 // Import scout-block modules
-const { loadPatterns, createMatcher, matchPath } = require('../scout-block/pattern-matcher.cjs');
-const { extractFromToolInput } = require('../scout-block/path-extractor.cjs');
+const { loadPatterns, createMatcher, matchPath, createMatchBudget } = require('../scout-block/pattern-matcher.cjs');
+const {
+  extractFromToolInput,
+  readHeredocDelimiter,
+  skipHeredocBodies,
+  tokenizeShell
+} = require('../scout-block/path-extractor.cjs');
 const { detectBroadPatternIssue } = require('../scout-block/broad-pattern-detector.cjs');
+const { unescapeShellWord } = require('./command-wrappers.cjs');
 
 // ═══════════════════════════════════════════════════════════════════════════
 // COMMAND PATTERNS
@@ -36,6 +42,33 @@ const VENV_EXECUTABLE_PATTERN = /(^|[\/\\])\.?venv[\/\\](bin|Scripts)[\/\\]/;
 // - uv venv (fast Rust-based Python package manager)
 // - virtualenv (legacy but still widely used)
 const VENV_CREATION_PATTERN = /^(python3?|py)\s+(-[\w.]+\s+)*-m\s+venv\s+|^uv\s+venv(\s|$)|^virtualenv\s+/;
+
+// Command-prefix stripping (env assignments, then one wrapper, then env
+// assignments again: `sudo env VAR=x cmd`).
+const ENV_ASSIGNMENT_PREFIX_PATTERN = /^(\w+=\S+\s+)+/;
+const COMMAND_WRAPPER_PREFIX_PATTERN = /^(sudo|env|nice|nohup|time|timeout)\s+/;
+
+// POSIX-shell forms of the patterns above. `\s` also matches U+00A0 and other
+// Unicode spaces, which bash keeps inside a word, so
+// `X=1<U+00A0>npm cat node_modules/a test` would look like an env assignment
+// followed by `npm ... test` while bash reads `X=1<U+00A0>npm` as one
+// assignment word and runs `cat`. Only space and tab separate words there.
+// TOOL_COMMAND_PATTERN matches no whitespace, so both dialects share it.
+const POSIX_PATTERNS = {
+  build: /^(npm|pnpm|yarn|bun)[ \t]+([^ \t]+[ \t]+)*(run[ \t]+)?(build|test|lint|dev|start|install|ci|add|remove|update|publish|pack|init|create|exec)/,
+  tool: TOOL_COMMAND_PATTERN,
+  venvCreation: /^(python3?|py)[ \t]+(-[\w.]+[ \t]+)*-m[ \t]+venv[ \t]+|^uv[ \t]+venv([ \t]|$)|^virtualenv[ \t]+/,
+  envAssignment: /^(\w+=[^ \t]+[ \t]+)+/,
+  wrapper: /^(sudo|env|nice|nohup|time|timeout)[ \t]+/
+};
+
+const POWERSHELL_PATTERNS = {
+  build: BUILD_COMMAND_PATTERN,
+  tool: TOOL_COMMAND_PATTERN,
+  venvCreation: VENV_CREATION_PATTERN,
+  envAssignment: ENV_ASSIGNMENT_PREFIX_PATTERN,
+  wrapper: COMMAND_WRAPPER_PREFIX_PATTERN
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // SHELL DIALECTS
@@ -117,6 +150,10 @@ function decodePowerShellEscape(source, index) {
   return null;
 }
 
+// PowerShell skips any whitespace it knows (tab, VT, FF, NBSP, U+0085 and
+// Unicode separators) between `@'` and the line break that opens the body.
+const POWERSHELL_HERE_STRING_OPENER = /^[ \t\v\f\u00a0\u0085\p{Z}]*(?:\r\n?|\n)/u;
+
 /**
  * Find the here-string that opens at `index` (`@'` or `@"` followed by the end
  * of the line). The body runs to the first line that starts with the matching
@@ -130,10 +167,10 @@ function decodePowerShellEscape(source, index) {
 function matchHereString(source, index) {
   const quote = source[index + 1];
   if (source[index] !== '@' || (quote !== "'" && quote !== '"')) return null;
-  const opener = source.slice(index + 2).match(/^[ \t]*\r?\n/);
+  const opener = source.slice(index + 2).match(POWERSHELL_HERE_STRING_OPENER);
   if (!opener) return null;
   const bodyStart = index + 2 + opener[0].length;
-  const closer = new RegExp(`\\r?\\n${quote}@`, 'g');
+  const closer = new RegExp(`(?:\\r\\n?|\\n)${quote}@`, 'g');
   closer.lastIndex = bodyStart - 1;
   const close = closer.exec(source);
   if (!close || close.index < bodyStart - 1) return null;
@@ -204,7 +241,7 @@ function normalizePowerShellCommand(command) {
       continue;
     }
     if (char === '`' && index + 1 < source.length) {
-      const continuation = source.slice(index + 1).match(/^\r?\n/);
+      const continuation = source.slice(index + 1).match(/^(?:\r\n?|\n)/);
       const escape = continuation ? null : decodePowerShellEscape(source, index);
       if (continuation) {
         normalized += ' ';
@@ -235,6 +272,13 @@ function normalizePowerShellCommand(command) {
       normalized += char;
       continue;
     }
+    if (char === '\r' && source[index + 1] !== '\n') {
+      // PowerShell ends a line at a lone CR as well as at LF and CRLF. A
+      // quoted CR stays as written: it is text there, and an inner
+      // `bash -c '...'` keeps it inside a word.
+      normalized += '\n';
+      continue;
+    }
     if (POWERSHELL_DASHES.includes(char) && (index === 0 || /[\s(){};,|&=]/.test(source[index - 1]))) {
       normalized += '-';
       continue;
@@ -247,13 +291,24 @@ function normalizePowerShellCommand(command) {
 /**
  * Remove POSIX backslash-newline line continuations, which the shell deletes
  * before it splits words (`cat .env\<newline>.local` reads `.env.local`).
- * Single-quoted text is literal and kept as written.
+ * Single-quoted text is literal and kept as written. Heredoc bodies follow
+ * the shell's own rule (see joinHeredocBodies): a quoted-delimiter body is
+ * kept as written, and in an unquoted body quotes are plain text, so an
+ * apostrophe there cannot stop the joining. A body that never reaches its
+ * closing line is not treated as a body, matching splitCompoundCommand.
+ * Without `heredocs`, every unquoted backslash-newline is joined, heredoc
+ * bodies included: callers that scan body lines as commands (a script fed to
+ * `bash <<'E'`, whose inner shell joins them) need that spelling.
  * @param {string} command
+ * @param {boolean} [heredocs] - Follow the heredoc rules above
  * @returns {string}
  */
-function joinPosixLineContinuations(command) {
+function joinPosixLineContinuations(command, heredocs) {
   let joined = '';
   let quote = null;
+  let pendingHeredocs = [];
+  // Parenthesis depth inside `((...))` / `$((...))`, where `<<` is a shift.
+  let arithmeticDepth = 0;
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
     if (quote === "'") {
@@ -262,13 +317,53 @@ function joinPosixLineContinuations(command) {
       continue;
     }
     if (char === '\\' && index + 1 < command.length) {
-      const continuation = command.slice(index + 1).match(/^\r?\n/);
+      const continuation = continuationLength(command, index);
       if (continuation) {
-        index += continuation[0].length;
+        index += continuation;
       } else {
         joined += char + command[++index];
       }
       continue;
+    }
+    if (heredocs && quote === null) {
+      if (arithmeticDepth === 0 && char === '(' && command[index + 1] === '(') {
+        arithmeticDepth = 2;
+        joined += '((';
+        index++;
+        continue;
+      }
+      if (arithmeticDepth > 0 && (char === '(' || char === ')')) {
+        arithmeticDepth += char === '(' ? 1 : -1;
+        joined += char;
+        continue;
+      }
+      if (char === '<' && command.startsWith('<<<', index)) {
+        // A here-string: its word is on the same line and opens no body.
+        joined += '<<<';
+        index += 2;
+        continue;
+      }
+      if (arithmeticDepth === 0 && char === '<' && command[index + 1] === '<') {
+        // The shell deletes backslash-newline before it reads the delimiter
+        // word (`cat <<E\<newline>OF` ends at `EOF`), so read the word from
+        // the joined text of this logical line and map its end back.
+        const line = joinHeredocOperator(command, index);
+        const dash = line.text[2] === '-';
+        const heredoc = readHeredocDelimiter(line.text, dash ? 3 : 2, dash);
+        if (heredoc.word) pendingHeredocs.push(heredoc);
+        joined += line.text.slice(0, heredoc.end);
+        index = line.rawIndex[heredoc.end] - 1;
+        continue;
+      }
+      if (char === '\n' && pendingHeredocs.length) {
+        const bodies = joinHeredocBodies(command, index + 1, pendingHeredocs);
+        pendingHeredocs = [];
+        if (bodies) {
+          joined += '\n' + bodies.text;
+          index = bodies.end - 1;
+          continue;
+        }
+      }
     }
     if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
     joined += char;
@@ -277,17 +372,141 @@ function joinPosixLineContinuations(command) {
 }
 
 /**
+ * Length of the newline that makes the backslash at `index` a line
+ * continuation (1 for LF), or 0. Checked in place, so scanning a long command
+ * stays linear.
+ * @param {string} command
+ * @param {number} index - Index of a backslash
+ * @returns {number}
+ */
+function continuationLength(command, index) {
+  // Only backslash + LF continues a line. Before CR + LF the backslash quotes
+  // the CR, which stays in the word, and the LF still ends the command, as
+  // bash runs it (`bash -c $'true \\\r\nls dist'` runs `ls dist`).
+  return command[index + 1] === '\n' ? 1 : 0;
+}
+
+// Characters that end an unquoted heredoc delimiter word, as in the extractor.
+const HEREDOC_WORD_END = ' \t\n&|;()<>';
+
+/**
+ * Read a heredoc operator (`<<` or `<<-`) at `index` and its delimiter word,
+ * with backslash-newline deleted as the shell does before it reads the word
+ * (`cat <<E\<newline>OF` ends at `EOF`). Quote-aware: a quoted newline is
+ * part of the word (`<<'E<newline>F'`), and single-quoted text keeps a
+ * backslash-newline as written. The scan stops where the word ends, so each
+ * operator costs only its own length. `rawIndex[i]` is the index in
+ * `command` of `text[i]`, and `rawIndex[text.length]` is where the word ends.
+ * @param {string} command
+ * @param {number} index
+ * @returns {{text: string, rawIndex: number[]}}
+ */
+function joinHeredocOperator(command, index) {
+  const dash = command[index + 2] === '-';
+  const operatorEnd = index + (dash ? 3 : 2);
+  let text = command.slice(index, operatorEnd);
+  const rawIndex = [];
+  for (let k = index; k < operatorEnd; k++) rawIndex.push(k);
+  let i = operatorEnd;
+  let quote = null;
+  let inWord = false;
+  while (i < command.length) {
+    const char = command[i];
+    if (quote === "'") {
+      // Single-quoted text, newlines and backslashes included, is literal.
+      if (char === "'") quote = null;
+      rawIndex.push(i);
+      text += command[i++];
+      continue;
+    }
+    if (char === '\\' && i + 1 < command.length) {
+      const continuation = continuationLength(command, i);
+      if (continuation) {
+        i += 1 + continuation;
+        continue;
+      }
+      inWord = true;
+      rawIndex.push(i, i + 1);
+      text += command[i] + command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (!quote) {
+      if (!inWord && (char === ' ' || char === '\t')) {
+        rawIndex.push(i);
+        text += command[i++];
+        continue;
+      }
+      if (HEREDOC_WORD_END.includes(char)) break;
+    }
+    inWord = true;
+    if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
+    rawIndex.push(i);
+    text += command[i++];
+  }
+  rawIndex.push(i);
+  return { text, rawIndex };
+}
+
+/**
+ * Join the lines of the heredoc bodies that start at `index` (just after the
+ * newline that ends the heredoc's command line), as the shell reads them.
+ * In the body of an unquoted delimiter (`<<E`) the shell deletes
+ * backslash-newline before it compares a line with the delimiter, and quotes
+ * are plain text there; a doubled backslash is an escaped backslash, not a
+ * continuation. A quoted delimiter (`<<'E'`, `<<"E"`) keeps every body line
+ * as written. Only an exact line ends a body (`<<-` strips leading tabs).
+ * @param {string} command
+ * @param {number} index
+ * @param {Array<{word: string, quoted: boolean, dash: boolean}>} delimiters - In the order the heredocs were opened
+ * @returns {{text: string, end: number}|null} The joined bodies and the index after them, or null when a body never closes
+ */
+function joinHeredocBodies(command, index, delimiters) {
+  let i = index;
+  let text = '';
+  for (const delimiter of delimiters) {
+    let closed = false;
+    while (i < command.length && !closed) {
+      let line = '';
+      while (i < command.length && command[i] !== '\n') {
+        if (!delimiter.quoted && command[i] === '\\' && i + 1 < command.length) {
+          const continuation = continuationLength(command, i);
+          if (continuation) {
+            i += 1 + continuation;
+            continue;
+          }
+          if (command[i + 1] === '\\') {
+            line += '\\\\';
+            i += 2;
+            continue;
+          }
+        }
+        line += command[i++];
+      }
+      const newline = i < command.length;
+      if (newline) i++;
+      text += line + (newline ? '\n' : '');
+      closed = (delimiter.dash ? line.replace(/^\t+/, '') : line) === delimiter.word;
+    }
+    if (!closed) return null;
+  }
+  return { text, end: i };
+}
+
+/**
  * Rewrite a command line into the plain spelling the guards parse, without
  * changing which command it runs or which files it names.
  * @param {string} command
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
+ * @param {{heredocs?: boolean}} [options] - `heredocs`: keep POSIX heredoc
+ *   bodies the way the shell reads them (see joinPosixLineContinuations)
  * @returns {string}
  */
-function normalizeShellCommand(command, dialect) {
+function normalizeShellCommand(command, dialect, options = {}) {
   if (typeof command !== 'string' || !command) return command;
   return dialect === SHELL_DIALECT_POWERSHELL
     ? normalizePowerShellCommand(command)
-    : joinPosixLineContinuations(command);
+    : joinPosixLineContinuations(command, options.heredocs === true);
 }
 
 /**
@@ -408,32 +627,85 @@ function isPowerShellHost(word) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * The allowlist and prefix patterns for a shell dialect.
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
+ */
+function commandPatterns(dialect) {
+  return dialect === SHELL_DIALECT_POWERSHELL ? POWERSHELL_PATTERNS : POSIX_PATTERNS;
+}
+
+/**
+ * Trim the characters the dialect treats as blanks between words: space, tab
+ * and newline in POSIX shells, any whitespace in PowerShell. A carriage return
+ * or Unicode space stays a word character in POSIX shells, as bash keeps it.
+ * @param {string} command
+ * @param {string} [dialect]
+ * @returns {string}
+ */
+function trimCommand(command, dialect) {
+  if (dialect === SHELL_DIALECT_POWERSHELL) return command.trim();
+  // Index scan instead of /[ \t\n]+$/: that regex retries from every position
+  // of an internal blank run, which is quadratic on a long run inside a command.
+  let start = 0;
+  let end = command.length;
+  while (start < end && isPosixBlank(command.charCodeAt(start))) start++;
+  while (end > start && isPosixBlank(command.charCodeAt(end - 1))) end--;
+  return start === 0 && end === command.length ? command : command.slice(start, end);
+}
+
+/**
+ * @param {number} code - UTF-16 code unit
+ * @returns {boolean} true for space, tab or newline
+ */
+function isPosixBlank(code) {
+  return code === 0x20 || code === 0x09 || code === 0x0a;
+}
+
+/**
  * Strip leading ENV variable assignments and command wrappers (sudo, env, etc.)
  * e.g., "NODE_ENV=production npm run build" → "npm run build"
  * @param {string} command - The command to strip
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
  * @returns {string}
  */
-function stripCommandPrefix(command) {
+function stripCommandPrefix(command, dialect) {
   if (!command || typeof command !== 'string') return command;
-  let stripped = command.trim();
+  const patterns = commandPatterns(dialect);
+  let stripped = trimCommand(command, dialect);
   // Strip env var assignments (KEY=VALUE KEY2=VALUE2 ...)
-  stripped = stripped.replace(/^(\w+=\S+\s+)+/, '');
+  stripped = stripped.replace(patterns.envAssignment, '');
   // Strip common command wrappers (one level)
-  stripped = stripped.replace(/^(sudo|env|nice|nohup|time|timeout)\s+/, '');
+  stripped = stripped.replace(patterns.wrapper, '');
   // Strip env vars again (sudo env VAR=x cmd)
-  stripped = stripped.replace(/^(\w+=\S+\s+)+/, '');
-  return stripped.trim();
+  stripped = stripped.replace(patterns.envAssignment, '');
+  return trimCommand(stripped, dialect);
 }
 
 /**
  * Check if a command is a build/tooling command (should be allowed)
  * @param {string} command - The command to check
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
  * @returns {boolean}
  */
-function isBuildCommand(command) {
+function isBuildCommand(command, dialect) {
   if (!command || typeof command !== 'string') return false;
-  const trimmed = command.trim();
-  return BUILD_COMMAND_PATTERN.test(trimmed) || TOOL_COMMAND_PATTERN.test(trimmed);
+  const patterns = commandPatterns(dialect);
+  const trimmed = trimCommand(command, dialect);
+  return patterns.build.test(trimmed) || patterns.tool.test(trimmed);
+}
+
+/**
+ * Whether the heredoc body that ends at `bodyEnd` stopped at its closing
+ * delimiter line rather than running to the end of the command.
+ * @param {string} command
+ * @param {number} bodyEnd - Index returned by skipHeredocBodies
+ * @param {{word: string, dash: boolean}} delimiter - The last heredoc opened
+ * @returns {boolean}
+ */
+function heredocBodyClosed(command, bodyEnd, delimiter) {
+  const text = command.slice(0, bodyEnd).replace(/\n$/, '');
+  const line = text.slice(text.lastIndexOf('\n') + 1);
+  return (delimiter.dash ? line.replace(/^\t+/, '') : line) === delimiter.word;
 }
 
 /**
@@ -455,8 +727,11 @@ function isBuildCommand(command) {
  * unterminated the scan can no longer trust its own boundaries, so it fails
  * closed to the old quote-blind split instead of merging the rest of the
  * command into one part an allowlisted head could shield.
- * Does NOT split on newlines — newlines in command strings are typically
- * heredoc bodies or multiline strings, not compound operators.
+ * An unquoted newline ends a command like `;` does, because the shell runs
+ * each line on its own ("npm run build\ncat secret.env" runs `cat`). A POSIX
+ * heredoc body stays attached to the command that opened it (`cat <<EOF`),
+ * since its lines are text, not commands; the newline after the body ends
+ * that command. A newline inside quotes is part of the quoted argument.
  *
  * @param {string} command - The compound command string
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
@@ -465,9 +740,13 @@ function isBuildCommand(command) {
 function splitCompoundCommand(command, dialect) {
   if (!command || typeof command !== 'string') return [];
   const escape = shellEscapeChar(dialect);
+  const heredocs = dialect !== SHELL_DIALECT_POWERSHELL;
   const parts = [];
   let current = '';
   let quoteChar = null;
+  let pendingHeredocs = [];
+  // Parenthesis depth inside `((...))` / `$((...))`, where `<<` is a shift.
+  let arithmeticDepth = 0;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (quoteChar) {
@@ -488,9 +767,55 @@ function splitCompoundCommand(command, dialect) {
       current += ch;
       continue;
     }
+    if (heredocs && arithmeticDepth === 0 && ch === '(' && command[i + 1] === '(') {
+      arithmeticDepth = 2;
+      current += '((';
+      i++;
+      continue;
+    }
+    if (arithmeticDepth > 0 && (ch === '(' || ch === ')')) {
+      arithmeticDepth += ch === '(' ? 1 : -1;
+      current += ch;
+      continue;
+    }
+    if (heredocs && ch === '<' && command.startsWith('<<<', i)) {
+      // A here-string: its word is on the same line and opens no body.
+      current += '<<<';
+      i += 2;
+      continue;
+    }
+    if (heredocs && arithmeticDepth === 0 && ch === '<' && command[i + 1] === '<') {
+      const dash = command[i + 2] === '-';
+      const heredoc = readHeredocDelimiter(command, i + (dash ? 3 : 2), dash);
+      if (heredoc.word) pendingHeredocs.push(heredoc);
+      current += command.slice(i, heredoc.end);
+      i = heredoc.end - 1;
+      continue;
+    }
+    if (ch === '\n') {
+      if (pendingHeredocs.length) {
+        const bodyEnd = skipHeredocBodies(command, i + 1, pendingHeredocs);
+        // A body that never reaches its closing line (`$((1<<2))` read as a
+        // heredoc, or a missing delimiter) would hide every later line, so
+        // only a closed body is kept attached; otherwise the lines split.
+        if (heredocBodyClosed(command, bodyEnd, pendingHeredocs[pendingHeredocs.length - 1])) {
+          current += command.slice(i, bodyEnd);
+          i = bodyEnd - 1;
+        }
+        pendingHeredocs = [];
+      }
+      parts.push(current);
+      current = '';
+      continue;
+    }
     if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) {
       parts.push(current);
       current = '';
+      i++;
+      continue;
+    }
+    if (heredocs && ch === '>' && command[i + 1] === '|') {
+      current += '>|';
       i++;
       continue;
     }
@@ -507,8 +832,13 @@ function splitCompoundCommand(command, dialect) {
     current += ch;
   }
   if (quoteChar) {
+    // PowerShell also ends a line at a lone CR; a quote the guard misread
+    // (`# it's` in a comment) leaves that CR raw, so split on it here too.
+    // No `\s*` around the separators: each part is trimmed below, and an
+    // unanchored leading `\s*` rescans a run of blanks from every position.
+    const lineBreak = dialect === SHELL_DIALECT_POWERSHELL ? /&&|\|\||\||;|\n|\r/ : /&&|\|\||\||;|\n/;
     return command
-      .split(/\s*(?:&&|\|\||\||;)\s*/)
+      .split(lineBreak)
       .map(cmd => cmd.trim())
       .filter(cmd => cmd.length > 0);
   }
@@ -553,27 +883,35 @@ function isWholeQuotedBody(body, quote, dialect) {
 // `cmd /c "..."` (or /k, after any other switches). Git Bash spells the
 // switches `//c` so they survive its path conversion. cmd keeps a backslash
 // literal, so its inner command is parsed with the PowerShell escape rules.
-const CMD_EXECUTOR_PATTERN = /^cmd(?:\.exe)?(?:\s+\/{1,2}[A-Za-z](?::\S*)?)*?\s+\/{1,2}[ckCK]\s+(.+?)\s*$/i;
+// The body starts at a non-blank and runs greedily to the end of the already
+// trimmed command; a lazy body followed by `\s*$` is quadratic on a long run of
+// blanks inside it.
+const CMD_EXECUTOR_PATTERN = /^cmd(?:\.exe)?(?:\s+\/{1,2}[A-Za-z](?::\S*)?)*?\s+\/{1,2}[ckCK]\s+(\S.*)$/i;
 
 /**
  * Unwrap one shell executor wrapper and name the syntax of the inner command.
  * @param {string} command
- * @returns {{command: string, dialect: (string|null)}} dialect is null when
- *   the command is not a wrapper
+ * @returns {{command: string, dialect: (string|null), quote?: string, cmd?: boolean}}
+ *   dialect is null when the command is not a wrapper; `quote` names the quote
+ *   around a POSIX or PowerShell `-Command`/`Invoke-Expression` body, and `cmd` marks a `cmd /c` body, which cmd.exe splits
+ *   with its own separators although it is read in PowerShell escape rules
  */
 function unwrapShellExecutorWithDialect(command) {
   if (!command || typeof command !== 'string') return { command, dialect: null };
   const trimmed = command.trim();
-  const posix = trimmed.match(POSIX_EXECUTOR_PATTERN);
+  // bash removes a backslash escape from the command name (`s\h -c`, `\b\ash -c`).
+  const posix = unescapeExecutorName(trimmed).match(POSIX_EXECUTOR_PATTERN);
   if (posix && isWholeQuotedBody(posix[2], posix[1], SHELL_DIALECT_POSIX)) {
-    return { command: posix[2], dialect: SHELL_DIALECT_POSIX };
+    return { command: posix[2], dialect: SHELL_DIALECT_POSIX, quote: posix[1] };
   }
   const powershell = trimmed.match(POWERSHELL_EXECUTOR_PATTERN);
   if (powershell && isWholeQuotedBody(powershell[2], powershell[1], SHELL_DIALECT_POWERSHELL)) {
-    return { command: powershell[2], dialect: SHELL_DIALECT_POWERSHELL };
+    return { command: powershell[2], dialect: SHELL_DIALECT_POWERSHELL, quote: powershell[1] };
   }
   const cmd = trimmed.match(CMD_EXECUTOR_PATTERN);
-  if (cmd) return { command: cmd[1].replace(/^(["'])(.*)\1$/s, '$2'), dialect: SHELL_DIALECT_POWERSHELL };
+  if (cmd) {
+    return { command: cmd[1].replace(/^(["'])(.*)\1$/s, '$2'), dialect: SHELL_DIALECT_POWERSHELL, cmd: true };
+  }
 
   const words = trimmed.split(/\s+/);
   if (isPowerShellHost(words[0])) {
@@ -582,6 +920,59 @@ function unwrapShellExecutorWithDialect(command) {
     if (decoded) return { command: decoded, dialect: SHELL_DIALECT_POWERSHELL };
   }
   return { command, dialect: null };
+}
+
+/**
+ * A command whose first word is a backslash-escaped POSIX shell or eval
+ * (`s\h -c "..."`), with that word unescaped; any other command unchanged.
+ * @param {string} command - Trimmed command
+ * @returns {string}
+ */
+function unescapeExecutorName(command) {
+  return command.replace(/^\S*\\\S*/, word => {
+    const name = unescapeShellWord(word);
+    return /^(?:bash|sh|zsh|dash|ksh|eval)$/.test(name) ? name : word;
+  });
+}
+
+/**
+ * Remove the backslashes a POSIX shell drops inside a double-quoted string:
+ * before `\\`, `"`, `$`, a backtick, and a newline (which is removed with it).
+ * Every other backslash stays literal.
+ * @param {string} body - Text between the double quotes
+ * @returns {string}
+ */
+function unescapeDoubleQuotedBody(body) {
+  return body.replace(/\\([\\"$`\n])/g, (_, char) => (char === '\n' ? '' : char));
+}
+
+/**
+ * Decode a PowerShell quoted executor body into the text PowerShell passes on:
+ * a single-quoted body turns `''` into `'`; a double-quoted body turns `""`
+ * into `"` and decodes backtick escapes with `decodePowerShellEscape` (so
+ * `` `e `` stays literal, as in Windows PowerShell 5.1). Variables and `$( )`
+ * stay as written; the inner command expands them itself.
+ * @param {string} body - Text between the quotes
+ * @param {string} quote - `'` or `"`
+ * @returns {string}
+ */
+function decodePowerShellQuotedBody(body, quote) {
+  if (quote !== '"') return body.replace(/''/g, "'");
+  let decoded = '';
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index];
+    if (char === '`' && index + 1 < body.length) {
+      const escape = decodePowerShellEscape(body, index);
+      decoded += escape ? escape.value : body[index + 1];
+      index += escape ? escape.length - 1 : 1;
+    } else if (char === '"' && body[index + 1] === '"') {
+      decoded += '"';
+      index++;
+    } else {
+      decoded += char;
+    }
+  }
+  return decoded;
 }
 
 /**
@@ -597,6 +988,457 @@ function unwrapShellExecutor(command) {
 }
 
 /**
+ * Lex one shell command segment into quote-aware words with source spans.
+ * Operators that attach file operands are delimiters, never part of a path.
+ * PowerShell escapes with a backtick (a backslash is a path separator there)
+ * and also ends a word at script-block braces and the array comma.
+ * @param {string} command - One executable command segment
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
+ * @returns {Array<{value: string, start: number, end: number, unquotedGlob: boolean}>}
+ */
+function lexShellWords(command, dialect) {
+  const escape = shellEscapeChar(dialect);
+  const powershell = dialect === SHELL_DIALECT_POWERSHELL;
+  const delimiters = powershell ? '<>(){},' : '<>()';
+  const words = [];
+  let value = '';
+  let start = -1;
+  let quote = null;
+  // A shell expands only the glob characters it sees unquoted.
+  let unquotedGlob = false;
+
+  const flush = end => {
+    if (start >= 0) words.push({ value, start, end, unquotedGlob });
+    value = '';
+    start = -1;
+    unquotedGlob = false;
+  };
+
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index];
+    if (quote) {
+      if (char === escape && quote === '"' && index + 1 < command.length) {
+        value += command[++index];
+      } else if (powershell && char === quote && command[index + 1] === quote) {
+        // PowerShell doubles a quote to put it inside a string of that quote.
+        value += command[++index];
+      } else if (char === quote) {
+        quote = null;
+      } else {
+        value += char;
+      }
+      continue;
+    }
+    if (/\s/.test(char) || delimiters.includes(char)) {
+      flush(index);
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      if (start < 0) start = index;
+      quote = char;
+      continue;
+    }
+    if (char === escape && index + 1 < command.length) {
+      if (start < 0) start = index;
+      value += command[++index];
+      continue;
+    }
+    if (start < 0) start = index;
+    if ('*?['.includes(char)) unquotedGlob = true;
+    value += char;
+  }
+  flush(command.length);
+  return words;
+}
+
+// env long options that take a value (GNU getopt_long accepts any unique
+// prefix of a long option name) and env short options that take one (GNU
+// -u, -C, -a; BSD -P, -L, -U).
+const ENV_LONG_VALUE_OPTIONS = ['unset', 'chdir', 'argv0'];
+const ENV_SHORT_VALUE_OPTIONS = 'uCaPLU';
+
+/**
+ * Whether a word names the env command (`env`, `/usr/bin/env`, `env.exe`).
+ * @param {string} word
+ * @returns {boolean}
+ */
+function isEnvWord(word) {
+  const name = String(word || '').replace(/\\/g, '/');
+  // A word ending in a separator names a directory, never a command. Names
+  // match in any case: case-insensitive file systems (macOS, Windows) run
+  // `ENV` as env.
+  if (name.endsWith('/')) return false;
+  return path.basename(name).replace(/\.exe$/i, '').toLowerCase() === 'env';
+}
+
+/**
+ * Read the options of the env command at `envIndex` the way env's getopt
+ * reads them: short options may be clustered (`-iS STRING`, `-iSSTRING`), a
+ * long option may be any unique prefix of its name (`--split=STRING`,
+ * `--s STRING`), and an option that takes a value (`-u NAME`, `-C DIR`,
+ * `--ch DIR`) consumes it. NAME=value assignments are skipped.
+ * @param {Array<{value: string}>} words - Lexed command words (lexShellWords)
+ * @param {number} envIndex - Index of the env word
+ * @param {(dir: string) => void} [onDirectory] - Receives working-directory operands
+ * @returns {{splitString: ({index: number, value: string}|null), commandIndex: number}}
+ *   the `-S` string and the index of the word after it, or else the index
+ *   of the command env runs
+ */
+function parseEnvOptions(words, envIndex, onDirectory) {
+  const splitAt = index => ({
+    splitString: words[index] ? { index, value: words[index].value } : null,
+    commandIndex: words[index] ? index + 1 : words.length
+  });
+  for (let index = envIndex + 1; index < words.length; index++) {
+    const option = words[index].value;
+    if (option === '--') return { splitString: null, commandIndex: index + 1 };
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(option) || option === '-') continue;
+    const long = option.match(/^--([^=]+)(=(.*))?$/s);
+    if (long) {
+      const name = long[1];
+      if ('split-string'.startsWith(name)) {
+        return long[2] !== undefined
+          ? { splitString: { index, value: long[3] }, commandIndex: index + 1 }
+          : splitAt(index + 1);
+      }
+      if (onDirectory && 'chdir'.startsWith(name)) {
+        const dir = long[2] === undefined ? words[index + 1]?.value : long[3];
+        if (dir) onDirectory(dir);
+      }
+      if (long[2] === undefined && ENV_LONG_VALUE_OPTIONS.some(longName => longName.startsWith(name))) index++;
+      continue;
+    }
+    if (!option.startsWith('-')) return { splitString: null, commandIndex: index };
+    for (let letter = 1; letter < option.length; letter++) {
+      const flag = option[letter];
+      if (flag === 'S') {
+        const rest = option.slice(letter + 1);
+        return rest ? { splitString: { index, value: rest }, commandIndex: index + 1 } : splitAt(index + 1);
+      }
+      if (ENV_SHORT_VALUE_OPTIONS.includes(flag)) {
+        if (flag === 'C' && onDirectory) {
+          const dir = option.slice(letter + 1) || words[index + 1]?.value;
+          if (dir) onDirectory(dir);
+        }
+        if (letter === option.length - 1) index++;
+        break;
+      }
+    }
+  }
+  return { splitString: null, commandIndex: words.length };
+}
+
+// Nesting cap for `env -S` strings and command substitutions searched for
+// them, and for the env commands one env command runs. Past it the command
+// cannot be inspected and is blocked.
+const MAX_ENV_SPLIT_DEPTH = 32;
+
+// How many nested shell executors (`bash -c "sh -c '...'"`) are unwrapped
+// before a command is refused as too deep to inspect.
+const MAX_EXECUTOR_UNWRAP_DEPTH = 8;
+
+// Total characters of command lines one shell command may expand into
+// (env -S strings, the command lines they run). Past it the command cannot be
+// inspected and is blocked.
+const MAX_COLLECTED_COMMAND_CHARS = 4 * 1024 * 1024;
+
+const ENV_SPLIT_BLANKS = ' \t\n\r\f\v';
+const ENV_SPLIT_ESCAPES = Object.freeze({ f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' });
+
+/**
+ * Split an `env -S` string into words the way GNU env does, which is not a
+ * shell: blanks (space, tab, newline, CR, FF, VT) separate words; inside
+ * single quotes only `\\` and `\'` are escapes; inside double quotes and
+ * unquoted, `\_` is a space (a separator when unquoted), `\c` ends the
+ * string, `\f \n \r \t \v` are those characters and any other escaped
+ * character stands for itself; `#` at the start of a word starts a comment.
+ * Shell operators, substitutions and heredocs mean nothing here: `;`, `<<`
+ * and `$(` stay ordinary characters of a word. `${VAR}` is kept as written.
+ * @param {string} value
+ * @returns {string[]}
+ */
+function splitEnvString(value) {
+  const words = [];
+  let word = '';
+  let inWord = false;
+  let quote = null;
+  const flush = () => {
+    if (inWord) words.push(word);
+    word = '';
+    inWord = false;
+  };
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    if (quote === "'") {
+      if (char === '\\' && (value[index + 1] === '\\' || value[index + 1] === "'")) {
+        word += value[++index];
+      } else if (char === "'") {
+        quote = null;
+      } else {
+        word += char;
+      }
+      continue;
+    }
+    if (char === '\\' && index + 1 < value.length) {
+      const next = value[++index];
+      if (next === 'c') break;
+      if (next === '_') {
+        if (quote) word += ' ';
+        else flush();
+        continue;
+      }
+      word += ENV_SPLIT_ESCAPES[next] || next;
+      inWord = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') quote = null;
+      else word += char;
+      continue;
+    }
+    if (ENV_SPLIT_BLANKS.includes(char)) {
+      flush();
+      continue;
+    }
+    if (char === '#' && !inWord) break;
+    if (char === '"' || char === "'") quote = char;
+    else word += char;
+    inWord = true;
+  }
+  flush();
+  return words;
+}
+
+/**
+ * Quote a word so a POSIX command line reads it back as the same word.
+ * @param {string} word
+ * @returns {string}
+ */
+function quotePosixWord(word) {
+  return /^[A-Za-z0-9_\/.,:=@%+*?~-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The words of one simple command, as the shell that runs it reads them:
+ * heredoc bodies are skipped and a command substitution is one opaque word.
+ * @param {string} command
+ * @param {string} dialect
+ * @returns {{words: Array<{value: string}>, substitutions: string[]}}
+ */
+function shellCommandWords(command, dialect) {
+  const { tokens, substitutions } = tokenizeShell(command, dialect === SHELL_DIALECT_POWERSHELL);
+  return {
+    words: tokens.filter(token => token.type === 'word').map(token => ({ value: token.text })),
+    substitutions
+  };
+}
+
+/**
+ * Whether a word runs env once the shell removes its escapes: `e\\nv` is
+ * `env` to a POSIX shell, and the tokenizer keeps the backslash. Quotes are
+ * already removed (`e''nv`, `"e"nv`).
+ * @param {string} word
+ * @returns {boolean}
+ */
+function isEnvCommandWord(word) {
+  return isEnvWord(word) || (word.includes('\\') && isEnvWord(word.replace(/\\(.)/gs, '$1')));
+}
+
+/**
+ * Whether a command could name env once the shell removes quotes and escapes
+ * (`e''nv`, `"e"nv`, `e\\nv`): a cheap test that lets commands without one
+ * skip tokenizing.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function mayNameEnv(command) {
+  return /env/i.test(command.replace(/["'\\`]/g, ''));
+}
+
+/**
+ * The command lines the env commands among these words run through `-S`.
+ * Every word named env is read as an env command, wherever it stands, so no
+ * wrapper (`sudo`, `nohup`, `doas`, `chroot`) or keyword (`!`, `{`, `if`,
+ * `do`) before it can hide the string; a word that only looks like env
+ * (`echo env -S '...'`) then has its string checked too, which can only block
+ * more, never less.
+ *
+ * env reads its options the way GNU env does: it splits a `-S` string with
+ * its own rules (splitEnvString, whichever shell ran env), puts the split
+ * words before the words that follow it and reads options again, so
+ * `env -S '-S' 'cat x'` and `env -iS -S 'cat x'` run `cat x`, an empty
+ * `--split-string=` runs the command after it, and an env that runs env
+ * (`env -S 'env -S' 'cat x'`) is read the same way. Each `-S` string is
+ * returned twice, as its split words and as a shell line of its own (env
+ * runs no shell, so a `;` in it only errs toward blocking), and so is the
+ * command env finally runs, as words.
+ * @param {Array<{value: string}>} words - Words of one simple command
+ * @returns {{lines: string[], tooDeep: boolean}}
+ */
+function envSplitLinesFromWords(words) {
+  const lines = [];
+  const firstCommand = words.findIndex(word => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word.value));
+  for (let index = 0; index < words.length; index++) {
+    if (!isEnvCommandWord(words[index].value)) continue;
+    // The env word at args[envIndex]; args is `words` until a -S string
+    // is split, so no word list is copied before then.
+    let args = words;
+    let envIndex = index;
+    let envCommands = 0;
+    let split = false;
+    let commandIndex;
+    for (;;) {
+      // Only a command changes directories. Text operands may also name env.
+      const parsed = parseEnvOptions(args, envIndex, index === firstCommand
+        ? dir => lines.push('cd ' + quotePosixWord(dir)) : undefined);
+      commandIndex = parsed.commandIndex;
+      if (parsed.splitString) {
+        split = true;
+        if (++envCommands > MAX_ENV_SPLIT_DEPTH) return { lines, tooDeep: true };
+        const splitWords = splitEnvString(parsed.splitString.value);
+        if (splitWords.length > 0) {
+          // The words env runs, and the string read as a shell line of its
+          // own as well, so a `;` or `&&` in it only errs toward blocking.
+          lines.push(splitWords.map(quotePosixWord).join(' '));
+          lines.push(parsed.splitString.value);
+        }
+        args = splitWords.map(value => ({ value })).concat(args.slice(commandIndex));
+        envIndex = -1;
+        continue;
+      }
+      if (commandIndex < args.length && isEnvCommandWord(args[commandIndex].value)) {
+        if (++envCommands > MAX_ENV_SPLIT_DEPTH) return { lines, tooDeep: true };
+        envIndex = commandIndex;
+        continue;
+      }
+      if (split && commandIndex < args.length) {
+        lines.push(args.slice(commandIndex).map(word => quotePosixWord(word.value)).join(' '));
+      }
+      break;
+    }
+    // After a -S string the lines above hold every word that follows, so
+    // the scan ends here. Otherwise the scan resumes at the command env
+    // runs, so it stays linear however many env-like words a command holds.
+    if (split) break;
+    index = Math.max(index, commandIndex - 1);
+  }
+  return { lines, tooDeep: false };
+}
+
+/**
+ * The command lines the `env -S` strings of one sub-command run, read with
+ * envSplitLinesFromWords. Shared by the scout and privacy hooks.
+ * @param {string} subCommand - One sub-command
+ * @param {string} dialect - Syntax of the shell that runs it
+ * @returns {{lines: string[], tooDeep: boolean}}
+ */
+function envSplitCommandLines(subCommand, dialect) {
+  if (!mayNameEnv(subCommand)) return { lines: [], tooDeep: false };
+  return envSplitLinesFromWords(shellCommandWords(subCommand, dialect).words);
+}
+
+/**
+ * Collect a shell command line, and every command line an `env -S "..."` in
+ * any of its sub-commands or their command substitutions runs, as command
+ * lines to check, each in the syntax of the shell that runs it. A wrapper
+ * around a whole line (bash -c "...", eval "...", pwsh -c "...", cmd /c
+ * "...") is unwrapped. The sub-command that holds an env -S string stays
+ * checked too, so its own words are not skipped.
+ * @param {string} command
+ * @param {string} dialect - Syntax of the shell that runs `command`
+ * @param {Array<{command: string, dialect: string, subCommands: string[], uninspectable?: boolean}>} lines - Appended to
+ * @param {number} depth - Nesting depth of `command`
+ * @param {{chars: number, seen: Set<string>}} [budget] - Characters and lines collected so far, shared by every line
+ * @param {number} [executorLevel] - Shell executors already unwrapped around `command`
+ */
+function collectCommandLines(command, dialect, lines, depth, budget = { chars: 0, seen: new Set() }, executorLevel = 0) {
+  let lineDialect = dialect;
+  let normalized = normalizeShellCommand(command, lineDialect, { heredocs: true });
+  // Other readings of the same command, each collected as well (fail closed).
+  const alternates = [];
+  // Unwrap nested executors (`bash -c "sh -c '...'"`) the way the shells run
+  // them. A POSIX shell drops the backslash before \\ " $ ` and newline inside
+  // a double-quoted string, so a double-quoted body under a POSIX shell is
+  // unescaped before it is read as a command of its own.
+  for (let level = executorLevel; ; level++) {
+    const unwrapped = unwrapShellExecutorWithDialect(normalized);
+    if (!unwrapped.dialect) break;
+    if (level >= MAX_EXECUTOR_UNWRAP_DEPTH) {
+      lines.push({ command: normalized.slice(0, 200), dialect: lineDialect, subCommands: [], uninspectable: true, executorTooDeep: true });
+      return;
+    }
+    if (unwrapped.dialect === SHELL_DIALECT_POSIX && unwrapped.quote === '"' && lineDialect !== SHELL_DIALECT_POSIX) {
+      // A double-quoted POSIX body under PowerShell or cmd reaches the POSIX
+      // shell through that parent's quoting and the Windows argument rules,
+      // which this checker does not model. Fail closed: keep the line in the
+      // parent's syntax, and also read the body as the POSIX shell would.
+      alternates.push({ body: unescapeDoubleQuotedBody(unwrapped.command), dialect: SHELL_DIALECT_POSIX, level: level + 1 });
+      break;
+    }
+    if (unwrapped.dialect === SHELL_DIALECT_POWERSHELL && unwrapped.quote) {
+      // PowerShell doubles a quote (and escapes with a backtick inside "...")
+      // to put it in a string, so a nested `pwsh -Command '...'` is seen only
+      // once its body is decoded. Which shell parsed those quotes (PowerShell,
+      // or bash concatenating 'a''b') is not modelled, so the body is read
+      // both decoded and as written.
+      const decoded = decodePowerShellQuotedBody(unwrapped.command, unwrapped.quote);
+      if (decoded !== unwrapped.command) {
+        alternates.push({ body: decoded, dialect: SHELL_DIALECT_POWERSHELL, level: level + 1 });
+      }
+    }
+    const body = unwrapped.dialect === SHELL_DIALECT_POSIX && unwrapped.quote === '"'
+      ? unescapeDoubleQuotedBody(unwrapped.command)
+      : unwrapped.command;
+    lineDialect = unwrapped.dialect;
+    normalized = normalizeShellCommand(body, lineDialect, { heredocs: true });
+  }
+  for (const alternate of alternates) {
+    collectCommandLines(alternate.body, alternate.dialect, lines, depth, budget, alternate.level);
+  }
+  // A line already collected is checked once: nested env -S strings repeat
+  // the same lines, and collecting each again grows exponentially.
+  const key = `${lineDialect}\0${normalized}`;
+  if (budget.seen.has(key)) return;
+  budget.seen.add(key);
+  budget.chars += normalized.length;
+  if (budget.chars > MAX_COLLECTED_COMMAND_CHARS) {
+    lines.push({ command: normalized.slice(0, 200), dialect: lineDialect, subCommands: [], uninspectable: true, tooLarge: true });
+    return;
+  }
+  const subCommands = splitCompoundCommand(normalized, lineDialect);
+  lines.push({ command: normalized, dialect: lineDialect, subCommands });
+  collectEnvSplitLines(subCommands, lineDialect, lines, depth, budget);
+}
+
+/**
+ * Add the command lines the `env -S` strings of these sub-commands, and of
+ * the command substitutions inside them, run as command lines of their own.
+ * @param {string[]} subCommands
+ * @param {string} dialect
+ * @param {Array<object>} lines - Appended to
+ * @param {number} depth
+ * @param {{chars: number, seen: Set<string>}} budget
+ */
+function collectEnvSplitLines(subCommands, dialect, lines, depth, budget) {
+  for (const subCommand of subCommands) {
+    if (!subCommand.includes('$(') && !subCommand.includes('`') && !mayNameEnv(subCommand)) continue;
+    const { words, substitutions } = shellCommandWords(subCommand, dialect);
+    const split = envSplitLinesFromWords(words);
+    if (split.lines.length === 0 && !split.tooDeep && substitutions.length === 0) continue;
+    if (split.tooDeep || depth >= MAX_ENV_SPLIT_DEPTH) {
+      lines.push({ command: subCommand, dialect, subCommands: [subCommand], uninspectable: true });
+      continue;
+    }
+    for (const splitLine of split.lines) {
+      collectCommandLines(splitLine, SHELL_DIALECT_POSIX, lines, depth + 1, budget);
+    }
+    for (const substitution of substitutions) {
+      collectEnvSplitLines(splitCompoundCommand(substitution, dialect), dialect, lines, depth + 1, budget);
+    }
+  }
+}
+
+/**
  * Check if command executes from a .venv bin directory
  * @param {string} command - The command to check
  * @returns {boolean}
@@ -609,22 +1451,24 @@ function isVenvExecutable(command) {
 /**
  * Check if command creates a Python virtual environment
  * @param {string} command - The command to check
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
  * @returns {boolean}
  */
-function isVenvCreationCommand(command) {
+function isVenvCreationCommand(command, dialect) {
   if (!command || typeof command !== 'string') return false;
-  return VENV_CREATION_PATTERN.test(command.trim());
+  return commandPatterns(dialect).venvCreation.test(trimCommand(command, dialect));
 }
 
 /**
  * Check if command should be allowed (build, venv executable, or venv creation)
  * Strips ENV prefixes and command wrappers before checking.
  * @param {string} command - The command to check
+ * @param {string} [dialect] - 'posix' (default) or 'powershell'
  * @returns {boolean}
  */
-function isAllowedCommand(command) {
-  const stripped = stripCommandPrefix(command);
-  return isBuildCommand(stripped) || isVenvExecutable(stripped) || isVenvCreationCommand(stripped);
+function isAllowedCommand(command, dialect) {
+  const stripped = stripCommandPrefix(command, dialect);
+  return isBuildCommand(stripped, dialect) || isVenvExecutable(stripped) || isVenvCreationCommand(stripped, dialect);
 }
 
 function findGitRoot(startDir) {
@@ -683,8 +1527,15 @@ function findProjectCkignore(startDir, configDirName) {
  *   configPath?: string,
   *   isBroadPattern?: boolean,
   *   suggestions?: string[],
-  *   isAllowedCommand?: boolean
+  *   isAllowedCommand?: boolean,
+ *   uninspectable?: boolean,
+ *   nextStep?: string,
+ *   invalidPatterns?: Array<{pattern: string, error: string}>,
+ *   ckignorePaths?: string[]
  * }}
+ *   `invalidPatterns` lists the .pikitignore patterns skipped because they cannot
+ *   compile, with `ckignorePaths` naming the files they were read from; every
+ *   other pattern was still checked.
  */
 function checkScoutBlock({ toolName, toolInput, options = {} }) {
   const {
@@ -696,37 +1547,61 @@ function checkScoutBlock({ toolName, toolInput, options = {} }) {
     checkBroadPatterns = true
   } = options;
 
-  let dialect = shellDialect(toolName);
-
-  // Unwrap shell executor wrappers (bash -c "...", eval "...", pwsh -c "...")
-  // so the inner command gets properly analyzed, in the inner shell's syntax.
-  if (typeof toolInput.command === 'string' && toolInput.command) {
-    let command = normalizeShellCommand(toolInput.command, dialect);
-    const unwrapped = unwrapShellExecutorWithDialect(command);
-    if (unwrapped.dialect) {
-      dialect = unwrapped.dialect;
-      command = normalizeShellCommand(unwrapped.command, dialect);
-    }
-    toolInput = { ...toolInput, command };
-  }
-
-  // For shell commands, split compound commands (&&, ||, a lone |, ;, and a
-  // lone &) and check each sub-command independently. This prevents
-  // "echo msg && npm run build" from being blocked due to the "build" token
-  // in the allowed build sub-command, and prevents "npm run build | cat
-  // dist/file.js" from being waved through on the build sub-command's
-  // allowlist match. Must split BEFORE isAllowedCommand because
+  // A shell command becomes command lines to check: the command itself and
+  // the string of every `env -S "..."` in it. Executor wrappers (bash -c
+  // "...", eval "...", pwsh -c "...") around a whole line are unwrapped so
+  // the inner command is analyzed in the inner shell's syntax.
+  //
+  // Each line is split into sub-commands (&&, ||, a lone |, ;, a lone &, and
+  // an unquoted newline outside a heredoc body) checked independently. This
+  // prevents "echo msg && npm run build" from being blocked due to the
+  // "build" token in the allowed build sub-command, and prevents "npm run
+  // build | cat dist/file.js" from being waved through on the build
+  // sub-command's allowlist match. Must split BEFORE isAllowedCommand because
   // BUILD_COMMAND_PATTERN has no end anchor and would match the prefix of
   // "npm run build && cat dist/file.js".
-  if (toolInput.command) {
-    const subCommands = splitCompoundCommand(toolInput.command, dialect);
-    const nonAllowed = subCommands.filter(cmd => !isAllowedCommand(cmd));
-    if (nonAllowed.length === 0) {
-      return { blocked: false, isAllowedCommand: true };
+  let commandLines = null;
+  if (typeof toolInput.command === 'string' && toolInput.command) {
+    commandLines = [];
+    collectCommandLines(toolInput.command, shellDialect(toolName), commandLines, 0);
+    const uninspectable = commandLines.find(line => line.uninspectable);
+    if (uninspectable) {
+      // Fail closed: past the nesting or size cap a command cannot be inspected.
+      if (uninspectable.executorTooDeep) {
+        return {
+          blocked: true,
+          uninspectable: true,
+          path: uninspectable.command,
+          reason: 'The command nests shell executors (bash -c, sh -c, eval, pwsh -Command, cmd /c) too deeply to be checked',
+          nextStep: 'run the innermost command directly, or split the nested shell executors into separate commands, then run them again.'
+        };
+      }
+      return uninspectable.tooLarge
+        ? {
+          blocked: true,
+          uninspectable: true,
+          path: uninspectable.command,
+          reason: 'The command expands into too many env -S command lines to be checked'
+        }
+        : {
+          blocked: true,
+          uninspectable: true,
+          path: uninspectable.command,
+          tooDeep: true,
+          reason: 'The command nests env -S strings or command substitutions too deeply to be checked'
+        };
     }
-    // Only extract paths from non-allowed sub-commands
-    if (nonAllowed.length < subCommands.length) {
-      toolInput = { ...toolInput, command: nonAllowed.join(' ; ') };
+    for (const line of commandLines) {
+      const nonAllowed = line.subCommands.filter(cmd => !isAllowedCommand(cmd, line.dialect));
+      // Only extract paths from non-allowed sub-commands. A newline joins them
+      // because it separates commands in both dialects and, unlike ` ; `,
+      // leaves the closing line of a heredoc body exactly as the shell needs it.
+      line.checked = nonAllowed.length === line.subCommands.length
+        ? line.command
+        : nonAllowed.join('\n');
+    }
+    if (commandLines.every(line => !line.checked)) {
+      return { blocked: false, isAllowedCommand: true };
     }
   }
 
@@ -756,31 +1631,80 @@ function checkScoutBlock({ toolName, toolInput, options = {} }) {
   // Load patterns and create matcher
   const patterns = loadPatterns(resolvedCkignorePath, resolvedProjectCkignorePath);
   const matcher = createMatcher(patterns);
+  const diagnostics = matcher.invalid.length > 0
+    ? {
+      invalidPatterns: matcher.invalid,
+      ckignorePaths: [resolvedCkignorePath, resolvedProjectCkignorePath].filter(Boolean)
+    }
+    : {};
 
-  // Extract paths from tool input
-  const extractedPaths = extractFromToolInput(toolInput, { dialect });
-
-  // If no paths extracted, allow operation
-  if (extractedPaths.length === 0) {
-    return { blocked: false };
+  // Extract paths from tool input. Fail closed: an extractor error (a command
+  // with too many words, or any other throw) must not reach the hook's outer
+  // allow-on-error catch and let the whole command through.
+  let extractedPaths;
+  try {
+    extractedPaths = extractFromToolInput(
+      commandLines ? { ...toolInput, command: undefined } : toolInput,
+      { dialect: shellDialect(toolName) }
+    );
+    // Lines collected later first: an `env -S` string is collected after the
+    // line holding it, so a block names the path inside the string rather than
+    // the whole quoted string around it.
+    for (const line of [...(commandLines || [])].reverse()) {
+      if (line.checked) {
+        // Appended one by one: spreading a huge array into push() overflows the stack.
+        for (const extracted of extractFromToolInput({ command: line.checked }, { dialect: line.dialect })) {
+          extractedPaths.push(extracted);
+        }
+      }
+    }
+  } catch (error) {
+    const command = typeof toolInput.command === 'string' ? toolInput.command : '';
+    return {
+      blocked: true,
+      uninspectable: true,
+      path: command || toolInput.file_path || toolInput.path || toolInput.pattern || '',
+      configPath,
+      reason: `Command could not be checked against the ignore patterns (${error && error.message ? error.message : String(error)})`,
+      nextStep: 'split the command into smaller commands (for example, pass long file lists through a file or xargs), then run them again.',
+      ...diagnostics
+    };
   }
 
   // Check each path against patterns
+  // One work budget for the whole command, so no number or length of tokens
+  // can add up to a check slower than the hook timeout.
+  const budget = createMatchBudget();
   for (const extractedPath of extractedPaths) {
-    const result = matchPath(matcher, extractedPath);
+    let result;
+    try {
+      result = matchPath(matcher, extractedPath, budget);
+    } catch (error) {
+      // Fail closed: a matcher error on one token must not let the whole
+      // command through the hook's outer allow-on-error catch.
+      return {
+        blocked: true,
+        uninspectable: true,
+        path: extractedPath,
+        configPath,
+        reason: `Path could not be checked against the ignore patterns (${error && error.message ? error.message : String(error)})`,
+        ...diagnostics
+      };
+    }
     if (result.blocked) {
       return {
         blocked: true,
         path: extractedPath,
         pattern: result.pattern,
         configPath,
-        reason: `Path matches blocked pattern: ${result.pattern}`
+        reason: `Path matches blocked pattern: ${result.pattern}`,
+        ...diagnostics
       };
     }
   }
 
   // All paths allowed
-  return { blocked: false };
+  return { blocked: false, ...diagnostics };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -811,6 +1735,16 @@ module.exports = {
   splitCompoundCommand,
   stripCommandPrefix,
   unwrapShellExecutor,
+  lexShellWords,
+  envSplitCommandLines,
+  MAX_ENV_SPLIT_DEPTH,
+  MAX_EXECUTOR_UNWRAP_DEPTH,
+  MAX_COLLECTED_COMMAND_CHARS,
+  isEnvWord,
+  isEnvCommandWord,
+  parseEnvOptions,
+  splitEnvString,
+  unwrapShellExecutorWithDialect,
   findGitRoot,
   findProjectCkignore,
 

@@ -6,6 +6,14 @@
  * to find all path-like arguments.
  */
 
+const {
+  unescapeShellWord,
+  wrapperName,
+  wrapperOptionTakesNext,
+  wrapperPathOptionValue,
+  wrapperPositionalCount,
+} = require('../lib/command-wrappers.cjs');
+
 // Flags that indicate the following value should NOT be checked as a path
 // These are "exclude" semantics - the user is explicitly skipping these paths
 const EXCLUDE_FLAGS = [
@@ -43,7 +51,7 @@ const PATTERN_ARG_FLAGS = [
 ];
 
 // Command wrappers to skip when resolving the governing command of a segment.
-const COMMAND_WRAPPERS = ['sudo', 'env', 'nice', 'nohup', 'time', 'timeout'];
+const COMMAND_WRAPPERS = ['sudo', 'env', 'nice', 'nohup', 'time', 'timeout', 'exec', 'command', 'chroot', 'taskset', 'chrt'];
 
 // The PowerShell dialect name scout-checker passes in (kept as a literal here:
 // scout-checker requires this module, so requiring it back would be a cycle).
@@ -75,7 +83,13 @@ const POWERSHELL_COLON_PARAMETER = /^([-–-―][A-Za-z][\w-]*):(.+)$/;
 // PowerShell parameters whose value is the path a cmdlet reads, compared
 // lower-cased. In PowerShell `-path` is one of these in any case, never the
 // `find -path` exclusion that EXCLUDE_FLAGS lists for POSIX commands.
-const POWERSHELL_PATH_PARAMETERS = ['-path', '-literalpath', '-lp', '-pspath'];
+const POWERSHELL_PATH_PARAMETERS = ['-path', '-literalpath', '-lp', '-pspath', '-workingdirectory'];
+// PowerShell accepts an unambiguous prefix of a parameter name (`-Wo dir`).
+const POWERSHELL_PREFIX_PATH_PARAMETERS = ['-workingdirectory'];
+// cmd `start` switches that come before the program; /NODE and /AFFINITY take a value.
+const CMD_START_SWITCHES = new Set(['b', 'i', 'min', 'max', 'wait', 'separate', 'shared', 'low', 'normal', 'high',
+  'realtime', 'abovenormal', 'belownormal', 'node', 'affinity']);
+const CMD_START_VALUE_SWITCHES = new Set(['node', 'affinity']);
 
 /**
  * Lower-case a PowerShell parameter name and give it an ASCII dash.
@@ -104,7 +118,10 @@ function isExcludeFlag(token, powershell) {
  * @returns {boolean}
  */
 function isPowerShellPathParameter(token, powershell) {
-  return powershell && POWERSHELL_PATH_PARAMETERS.includes(powerShellParameterName(token));
+  if (!powershell) return false;
+  const name = powerShellParameterName(token);
+  return POWERSHELL_PATH_PARAMETERS.includes(name)
+    || (name.length >= 3 && POWERSHELL_PREFIX_PATH_PARAMETERS.some(parameter => parameter.startsWith(name)));
 }
 
 /**
@@ -115,6 +132,7 @@ function isPowerShellPathParameter(token, powershell) {
  * @param {Object} [options]
  * @param {string} [options.dialect] - Shell syntax of `command`: 'posix' (default) or 'powershell'
  * @returns {string[]} Array of extracted paths
+ * @throws {Error} When the command has more than MAX_COMMAND_TOKENS words
  */
 function extractFromToolInput(toolInput, options = {}) {
   const paths = [];
@@ -134,8 +152,11 @@ function extractFromToolInput(toolInput, options = {}) {
 
   // Extract from a shell command if present
   if (toolInput.command && typeof toolInput.command === 'string') {
-    const cmdPaths = extractFromCommand(toolInput.command, options);
-    paths.push(...cmdPaths);
+    // A loop, not push(...array): spreading a very large array into call
+    // arguments overflows the stack.
+    for (const cmdPath of extractFromCommand(toolInput.command, options)) {
+      paths.push(cmdPath);
+    }
   }
 
   return paths.filter(Boolean);
@@ -159,6 +180,12 @@ const TEXT_FLAG_COMMANDS = ['git', 'gh', 'glab', 'ak', 'hg', 'svn', 'jj', 'node'
 
 // Nesting cap for command substitutions checked as commands of their own.
 const MAX_SUBSTITUTION_DEPTH = 32;
+
+// Most words one command may have, across all of its command substitutions.
+// Ordinary commands stay far below it. Past it the extractor throws, so the
+// caller blocks the command as uninspectable instead of spending the hook
+// timeout on it.
+const MAX_COMMAND_TOKENS = 100000;
 
 // Unquoted characters that end a word and start an operator.
 const OPERATOR_CHARS = '&|;()<>';
@@ -336,6 +363,8 @@ function tokenizeShell(command, powershell) {
   const substitutions = [];
   let word = null;
   let pendingHeredocs = [];
+  // Parenthesis depth inside an arithmetic `((...))`, where `<<` is a shift.
+  let arithmeticDepth = 0;
   const flush = () => {
     if (word) tokens.push({ type: 'word', text: word.text, quoted: word.quoted });
     word = null;
@@ -361,7 +390,11 @@ function tokenizeShell(command, powershell) {
       }
       continue;
     }
-    if (/\s/.test(char)) {
+    // bash splits words only on space and tab (newline is handled above); any
+    // other character, a no-break space or other Unicode space included, stays
+    // inside the word. PowerShell separates words on Unicode space separators
+    // too, which /\s/ approximates.
+    if (powershell ? /\s/.test(char) : char === ' ' || char === '\t') {
       flush();
       i++;
       continue;
@@ -449,10 +482,14 @@ function tokenizeShell(command, powershell) {
     }
     if (OPERATOR_CHARS.includes(char)) {
       flush();
-      const op = command.slice(i).match(/^(<<<|<<-|<<|>>|>&|<&|&&|\|\||\|&|;;|[&|;()<>])/)[0];
+      const op = command.slice(i).match(/^(<<<|<<-|<<|&>>|&>|>>|>&|>\||<&|&&|\|\||\|&|;;|[&|;()<>])/)[0];
       tokens.push({ type: 'op', text: op });
       i += op.length;
-      if (op === '<<' || op === '<<-') {
+      if (!powershell && op === '(' && (arithmeticDepth > 0 || command[i] === '(')) {
+        arithmeticDepth++;
+      } else if (op === ')' && arithmeticDepth > 0) {
+        arithmeticDepth--;
+      } else if (arithmeticDepth === 0 && (op === '<<' || op === '<<-')) {
         const heredoc = readHeredocDelimiter(command, i, op === '<<-');
         if (heredoc.word) pendingHeredocs.push(heredoc);
         i = heredoc.end;
@@ -475,6 +512,23 @@ function splitFlagValue(text) {
   const eq = text.indexOf('=');
   if (!text.startsWith('-') || eq === -1) return { flag: text, value: null };
   return { flag: text.slice(0, eq), value: text.slice(eq + 1) };
+}
+
+/**
+ * The paths a raw command word can name. A POSIX backslash before an ordinary
+ * character is kept by the tokenizer so `dist\app.js` still reads as a
+ * Windows path, but Bash removes it (`node\_modules` opens `node_modules`),
+ * so a word with a backslash is also checked with its escapes removed.
+ *
+ * @param {string} raw - Word as the tokenizer produced it
+ * @param {boolean} powershell - PowerShell dialect (backtick escapes)
+ * @returns {string[]} Normalized candidate paths
+ */
+function pathCandidates(raw, powershell) {
+  const normalized = normalizeExtractedPath(raw);
+  if (powershell || typeof raw !== 'string' || !raw.includes('\\')) return [normalized];
+  const unescaped = normalizeExtractedPath(raw.replace(/\\([\s\S])/g, '$1'));
+  return unescaped && unescaped !== normalized ? [normalized, unescaped] : [normalized];
 }
 
 /**
@@ -515,17 +569,30 @@ function extractFromCommand(command, options = {}) {
   const isPatternFlag = flag => isExcludeFlag(flag, powershell) || PATTERN_ARG_FLAGS.includes(flag)
     || (powershell && POWERSHELL_PATTERN_ARG_FLAGS.includes(powerShellParameterName(flag)));
   const paths = [];
+  // Append one at a time: push(...array) overflows the stack on a large array.
+  const addAll = items => { for (const item of items) paths.push(item); };
+  const addPath = raw => addAll(pathCandidates(raw, powershell));
 
   const { tokens, substitutions } = tokenizeShell(command, powershell);
+
+  // One token budget for the command and every substitution in it.
+  const tokenBudget = options.tokenBudget || { remaining: MAX_COMMAND_TOKENS };
+  tokenBudget.remaining -= tokens.length + substitutions.length;
+  if (tokenBudget.remaining < 0) {
+    throw new Error(`command has too many words to check (more than ${MAX_COMMAND_TOKENS})`);
+  }
 
   // A command substitution runs as a command of its own. Past the nesting cap
   // its text is checked whole, so deep nesting cannot overflow the stack.
   const depth = options.substitutionDepth || 0;
   for (const inner of substitutions) {
     if (depth >= MAX_SUBSTITUTION_DEPTH) {
-      paths.push(normalizeExtractedPath(inner));
+      for (const word of inner.split(/[\s;&|()<>'"$\x60]+/)) {
+        if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
+        if (word) addPath(word);
+      }
     } else {
-      paths.push(...extractFromCommand(inner, { ...options, substitutionDepth: depth + 1 }));
+      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1 }));
     }
   }
 
@@ -536,6 +603,9 @@ function extractFromCommand(command, options = {}) {
   let nextIsPathValue = false;
   let nextIsPattern = false;
   let nextIsRedirectTarget = false;
+  let wrapper = null;
+  let wrapperPositionals = 0;
+  let startTitleSeen = false;
   const isTextFlag = flag => TEXT_FLAG_COMMANDS.includes(commandName) && TEXT_ARG_FLAGS.includes(flag);
 
   const resetSegment = () => {
@@ -545,13 +615,16 @@ function extractFromCommand(command, options = {}) {
     nextIsPathValue = false;
     nextIsPattern = false;
     nextIsRedirectTarget = false;
+    wrapper = null;
+    wrapperPositionals = 0;
+    startTitleSeen = false;
   };
 
   for (const tok of tokens) {
     if (tok.type === 'op') {
       if (['<<<'].includes(tok.text)) {
         skipNextToken = true; // a here-string is text fed on stdin
-      } else if (/^[<>]/.test(tok.text)) {
+      } else if (/^&?[<>]/.test(tok.text)) {
         // A redirect target is a file the shell opens, whatever the command.
         if (tok.text !== '<<' && tok.text !== '<<-') nextIsRedirectTarget = true;
       } else {
@@ -564,7 +637,7 @@ function extractFromCommand(command, options = {}) {
     if (nextIsRedirectTarget) {
       nextIsRedirectTarget = false;
       if (isBlockedDirName(rawToken.trim()) || looksLikePath(rawToken)) {
-        paths.push(normalizeExtractedPath(rawToken));
+        addPath(rawToken);
       }
       continue;
     }
@@ -573,7 +646,7 @@ function extractFromCommand(command, options = {}) {
 
     // `-Path:node_modules` names its path in the same token as the parameter.
     const colonParameter = powershell ? rawToken.match(POWERSHELL_COLON_PARAMETER) : null;
-    const token = colonParameter ? colonParameter[2] : rawToken;
+    let token = colonParameter ? colonParameter[2] : rawToken;
     const isPathValue = nextIsPathValue || Boolean(colonParameter && isPowerShellPathParameter(colonParameter[1], powershell));
     nextIsPathValue = false;
 
@@ -581,7 +654,7 @@ function extractFromCommand(command, options = {}) {
     if (isPathValue && !isSkippableToken(token)) {
       const bare = token.trim();
       if (isBlockedDirName(bare) || looksLikePath(token)) {
-        paths.push(normalizeExtractedPath(token));
+        addPath(token);
       }
       continue;
     }
@@ -593,17 +666,54 @@ function extractFromCommand(command, options = {}) {
       continue;
     }
 
+    // cmd's `start ["title"] [/B /WAIT ...] [/D dir] app`: the title and
+    // switches come before the program, and /D names the directory it runs in.
+    if (commandName === null && wrapper === 'start-process' && !powershell) {
+      const startDirectory = /^\/[Dd]/.test(token) ? wrapperPathOptionValue(wrapper, token) : null;
+      if (startDirectory === '') {
+        nextIsPathValue = true;
+        continue;
+      }
+      if (startDirectory) {
+        if (isBlockedDirName(startDirectory.trim()) || looksLikePath(startDirectory)) addPath(startDirectory);
+        continue;
+      }
+      if (tok.quoted && !startTitleSeen && !isBlockedDirName(token.trim()) && !looksLikePath(token)) {
+        startTitleSeen = true;
+        continue;
+      }
+      const startSwitch = /^\/([A-Za-z]+)$/.exec(token);
+      if (startSwitch && CMD_START_SWITCHES.has(startSwitch[1].toLowerCase())) {
+        if (CMD_START_VALUE_SWITCHES.has(startSwitch[1].toLowerCase())) skipNextToken = true;
+        continue;
+      }
+    }
     // Flags: `--exclude node_modules`, `-m "message"`, `--body=text`, ...
     if (token.startsWith('-')) {
+      // A wrapper's own path option (`xargs -a list`, `env -C dir`) names a
+      // file the wrapper opens, whatever runs after it.
+      const wrapperPath = commandName === null && wrapper ? wrapperPathOptionValue(wrapper, token) : null;
+      if (wrapperPath) {
+        if (isBlockedDirName(wrapperPath.trim()) || looksLikePath(wrapperPath)) addPath(wrapperPath);
+        continue;
+      }
+      if (wrapperPath === '') {
+        nextIsPathValue = true;
+        continue;
+      }
       const { flag, value } = splitFlagValue(token);
       if (value !== null) {
         if (isTextFlag(flag) || isPatternFlag(flag)) continue;
         // A quoted `--out="dist/x"` value is a path; an unquoted one stays a flag.
-        if (tok.quoted && looksLikePath(value)) paths.push(normalizeExtractedPath(value));
+        if (tok.quoted && looksLikePath(value)) addPath(value);
         continue;
       }
       if (isPowerShellPathParameter(token, powershell)) {
         nextIsPathValue = true;
+      } else if (commandName === null && wrapper) {
+        // A wrapper's own option: `sudo -u bob`, `timeout -s KILL` take a
+        // value, which is not the command; none is an exclude flag.
+        if (wrapperOptionTakesNext(wrapper, token)) skipNextToken = true;
       } else if (isTextFlag(token) || isExcludeFlag(token, powershell)) {
         skipNextToken = true;
       } else if (isPatternFlag(token)) {
@@ -615,10 +725,33 @@ function extractFromCommand(command, options = {}) {
     // Environment assignments and wrappers (sudo, env, time, ...) come before the command.
     if (commandName === null && /^\w+=/.test(token)) {
       const value = token.slice(token.indexOf('=') + 1);
-      if (tok.quoted && looksLikePath(value)) paths.push(normalizeExtractedPath(value));
+      if (tok.quoted && looksLikePath(value)) addPath(value);
       continue;
     }
-    if (commandName === null && !tok.quoted && COMMAND_WRAPPERS.includes(token.toLowerCase())) continue;
+    // bash removes a backslash escape from the command name (`e\nv`, `\c\at`).
+    // The tokenizer keeps it so Windows paths still read as paths, so it is
+    // removed only where that names a command this extractor knows.
+    if (commandName === null && !powershell && !tok.quoted && token.includes('\\')) {
+      const unescaped = unescapeShellWord(token);
+      const name = unescaped.toLowerCase();
+      if (wrapperName(unescaped) || isFilesystemCommand(name) || isCommandKeyword(unescaped)) token = unescaped;
+    }
+    const tokenWrapper = commandName === null && !tok.quoted && !powershell ? wrapperName(token) : null;
+    if (tokenWrapper || (commandName === null && !tok.quoted && COMMAND_WRAPPERS.includes(token.toLowerCase()))) {
+      // A wrapper run from a path (`./dist/env`, `node_modules/.bin/xargs`)
+      // is a program in that directory, so the path is checked too.
+      if (/[\/\\]/.test(token) && (isBlockedDirName(token.trim()) || looksLikePath(token))) addPath(token);
+      wrapper = tokenWrapper || token.toLowerCase();
+      wrapperPositionals = wrapperPositionalCount(wrapper);
+      continue;
+    }
+    // `chroot NEWROOT`, `taskset MASK`, `chrt PRIO` come before the command.
+    // The new root is a directory the command runs in, so it is a path.
+    if (commandName === null && wrapperPositionals > 0) {
+      wrapperPositionals--;
+      if (wrapper === 'chroot' && (isBlockedDirName(token.trim()) || looksLikePath(token))) addPath(token);
+      continue;
+    }
 
     if (tok.quoted) {
       // Quoted words keep spaces in real paths. A quoted argument is only a
@@ -634,12 +767,12 @@ function extractFromCommand(command, options = {}) {
         if (afterPatternFlag) continue;
         const bare = token.trim();
         if (isFsCommand && isBlockedDirName(bare)) {
-          paths.push(normalizeExtractedPath(bare));
+          addPath(bare);
           continue;
         }
       }
       if (looksLikePath(token)) {
-        paths.push(normalizeExtractedPath(token));
+        addPath(token);
       }
       continue;
     }
@@ -659,7 +792,7 @@ function extractFromCommand(command, options = {}) {
     // For filesystem commands, extract blocked dir names with priority.
     // "cd build", "ls dist", "cat node_modules/..." — "build"/"dist" are paths here.
     if (isFsCommand && isBlockedDirName(token)) {
-      paths.push(normalizeExtractedPath(token));
+      addPath(token);
       continue;
     }
 
@@ -676,7 +809,7 @@ function extractFromCommand(command, options = {}) {
 
     // Check if it looks like a path
     if (looksLikePath(token)) {
-      paths.push(normalizeExtractedPath(token));
+      addPath(token);
     }
   }
 
@@ -872,6 +1005,8 @@ module.exports = {
   isCommandKeyword,
   isBlockedDirName,
   normalizeExtractedPath,
+  readHeredocDelimiter,
+  skipHeredocBodies,
   BLOCKED_DIR_NAMES,
   EXCLUDE_FLAGS,
   FILESYSTEM_COMMANDS,
@@ -879,6 +1014,7 @@ module.exports = {
   PATTERN_ARG_FLAGS,
   TEXT_ARG_FLAGS,
   TEXT_ARG_COMMANDS,
+  MAX_COMMAND_TOKENS,
   POWERSHELL_FILESYSTEM_COMMANDS,
   POWERSHELL_PATTERN_ARG_COMMANDS
 };
