@@ -36,8 +36,8 @@ other's changes.
 ## AgentKit Stack Conventions
 
 ### Report Output
-- Save reports to `{CK_REPORTS_PATH}` (injected via hook, fallback: `plans/reports/`)
-- Naming: `{type}-{date}-{slug}.md` where type = your role (researcher, reviewer, debugger)
+- Save reports to `{PI_KIT_REPORTS_PATH}` (injected via hook, fallback: `plans/reports/`)
+- Naming: `{date}-{type}-{slug}.md` where type = your role (researcher, reviewer, debugger)
 - Lead with the outcome and write complete sentences; keep it short by selecting content. List unresolved questions at the end.
 
 ### Commit Messages
