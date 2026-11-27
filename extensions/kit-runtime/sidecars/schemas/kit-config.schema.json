@@ -499,6 +499,11 @@
           "default": true,
           "description": "UserPromptSubmit hook - injects dev rules context"
         },
+        "host-pressure-reminder": {
+          "type": "boolean",
+          "default": true,
+          "description": "UserPromptSubmit/PostToolUse hook - reminds agents to pace heavy commands under disk, CPU, memory, or free-space pressure"
+        },
         "usage-context-awareness": {
           "type": "boolean",
           "default": true,

@@ -24,6 +24,7 @@ const {
 	resolvePlanPath,
 	getReportsPath,
 	resolveNamingPattern,
+	buildReportNamePattern,
 	normalizePath,
 	toDisplayPath,
 	getGitBranch,
@@ -593,7 +594,7 @@ function buildPlanContextSection({ planLine, reportsPath, gitBranch, validationM
 function buildNamingSection({ reportsPath, plansPath, namePattern }) {
 	return [
 		`## Naming`,
-		`- Report: \`${reportsPath}{type}-${namePattern}.md\``,
+		`- Report: \`${reportsPath}${buildReportNamePattern(namePattern)}.md\``,
 		`- Plan dir: \`${plansPath}/${namePattern}/\``,
 		`- Replace \`{type}\` with: agent name, report type, or context`,
 		`- Replace \`{slug}\` in pattern with: descriptive-kebab-slug`,
