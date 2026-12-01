@@ -42,7 +42,9 @@
     "extensions/kit-runtime/scripts/worktree.test.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.test.cjs",
-    "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py"
+    "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py",
+    "extensions/kit-runtime/hooks/host-pressure-reminder.cjs",
+    "rules/ak-engineer-host-pressure.md"
   ],
   "allow": [
     "ak-optional",
