@@ -44,3 +44,27 @@ test('scout-block run under the sentinel allows a grep -v pattern command (no ex
     fs.rmSync(kitHome, { recursive: true, force: true });
   }
 });
+
+test('an invalid .pikitignore scout pattern warns but still enforces the valid ones', () => {
+  const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'scout-invalid-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'scout-proj-'));
+  try {
+    spawnSync('git', ['init', '-q', project]);
+    fs.writeFileSync(path.join(project, '.pikitignore'), '[scout]\n[/\nnode_modules\n');
+    const run = filePath => spawnSync(process.execPath, ['--require', path.join(ROOT, 'security-sentinel.cjs'), path.join(ROOT, 'hooks', 'scout-block.cjs')], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: project, tool_name: 'Read', tool_input: { file_path: filePath }, tool_use_id: 't1' }),
+      env: { PATH: '/usr/bin:/bin', HOME: kitHome, PI_KIT_HOME: kitHome },
+      encoding: 'utf8',
+    });
+    const allowed = run(path.join(project, 'src', 'normal.js'));
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.match(allowed.stderr, /skipped \.pikitignore pattern/);
+    assert.match(allowed.stderr, /\.pikitignore\./);
+    assert.doesNotMatch(allowed.stderr, /Cannot read properties/);
+    const blocked = run(path.join(project, 'node_modules', 'x', 'index.js'));
+    assert.equal(blocked.status, 2, blocked.stderr);
+  } finally {
+    fs.rmSync(kitHome, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});

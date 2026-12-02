@@ -116,7 +116,7 @@ try {
         .join(', ');
       console.error(
         `WARN: scout-block skipped .pikitignore pattern(s) that cannot compile: ${listed}. ` +
-        `Every other pattern is still enforced. Fix or remove the line in ${result.pikitignorePaths.join(' or ')}.`
+        `Every other pattern is still enforced. Fix or remove the line in ${(result.ckignorePaths || []).join(' or ') || '.pikitignore'}.`
       );
     }
 
