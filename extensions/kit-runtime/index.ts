@@ -104,7 +104,7 @@ function exactKeys(value, expected, label) {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) {
     throw new Error(`${label} must be a plain object`);
   }
-  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const descriptors: Record<PropertyKey, PropertyDescriptor> = Object.getOwnPropertyDescriptors(value);
   const keys = Reflect.ownKeys(descriptors);
   if (keys.length !== expected.length || keys.some((key) => typeof key !== "string" || !expected.includes(key))) {
     throw new Error(`${label} has an invalid schema`);
@@ -310,7 +310,7 @@ function childEnvironment(handler, sessionId, projectTrusted = false) {
   // full process.env. Specifically exclude GIT_*, NODE_OPTIONS, credentials, and
   // other potentially-poisoned variables. Pass through AgentKit-specific overrides
   // (PI_KIT_HOOK_LOG_DIR) to support hook instrumentation.
-  const env = {};
+  const env: Record<string, string> = {};
   const names = process.platform === "win32"
     ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"]
     : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
@@ -347,7 +347,7 @@ function taskkillPath() {
 async function terminateProcessTree(child) {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    await new Promise((done) => {
+    await new Promise<void>((done) => {
       let finished = false;
       const settle = () => { if (!finished) { finished = true; done(); } };
       try {
@@ -485,7 +485,7 @@ function executeCommand(handler, encodedPayload, options, budget) {
     for (const signal of options.signals) signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => requestTermination(new Error(`hook timed out after ${timeoutMs}ms`)), timeoutMs);
     if (options.signals.some((signal) => signal?.aborted)) abort();
-    child.stdin.on("error", (error) => {
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
       // Unix closed-stdin writes report EPIPE/ECONNRESET; Windows often reports EOF.
       if (!closed && error?.code !== "EPIPE" && error?.code !== "ECONNRESET" && error?.code !== "EOF") {
         requestTermination(error);
@@ -734,7 +734,7 @@ export async function executeAskUser(params, signal, ctx, pi) {
   return { content: [{ type: "text", text }], details: { kind: "input", answer: text } };
 }
 
-export function registerAskUserIfAbsent(pi, options = {}) {
+export function registerAskUserIfAbsent(pi, options: Record<string, any> = {}) {
   const presence = inspectAskUserPresence(pi);
   if (presence.exists) {
     return { registered: false, reason: presence.reason };
@@ -790,7 +790,7 @@ const MAX_RULE_INJECTION_CHARS = 40 * 1024;
 const OWNED_RULE_STEM = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MUTATING_RULE_TOOLS = new Set(["edit", "write"]);
 
-function kitNameFromExtensionRoot(_root) {
+function kitNameFromExtensionRoot(_root?) {
   return "engineer";
 }
 
@@ -962,7 +962,7 @@ function formatRuleInjection(rules) {
   return { content: parts.join("\n\n"), included };
 }
 
-export function createAgentKitHookBridge(pi, supplied = {}) {
+export function createAgentKitHookBridge(pi, supplied: Record<string, any> = {}) {
   const root = extensionRoot(supplied.rootDir || new URL(".", import.meta.url));
   const config = supplied.config === undefined ? loadConfig(root) : validateConfig(supplied.config);
   const timeoutMs = boundedOption(supplied.timeoutMs, MAX_CHILD_TIMEOUT_MS, MAX_CHILD_TIMEOUT_MS, "hook timeout");
@@ -1055,7 +1055,7 @@ export function createAgentKitHookBridge(pi, supplied = {}) {
       reason: `pi-light-kit rule ${matches[0].fileName} applies to this path; retry after the rule is in context`,
     };
   };
-  const optionsFor = (ctx, sessionId, extraSignal) => ({
+  const optionsFor = (ctx, sessionId, extraSignal?) => ({
     root, cwd: ctx.cwd, sessionId, timeoutMs, pipelineTimeoutMs, maxOutputBytes,
     projectTrusted: projectExplicitlyTrusted(ctx),
     signals: [ctx.signal, extraSignal].filter(Boolean),
@@ -1277,7 +1277,7 @@ const MAX_NUDGE_LINE_CHARS = 600;
  * and the store lock are that process's work, so none of it can delay or
  * break the session. Every failure is silent.
  */
-export function registerSkillSelfImprove(pi, supplied = {}) {
+export function registerSkillSelfImprove(pi, supplied: Record<string, any> = {}) {
   const environment = supplied.env || process.env;
   let store;
   let cli;

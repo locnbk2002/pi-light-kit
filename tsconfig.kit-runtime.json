@@ -1,0 +1,10 @@
+{
+  // kit-runtime/index.ts is written as untyped JavaScript, so it is checked
+  // without strict mode. This still catches duplicate object keys, wrong
+  // argument counts and misspelled properties on typed values.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": false
+  },
+  "include": ["extensions/kit-runtime/index.ts"]
+}
