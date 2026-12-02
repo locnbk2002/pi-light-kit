@@ -29,6 +29,8 @@ Skills describe delegation abstractly. In this harness, map it onto the real too
   its log is the only live view.
 - Children have the same permissions as the controller. Give each child a disjoint file scope and name
   the files it owns in the task, so parallel children never edit the same file.
-- Children load the controller's permission policy. With `yoloMode` on, `ask` rules auto-approve in
-  children exactly as in the controller; explicit `deny` rules still block. A child lists any denied
+- Children load the controller's permission policy but decide their own `ask`s (pi-light does not
+  forward them to the controller). Auto-approve is per process, set by the `--auto-approve` flag or
+  `/permission-system:auto-approve`, never in a config file; children get it only when launched with
+  the flag (e.g. `PI_HERDR_PI_BIN` pointing at a wrapper that adds it). Explicit `deny` rules still block. A child lists any denied
   action under "Blocked actions"; redo it in the controller only if it is truly needed.
