@@ -66,7 +66,6 @@ export const EVENT_POLICY = Object.freeze({
     "agent-behavior-linter.cjs": { failureMode: "open", matchers: ["*"] },
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["write", "edit"] },
     "host-pressure-reminder.cjs": { failureMode: "open", matchers: ["bash"] },
-    "host-pressure-reminder.cjs": { failureMode: "open", matchers: ["bash"] },
     "plan-format-kanban.cjs": { failureMode: "open", matchers: ["edit", "write"] },
   }),
   UserPromptSubmit: Object.freeze({
