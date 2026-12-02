@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 const HOOK = path.join(ROOT, 'hooks', 'host-pressure-reminder.cjs');
 const {
-  DEFAULT_SETTINGS, runHostPressureReminder, resolveSettings, judge, sampleFreeSpace, sampleMemoryUsedPct
+  DEFAULT_SETTINGS, runHostPressureReminder, resolveSettings, judge, sampleFreeSpace, sampleMemoryUsedPct, sampleCpuLoadPct
 } = require(HOOK);
 
 const calm = { space: [{ path: '/p', free_gb: 500 }], cpu_pct: 10, memory_pct: 30 };
@@ -28,6 +28,17 @@ test('settings fall back to defaults for missing or invalid values', () => {
   assert.equal(s.cpuHoldPct, DEFAULT_SETTINGS.cpuHoldPct);
   assert.equal(s.memoryThrottlePct, DEFAULT_SETTINGS.memoryThrottlePct);
   assert.deepEqual(s.paths, ['/data']);
+  for (const bad of [false, true, [], [0], '   ', '50', null, NaN, Infinity]) {
+    assert.equal(resolveSettings({ cpuHoldPct: bad }).cpuHoldPct, DEFAULT_SETTINGS.cpuHoldPct, String(bad));
+    assert.equal(resolveSettings({ minFreeGb: bad }).minFreeGb, DEFAULT_SETTINGS.minFreeGb, String(bad));
+  }
+  assert.equal(resolveSettings({ minFreeGb: 0 }).minFreeGb, 0);
+});
+
+test('CPU load is normalized by the machine core count, not process affinity', () => {
+  const sixteenCores = { cpus: () => new Array(16).fill({}), loadavg: () => [4, 0, 0], availableParallelism: () => 1 };
+  assert.equal(sampleCpuLoadPct(sixteenCores, 'linux'), 25);
+  assert.equal(sampleCpuLoadPct(sixteenCores, 'win32'), null);
 });
 
 test('judge picks the worst verdict and names the reasons', () => {

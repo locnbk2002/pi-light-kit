@@ -34,13 +34,13 @@ const DEFAULT_SETTINGS = Object.freeze({
   memoryHoldPct: 95
 });
 
-/** Kit settings merged over defaults; non-numeric or negative values fall back. */
+/** Kit settings merged over defaults; anything but a finite non-negative number falls back. */
 function resolveSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const out = { ...DEFAULT_SETTINGS };
   for (const key of ['minFreeGb', 'cpuThrottlePct', 'cpuHoldPct', 'memoryThrottlePct', 'memoryHoldPct']) {
-    const value = Number(src[key]);
-    if (src[key] !== undefined && src[key] !== null && src[key] !== '' && Number.isFinite(value) && value >= 0) out[key] = value;
+    const value = src[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value;
   }
   out.paths = Array.isArray(src.paths)
     ? src.paths.filter((p) => typeof p === 'string' && path.isAbsolute(p.trim())).map((p) => p.trim())
@@ -92,11 +92,15 @@ function sampleMemoryUsedPct(readFile = fs.readFileSync) {
   return total > 0 ? ((total - os.freemem()) / total) * 100 : null;
 }
 
-/** 1-minute load average per core in percent; null where the OS has none (Windows). */
-function sampleCpuLoadPct() {
-  const cores = (os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 1;
-  const load = os.loadavg()[0];
-  return process.platform === 'win32' || !Number.isFinite(load) ? null : (load / cores) * 100;
+/**
+ * 1-minute load average per core in percent; null where the OS has none
+ * (Windows). The load average is machine-wide, so it is divided by the
+ * machine's core count, not the cores this process's affinity allows.
+ */
+function sampleCpuLoadPct(osApi = os, platform = process.platform) {
+  const cores = osApi.cpus().length || 1;
+  const load = osApi.loadavg()[0];
+  return platform === 'win32' || !Number.isFinite(load) ? null : (load / cores) * 100;
 }
 
 function sampleHost(cwd, settings) {
@@ -280,6 +284,7 @@ module.exports = {
   buildReminder,
   sampleFreeSpace,
   sampleMemoryUsedPct,
+  sampleCpuLoadPct,
   findWorktreeRoot,
   shouldRemind
 };
