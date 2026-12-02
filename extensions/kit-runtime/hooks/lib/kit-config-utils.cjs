@@ -69,6 +69,16 @@ const DEFAULT_CONFIG = {
     searchHeadLimit: 100,
     repeatBlockCount: 3
   },
+  // host-pressure-reminder thresholds. paths: extra absolute paths whose
+  // volume free space is checked besides the project's.
+  hostPressure: {
+    minFreeGb: 25,
+    paths: [],
+    cpuThrottlePct: 100,
+    cpuHoldPct: 200,
+    memoryThrottlePct: 85,
+    memoryHoldPct: 95
+  },
   assertions: [],
   statusline: 'full',
   statuslineColors: true,
@@ -560,6 +570,7 @@ function loadConfig(options = {}) {
     result.hooks = merged.hooks || DEFAULT_CONFIG.hooks;
     // Context firewall thresholds
     result.contextFirewall = merged.contextFirewall || DEFAULT_CONFIG.contextFirewall;
+    result.hostPressure = merged.hostPressure || DEFAULT_CONFIG.hostPressure;
     // Statusline mode
     result.statusline = merged.statusline || 'full';
     result.statuslineColors = merged.statuslineColors ?? true;
@@ -584,6 +595,7 @@ function getDefaultConfig(includeProject = true, includeAssertions = true, inclu
     skills: { ...DEFAULT_CONFIG.skills },
     hooks: { ...DEFAULT_CONFIG.hooks },
     contextFirewall: { ...DEFAULT_CONFIG.contextFirewall },
+    hostPressure: { ...DEFAULT_CONFIG.hostPressure },
     statusline: 'full',
     statuslineColors: true,
     statuslineQuota: true

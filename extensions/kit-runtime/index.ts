@@ -65,10 +65,13 @@ export const EVENT_POLICY = Object.freeze({
   PostToolUse: Object.freeze({
     "agent-behavior-linter.cjs": { failureMode: "open", matchers: ["*"] },
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["write", "edit"] },
+    "host-pressure-reminder.cjs": { failureMode: "open", matchers: ["bash"] },
+    "host-pressure-reminder.cjs": { failureMode: "open", matchers: ["bash"] },
     "plan-format-kanban.cjs": { failureMode: "open", matchers: ["edit", "write"] },
   }),
   UserPromptSubmit: Object.freeze({
     "dev-rules-reminder.cjs": { failureMode: "open", matchers: ["*"] },
+    "host-pressure-reminder.cjs": { failureMode: "open", matchers: ["*"] },
     "secret-output-guardrail.cjs": { failureMode: "open", matchers: ["*"] },
   }),
   SessionStart: Object.freeze({

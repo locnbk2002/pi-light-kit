@@ -470,6 +470,49 @@
       },
       "additionalProperties": true
     },
+    "hostPressure": {
+      "type": "object",
+      "description": "host-pressure-reminder thresholds. The hook samples this machine itself (free space, load average, memory); no external watcher.",
+      "properties": {
+        "minFreeGb": {
+          "type": "number",
+          "minimum": 0,
+          "default": 25,
+          "description": "Free-space floor in GB; a checked volume below it gives the 'clean' verdict"
+        },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra absolute paths whose volume free space is checked, besides the project's volume"
+        },
+        "cpuThrottlePct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 100,
+          "description": "1-minute load average per CPU core, in percent, that gives 'throttle'"
+        },
+        "cpuHoldPct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 200,
+          "description": "1-minute load average per CPU core, in percent, that gives 'hold'"
+        },
+        "memoryThrottlePct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 85,
+          "description": "Memory in use (excluding reclaimable cache), in percent, that gives 'throttle'"
+        },
+        "memoryHoldPct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 95,
+          "description": "Memory in use (excluding reclaimable cache), in percent, that gives 'hold'"
+        }
+      },
+      "additionalProperties": false
+    },
     "hooks": {
       "type": "object",
       "description": "Toggle individual hooks on/off. Active hooks default on; deprecated compatibility hooks may default off. Set an active hook to `false` to disable it.",
@@ -502,7 +545,7 @@
         "host-pressure-reminder": {
           "type": "boolean",
           "default": true,
-          "description": "UserPromptSubmit/PostToolUse hook - reminds agents to pace heavy commands under disk, CPU, memory, or free-space pressure"
+          "description": "UserPromptSubmit/PostToolUse hook - reminds agents to pace heavy commands under CPU, memory, or free-space pressure (thresholds in hostPressure)"
         },
         "usage-context-awareness": {
           "type": "boolean",
