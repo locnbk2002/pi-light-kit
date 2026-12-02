@@ -14,9 +14,15 @@ const {
   SHELL_DIALECT_POSIX,
   SHELL_DIALECT_POWERSHELL,
   decodePowerShellEncodedCommand,
+  envSplitCommandLines,
+  MAX_COLLECTED_COMMAND_CHARS,
+  MAX_ENV_SPLIT_DEPTH,
   findPowerShellEncodedCommand,
+  isEnvCommandWord,
   isPowerShellHost,
+  lexShellWords,
   normalizeShellCommand,
+  parseEnvOptions,
   shellDialect,
   shellEscapeChar,
   splitCompoundCommand,
@@ -298,129 +304,22 @@ function matchesPrivacyPatterns(normalized, options) {
 }
 
 /**
- * Lex one shell command segment into quote-aware words with source spans.
- * Operators that attach file operands are delimiters, never part of a path.
- * PowerShell escapes with a backtick (a backslash is a path separator there)
- * and also ends a word at script-block braces and the array comma.
- * @param {string} command - One executable command segment
- * @param {string} [dialect] - 'posix' (default) or 'powershell'
- * @returns {Array<{value: string, start: number, end: number, unquotedGlob: boolean}>}
- */
-function lexShellWords(command, dialect) {
-  const escape = shellEscapeChar(dialect);
-  const powershell = dialect === SHELL_DIALECT_POWERSHELL;
-  const delimiters = powershell ? '<>(){},' : '<>()';
-  const words = [];
-  let value = '';
-  let start = -1;
-  let quote = null;
-  // A shell expands only the glob characters it sees unquoted.
-  let unquotedGlob = false;
-
-  const flush = end => {
-    if (start >= 0) words.push({ value, start, end, unquotedGlob });
-    value = '';
-    start = -1;
-    unquotedGlob = false;
-  };
-
-  for (let index = 0; index < command.length; index++) {
-    const char = command[index];
-    if (quote) {
-      if (char === escape && quote === '"' && index + 1 < command.length) {
-        value += command[++index];
-      } else if (powershell && char === quote && command[index + 1] === quote) {
-        // PowerShell doubles a quote to put it inside a string of that quote.
-        value += command[++index];
-      } else if (char === quote) {
-        quote = null;
-      } else {
-        value += char;
-      }
-      continue;
-    }
-    if (/\s/.test(char) || delimiters.includes(char)) {
-      flush(index);
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      if (start < 0) start = index;
-      quote = char;
-      continue;
-    }
-    if (char === escape && index + 1 < command.length) {
-      if (start < 0) start = index;
-      value += command[++index];
-      continue;
-    }
-    if (start < 0) start = index;
-    if ('*?['.includes(char)) unquotedGlob = true;
-    value += char;
-  }
-  flush(command.length);
-  return words;
-}
-
-function findEnvSplitString(words) {
-  let executableIndex = 0;
-  while (words[executableIndex] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[executableIndex].value)) {
-    executableIndex++;
-  }
-  const executable = path.basename((words[executableIndex]?.value || '').replace(/\\/g, '/'));
-  if (executable !== 'env') return null;
-
-  for (let index = executableIndex + 1; index < words.length; index++) {
-    const option = words[index].value;
-    const inline = option.match(/^(?:-S|--split-string=)(.+)$/);
-    if (inline) return { index, value: inline[1] };
-    if (/^(?:-S|--split-string)$/.test(option)) {
-      return words[index + 1] ? { index: index + 1, value: words[index + 1].value } : null;
-    }
-    if (/^(?:-u|-C|--unset|--chdir)$/.test(option)) {
-      index++;
-      continue;
-    }
-    if (
-      option.startsWith('-')
-      || /^[A-Za-z_][A-Za-z0-9_]*=/.test(option)
-    ) {
-      continue;
-    }
-    break;
-  }
-  return null;
-}
-
-/**
  * Resolve only the exact source argument owned by a node/bun/deno evaluator.
  * @param {Array<{value: string}>} words - Lexed command words
  * @returns {{index: number, value: string}|null}
  */
 function findEvaluatorSource(words) {
-  const splitString = findEnvSplitString(words);
-  if (splitString) return { index: splitString.index, value: '`' };
   let executableIndex = 0;
   while (words[executableIndex] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[executableIndex].value)) {
     executableIndex++;
   }
-  if (path.basename((words[executableIndex]?.value || '').replace(/\\/g, '/')) === 'env') {
-    executableIndex++;
-    while (words[executableIndex]) {
-      const option = words[executableIndex].value;
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(option) || /^--(?:unset|chdir)=/.test(option)) {
-        executableIndex++;
-        continue;
-      }
-      if (/^(?:-u|-C|--unset|--chdir)$/.test(option)) {
-        executableIndex += 2;
-        continue;
-      }
-      if (option.startsWith('-')) {
-        executableIndex++;
-        continue;
-      }
-      break;
-    }
+  // Only an env in command position runs the evaluator, and an env may run
+  // another env (`env -i env node -e ...`). An -S string is scanned as a
+  // segment of its own (splitPrivacyCommandSegments), so here it is opaque.
+  while (words[executableIndex] && isEnvCommandWord(words[executableIndex].value)) {
+    const parsed = parseEnvOptions(words, executableIndex);
+    if (parsed.splitString) return { index: parsed.splitString.index, value: '`' };
+    executableIndex = parsed.commandIndex;
   }
 
   const executable = path.basename((words[executableIndex]?.value || '').replace(/\\/g, '/'))
@@ -467,11 +366,16 @@ function extractEvaluatorTokens(source) {
 /**
  * Extract balanced command-substitution bodies while respecting shell quotes.
  * PowerShell's `$(...)` subexpression has the same shape.
+ * Each `$(` that never closes scans to the end of the command, so a long run
+ * of them costs quadratic time; once `scan.scanned` passes
+ * MAX_SUBSTITUTION_SCAN_CHARS this returns null and the caller fails closed.
  * @param {string} command - Whole command string
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
- * @returns {string[]}
+ * @param {{scanned: number}} [scan] - Characters scanned so far, shared by
+ *   every call for one tool input
+ * @returns {string[]|null}
  */
-function extractCommandSubstitutions(command, dialect) {
+function extractCommandSubstitutions(command, dialect, scan = { scanned: 0 }) {
   const escape = shellEscapeChar(dialect);
   const substitutions = [];
   let quote = null;
@@ -492,6 +396,7 @@ function extractCommandSubstitutions(command, dialect) {
     let depth = 1;
     let innerQuote = null;
     for (let cursor = start; cursor < command.length; cursor++) {
+      if (++scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) return null;
       const inner = command[cursor];
       if (inner === escape && innerQuote !== "'" && cursor + 1 < command.length) {
         cursor++;
@@ -516,11 +421,34 @@ function extractCommandSubstitutions(command, dialect) {
 /**
  * preserves newlines, while a shell treats an unquoted newline as a command
  * boundary. Balanced command substitutions are additional executable contexts.
+ * The command lines `env -S` strings run are segments too. Past the nesting
+ * or size cap a reason is added to `result.uninspectable`, so the command
+ * fails closed.
  * @param {string} command - Whole command string
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
+ * @param {{uninspectable: string[]}} result - Collector for uninspectable reasons
+ * @param {number} [depth] - Nesting depth of `command`
+ * @param {string[]} [segments] - Appended to and returned
+ * @param {{chars: number, seen: Set<string>, scan: {scanned: number}}} [budget] -
+ *   Characters and command lines read so far; `scan` counts the characters the
+ *   command-substitution scan reads and is shared by every executor argument
  * @returns {string[]}
  */
-function splitPrivacyCommandSegments(command, dialect) {
+function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segments = [], budget = { chars: 0, seen: new Set(), scan: { scanned: 0 } }) {
+  // A command line already read is read once: nested env -S strings repeat
+  // the same lines, and reading each again grows exponentially.
+  const key = `${dialect}\0${command}`;
+  if (budget.seen.has(key)) return segments;
+  budget.seen.add(key);
+  if (depth > MAX_ENV_SPLIT_DEPTH) {
+    result.uninspectable.push('the command nests env -S strings or command substitutions too deeply to inspect');
+    return segments;
+  }
+  budget.chars += command.length;
+  if (budget.chars > MAX_COLLECTED_COMMAND_CHARS) {
+    result.uninspectable.push('the command expands into too many env -S command lines to inspect');
+    return segments;
+  }
   const escape = shellEscapeChar(dialect);
   let normalized = '';
   let quote = null;
@@ -539,19 +467,31 @@ function splitPrivacyCommandSegments(command, dialect) {
     normalized += char === '\n' && !quote ? ';' : char;
   }
 
-  const segments = splitCompoundCommand(normalized, dialect);
-  const substitutions = [];
-  for (const segment of segments) {
-    for (const substitution of extractCommandSubstitutions(segment, dialect)) {
-      substitutions.push(...splitPrivacyCommandSegments(substitution, dialect));
+  // Newlines are `;` here, so a `#` comment could not end at its line:
+  // split without comment tracking.
+  const lineSegments = splitCompoundCommand(normalized, dialect, { comments: false });
+  // Appended one by one: spreading a huge array into push() overflows the stack.
+  for (const segment of lineSegments) segments.push(segment);
+  for (const segment of lineSegments) {
+    const substitutions = extractCommandSubstitutions(segment, dialect, budget.scan);
+    if (substitutions === null) {
+      result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+      return segments;
     }
-    const splitString = findEnvSplitString(lexShellWords(segment, dialect));
-    if (splitString) {
-      // `env -S` splits its string itself, with POSIX rules, whichever shell ran env.
-      substitutions.push(...splitPrivacyCommandSegments(splitString.value));
+    for (const substitution of substitutions) {
+      splitPrivacyCommandSegments(substitution, dialect, result, depth + 1, segments, budget);
+    }
+    // `env -S` splits its string itself, with POSIX rules, whichever shell ran env.
+    const split = envSplitCommandLines(segment, dialect);
+    if (split.tooDeep) {
+      result.uninspectable.push('the command nests env -S strings too deeply to inspect');
+      continue;
+    }
+    for (const splitLine of split.lines) {
+      splitPrivacyCommandSegments(splitLine, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget);
     }
   }
-  return [...segments, ...substitutions];
+  return segments;
 }
 
 // Patch envelope headers (Codex apply_patch, which also answers the Edit and
@@ -629,34 +569,21 @@ function extractPaths(toolInput, toolName) {
 const POSIX_SHELL_EXECUTORS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'eval', 'su', 'runuser']);
 const POWERSHELL_EXPRESSION_EXECUTORS = new Set(['iex', 'invoke-expression']);
 const CMD_EXECUTORS = new Set(['cmd']);
-// Commands that run the command after them (and their own options). `wsl`
-// runs it in Linux (`wsl -e sh -c ...`, `wsl -- sh -c ...`).
-const COMMAND_WRAPPERS = new Set([
-  'sudo', 'doas', 'env', 'nice', 'nohup', 'time', 'timeout', 'exec', 'command', 'wsl', 'xargs',
-  'start-process', '&', '.',
-]);
-const WRAPPER_ALIASES = new Map([['saps', 'start-process'], ['start', 'start-process']]);
-// Wrapper options that take the next word as their value (`sudo -u bob`,
-// `wsl -d Ubuntu`), so that value is not taken for the command the wrapper
-// runs. Start-Process options are matched in any case, as PowerShell does.
-const WRAPPER_VALUE_OPTIONS = new Map([
-  ['sudo', new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from',
-    '-D', '--chdir', '-r', '--role', '-t', '--type', '-U', '--other-user', '-R', '--chroot', '-T', '--command-timeout'])],
-  ['doas', new Set(['-u', '-C'])],
-  ['wsl', new Set(['-d', '--distribution', '--distribution-id', '-u', '--user', '--cd', '--shell-type'])],
-  ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
-  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
-  ['nice', new Set(['-n', '--adjustment'])],
-  ['xargs', new Set(['-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-L', '--max-lines', '-n', '--max-args',
-    '-P', '--max-procs', '-s', '--max-chars'])],
-  ['start-process', new Set(['-workingdirectory', '-verb', '-windowstyle', '-credential', '-environment',
-    '-redirectstandardinput', '-redirectstandardoutput', '-redirectstandarderror'])],
-]);
+const { commandWordIndex: wrappedCommandIndex } = require('./command-wrappers.cjs');
+
 // PowerShell calls that turn their string argument into a script block.
 const POWERSHELL_SCRIPT_TEXT_EXECUTOR = /^(?:\[(?:system\.management\.automation\.)?scriptblock\]::create|.*\.invokecommand\.(?:invokescript|newscriptblock))$/i;
 // Wrappers deeper than this are not unwrapped further; the call is blocked
 // instead, since what it runs can no longer be inspected.
 const EXECUTOR_DEPTH_LIMIT = 8;
+// A closed substitution body is read again at each nesting level and at each
+// executor level, so the scan of a command under the size cap can read it
+// several times; this leaves that room and still finishes in about a second.
+const MAX_SUBSTITUTION_SCAN_CHARS = EXECUTOR_DEPTH_LIMIT * MAX_COLLECTED_COMMAND_CHARS;
+// Executor arguments, piped text, env -S strings and substitution bodies are
+// read again as commands; four times the command size cap leaves room for a few levels of a
+// real command and bounds the work a crafted one causes.
+const MAX_SCANNED_COMMAND_CHARS = 4 * MAX_COLLECTED_COMMAND_CHARS;
 
 /**
  * The executable a command word names: basename, lower-cased, without `.exe`.
@@ -692,10 +619,28 @@ function trimWindowsTrailing(value) {
  *
  * @param {string} command
  * @param {string} dialect
- * @param {{paths: Array<Object>, uninspectable: string[]}} result - Collector
+ * @param {{paths: Array<Object>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}} result - Collector
  * @param {number} depth - Executor nesting depth of `command`
  */
 function scanShellCommand(command, dialect, result, depth) {
+  // An uninspectable command is blocked whatever paths it names, so reading
+  // the rest of it only spends time.
+  if (result.uninspectable.length > 0) return;
+  // The same text can reach this scan by several routes at one depth (an
+  // executor argument, a pipe into a shell, PowerShell script text), and each
+  // route rescans it again one level down, so without this the work grows
+  // exponentially with the executor depth. Scanning it again adds nothing.
+  const key = `${depth}\0${dialect}\0${command}`;
+  if (result.scannedCommands.has(key)) return;
+  result.scannedCommands.add(key);
+  // Text a shell and PowerShell read with different quoting still reaches
+  // this scan as several distinct commands per level, so the total read per
+  // tool input is capped too; past it the command fails closed.
+  result.scannedChars += command.length;
+  if (result.scannedChars > MAX_SCANNED_COMMAND_CHARS) {
+    result.uninspectable.push('the command runs too much text through shell executors to inspect');
+    return;
+  }
   if (depth > EXECUTOR_DEPTH_LIMIT) {
     result.uninspectable.push('the command nests shell executors too deeply to inspect');
     return;
@@ -708,8 +653,20 @@ function scanShellCommand(command, dialect, result, depth) {
     : /^[A-Za-z_][A-Za-z0-9_]*=(.+)$/;
 
   const source = powershell ? foldPowerShellStringConcatenation(command) : command;
-  const segments = splitPrivacyCommandSegments(normalizeShellCommand(source, dialect), dialect)
-    .map(segment => ({ segment, words: lexShellWords(segment, dialect) }));
+  // Every executor argument is scanned again, so the substitution scan shares
+  // one budget per tool input; a fresh budget per argument would let many
+  // arguments multiply the work past the hook timeout, which fails open.
+  const budget = { chars: 0, seen: new Set(), scan: result.substitutionScan };
+  const lines = splitPrivacyCommandSegments(normalizeShellCommand(source, dialect), dialect, result, 0, [], budget);
+  // The env -S strings and substitutions read past the command's own text
+  // count toward the same cap, or nesting them in many arguments multiplies
+  // the work just the same.
+  result.scannedChars += Math.max(0, budget.chars - command.length);
+  if (result.scannedChars > MAX_SCANNED_COMMAND_CHARS && result.uninspectable.length === 0) {
+    result.uninspectable.push('the command runs too much text through shell executors to inspect');
+  }
+  if (result.uninspectable.length > 0) return;
+  const segments = lines.map(segment => ({ segment, words: lexShellWords(segment, dialect) }));
   // A shell given no command argument (`sh`, `bash -s`, `iex`) runs what the
   // earlier pipeline segments print, so their command-line words are scanned
   // in that shell's syntax.
@@ -717,6 +674,7 @@ function scanShellCommand(command, dialect, result, depth) {
   const stdinDialect = stdinExecutors.find(Boolean)?.dialect;
 
   for (const [segmentIndex, { segment, words }] of segments.entries()) {
+    if (result.uninspectable.length > 0) return;
     const evaluatorSource = findEvaluatorSource(words);
     const values = words.map(word => word.value);
     const executor = findShellExecutor(values);
@@ -811,30 +769,7 @@ function foldPowerShellStringConcatenation(command) {
  * @returns {number}
  */
 function commandWordIndex(words) {
-  let index = 0;
-  while (index < words.length) {
-    const word = words[index];
-    const wrapper = WRAPPER_ALIASES.get(executableName(word)) || executableName(word);
-    if (/^\$?[A-Za-z_][\w:]*=/.test(word)) {
-      index++;
-    } else if (COMMAND_WRAPPERS.has(wrapper)) {
-      const valueOptions = WRAPPER_VALUE_OPTIONS.get(wrapper);
-      index++;
-      // Options, their values, and the duration `timeout` takes.
-      while (index < words.length && /^(?:[-–-―]|\d)/.test(words[index])) {
-        const option = wrapper === 'start-process' ? words[index].toLowerCase() : words[index];
-        // In a bundle of short options the first one that takes a value takes
-        // the rest of the word (`sudo -uroot`), or the next word when it is
-        // last (`sudo -iu bob`).
-        const bundle = wrapper === 'start-process' ? null : /^-([A-Za-z]{2,})$/.exec(option);
-        const valueAt = bundle ? [...bundle[1]].findIndex(letter => valueOptions?.has(`-${letter}`)) : -1;
-        index += bundle ? (valueAt === bundle[1].length - 1 ? 2 : 1) : (valueOptions?.has(option) ? 2 : 1);
-      }
-    } else {
-      break;
-    }
-  }
-  return index;
+  return wrappedCommandIndex(words, parseEnvOptions);
 }
 
 /**
@@ -885,7 +820,7 @@ function findShellExecutor(words) {
  * `-EncodedCommand:value` spelling, makes the command uninspectable.
  * @param {string[]} args - The words after the executor
  * @param {{dialect: string, powerShellHost: boolean}} executor
- * @param {{paths: Array<Object>, uninspectable: string[]}} result
+ * @param {{paths: Array<Object>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}} result
  * @param {number} depth
  */
 function scanExecutorArguments(args, executor, result, depth) {
@@ -917,10 +852,10 @@ function scanExecutorArguments(args, executor, result, depth) {
  * inspected.
  * @param {Object} toolInput
  * @param {string} [toolName]
- * @returns {{paths: Array<{value: string, field: string, operation?: string, ignoreCase?: boolean}>, uninspectable: string[]}}
+ * @returns {{paths: Array<{value: string, field: string, operation?: string, ignoreCase?: boolean}>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}}
  */
 function analyzeToolInput(toolInput, toolName) {
-  const result = { paths: [], uninspectable: [] };
+  const result = { paths: [], uninspectable: [], substitutionScan: { scanned: 0 }, scannedCommands: new Set(), scannedChars: 0 };
   if (!toolInput) return result;
 
   if (toolInput.file_path) result.paths.push({ value: toolInput.file_path, field: 'file_path' });
@@ -930,7 +865,7 @@ function analyzeToolInput(toolInput, toolName) {
   if (typeof toolInput.command === 'string') {
     // A patch header names a file in both cases: as the patch tool's input, or
     // inside a shell command (for example an apply_patch heredoc).
-    result.paths.push(...extractPatchPaths(toolInput.command));
+    for (const patchPath of extractPatchPaths(toolInput.command)) result.paths.push(patchPath);
     if (!isPatchTool(toolName)) {
       scanShellCommand(toolInput.command, shellDialect(toolName), result, 0);
     }
@@ -1123,9 +1058,13 @@ function collectSensitiveAccesses(toolName, paths) {
  *   `projectSkipped` so the caller can surface it.
  * @param {boolean} [params.options.offerTrust=true] - Whether an approval
  *   can record trust in project rules; when false the question never offers it.
+ * @param {ReturnType<typeof analyzeToolInput>} [params.options.analysis] - The
+ *   result of analyzeToolInput for this same toolInput and toolName, when the
+ *   caller already has it.
  * A command that cannot be inspected (an undecodable PowerShell
- * `-EncodedCommand`, or executors nested past the inspection depth) is blocked
- * with `uninspectable: true` and no accesses.
+ * `-EncodedCommand`, executors or substitutions nested past the inspection
+ * depth, or more text than the size and scan caps allow) is blocked with
+ * `uninspectable: true` and no accesses.
  *
  * @returns {{
  *   blocked: boolean,
@@ -1142,14 +1081,14 @@ function collectSensitiveAccesses(toolName, paths) {
  * }}
  */
 function checkPrivacy({ toolName, toolInput, options = {} }) {
-  const { disabled, cwd, isGranted = () => false, akignore, offerTrust = true } = options;
+  const { disabled, cwd, isGranted = () => false, akignore, offerTrust = true, analysis } = options;
 
   // Check if disabled via options or config
   if (disabled || isPrivacyBlockDisabled({ cwd })) {
     return { blocked: false };
   }
 
-  const { paths, uninspectable } = analyzeToolInput(toolInput, toolName);
+  const { paths, uninspectable } = analysis || analyzeToolInput(toolInput, toolName);
   // A command whose effect cannot be read cannot be cleared: block it. No
   // approval applies, because there is no path to approve.
   if (uninspectable.length > 0) {
@@ -1256,6 +1195,7 @@ module.exports = {
   stripApprovalPrefix,
   isSuspiciousPath,
   extractPaths,
+  analyzeToolInput,
   isPatchTool,
   toolOperation,
   stripApprovalMarkers,
