@@ -34,6 +34,7 @@ const ASK_REGISTER_GUARD = Symbol.for("pi-light-kit.askUserRegistered");
 const MAX_ASK_QUESTION_BYTES = 4 * 1024;
 const MAX_ASK_OPTIONS = 32;
 const MAX_ASK_OPTION_BYTES = 512;
+export const ASK_OTHER_OPTION = "Other (type your own answer)";
 export const ASK_USER_TOOL_NAME = "ask_user";
 const PROMPT_CONTEXT_TTL_MS = 5 * 60 * 1000;
 const TOOL_NAMES = { read: "Read", write: "Write", edit: "Edit", bash: "Bash" };
@@ -644,11 +645,11 @@ export function askUserParameterSchema() {
       options: {
         type: "array",
         items: { type: "string" },
-        description: "Optional choices. When present, the user picks one; otherwise they type a free-text answer.",
+        description: "Optional choices. When present, the user picks one, and an 'Other' option is always added so they can type their own answer instead; otherwise they type a free-text answer.",
       },
       placeholder: {
         type: "string",
-        description: "Optional placeholder for free-text input",
+        description: "Optional placeholder for free-text input, including the 'Other' answer",
       },
     },
     required: ["question"],
@@ -673,6 +674,8 @@ function normalizeAskOptions(raw) {
     }
     if (!label) throw new Error("ask_user options must be non-empty.");
     if (byteLength(label) > MAX_ASK_OPTION_BYTES) throw new Error("ask_user option is too long.");
+    // The tool always appends its own free-text "Other" entry; drop model-supplied duplicates of it.
+    if (label === ASK_OTHER_OPTION || label.toLowerCase() === "other") continue;
     options.push(label);
   }
   return options;
@@ -711,21 +714,31 @@ export async function executeAskUser(params, signal, ctx, pi) {
   const options = normalizeAskOptions(params?.options);
   const dialogOpts = signal ? { signal } : undefined;
   const label = `Question: ${question}`;
-  if (options.length > 0) {
-    if (!ctx.ui || typeof ctx.ui.select !== "function") {
-      throw new Error("ask_user select dialog is unavailable.");
-    }
-    const choice = await withHerdrBlocked(pi, label, () => ctx.ui.select(question, options, dialogOpts));
-    if (choice === undefined || choice === null) {
-      throw new Error("User cancelled the question.");
-    }
-    const text = String(choice);
-    return { content: [{ type: "text", text }], details: { kind: "select", choice: text } };
-  }
+  const placeholder = typeof params?.placeholder === "string" ? params.placeholder : undefined;
   if (!ctx.ui || typeof ctx.ui.input !== "function") {
     throw new Error("ask_user input dialog is unavailable.");
   }
-  const placeholder = typeof params?.placeholder === "string" ? params.placeholder : undefined;
+  if (options.length > 0) {
+    if (typeof ctx.ui.select !== "function") {
+      throw new Error("ask_user select dialog is unavailable.");
+    }
+    // Like Claude Code's AskUserQuestion: choices always end with a free-text "Other" entry.
+    const shown = [...options, ASK_OTHER_OPTION];
+    const result = await withHerdrBlocked(pi, label, async () => {
+      const choice = await ctx.ui.select(question, shown, dialogOpts);
+      if (choice === undefined || choice === null) return undefined;
+      if (String(choice) === ASK_OTHER_OPTION) {
+        const answer = await ctx.ui.input(question, placeholder, dialogOpts);
+        return answer === undefined || answer === null ? undefined : { kind: "other", text: String(answer) };
+      }
+      return { kind: "select", text: String(choice) };
+    });
+    if (!result) {
+      throw new Error("User cancelled the question.");
+    }
+    const details = result.kind === "other" ? { kind: "other", answer: result.text } : { kind: "select", choice: result.text };
+    return { content: [{ type: "text", text: result.text }], details };
+  }
   const answer = await withHerdrBlocked(pi, label, () => ctx.ui.input(question, placeholder, dialogOpts));
   if (answer === undefined || answer === null) {
     throw new Error("User cancelled the question.");
@@ -751,8 +764,8 @@ export function registerAskUserIfAbsent(pi, options: Record<string, any> = {}) {
     pi.registerTool({
       name: ASK_USER_TOOL_NAME,
       label: "Ask User",
-      description: "Ask the user a question with optional choices, or collect a free-text answer.",
-      promptSnippet: "Ask the user a question (choices or free text) when an interactive UI is available.",
+      description: "Ask the user a question with optional choices, or collect a free-text answer. Choice questions always get an 'Other' option where the user can type their own answer.",
+      promptSnippet: "Ask the user a question (choices plus an automatic 'Other' free-text option, or free text) when an interactive UI is available.",
       parameters,
       async execute(_toolCallId, params, signal, _onUpdate, ctx) {
         return executeAskUser(params, signal, ctx, pi);
