@@ -60,6 +60,7 @@ export const EVENT_POLICY = Object.freeze({
   PreToolUse: Object.freeze({
     "context-firewall.cjs": { failureMode: "open", matchers: ["bash", "read"] },
     "descriptive-name.cjs": { failureMode: "open", matchers: ["write"] },
+    "destructive-command-guard.cjs": { failureMode: "open", matchers: ["bash"] },
     "privacy-block.cjs": { failureMode: "closed", matchers: ["read", "write", "edit", "bash"] },
     "scout-block.cjs": { failureMode: "closed", matchers: ["bash", "read"] },
   }),
