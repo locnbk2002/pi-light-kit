@@ -7,11 +7,11 @@ map only; load the owning `SKILL.md` before executing details.
 
 | User intent | Sequence |
 |---|---|
-| Implement a feature | `/ak-brainstorm` -> `the engineer plan skill` -> `/ak-cook` -> `the installed test skill` -> `the installed code-review skill` |
+| Implement a feature | `/ak-brainstorm` -> `/ak-plan` -> `/ak-cook` -> `the installed test skill` -> `the installed code-review skill` |
 | Execute an accepted plan | reuse its brainstorm contract -> `/ak-cook <plan-path>` |
 | Quick implementation | bounded brainstorm gate -> `/ak-cook --fast` |
 | Bug, error, failed test, or CI failure | opening intent frame -> `/ak-fix` |
-| Investigate before deciding | `/ak-scout` -> `the engineer debug skill` -> `/ak-brainstorm` -> `the engineer plan skill` |
+| Investigate before deciding | `/ak-scout` -> `/ak-debug` -> `/ak-brainstorm` -> `/ak-plan` |
 | Review a PR or MR | `/ak-code-review #<n>` (PR) or `/ak-code-review !<iid>` (MR) |
 | Fix review feedback | `/ak-fix` with the findings, or `/ak-fix --parallel` |
 | Ship a completed branch | the repository's own MR/PR skill (for example `create-mr`), else `/ak-git` |
@@ -19,7 +19,7 @@ map only; load the owning `SKILL.md` before executing details.
 
 ## Implementation Owner
 
-- Use `the engineer plan skill` when work needs architecture, phases, file ownership, or TDD
+- Use `/ak-plan` when work needs architecture, phases, file ownership, or TDD
   structure.
 - Read-only scout, debug, review, and explanation work may stop without an
   interactive design loop. Satisfy the brainstorm gate if it crosses into
