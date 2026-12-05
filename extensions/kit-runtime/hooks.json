@@ -126,6 +126,21 @@
       },
       {
         "matcher": [
+          "bash"
+        ],
+        "handlers": [
+          {
+            "id": "destructive-command-guard.cjs",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.cjs"
+            ],
+            "failureMode": "open"
+          }
+        ]
+      },
+      {
+        "matcher": [
           "bash",
           "read"
         ],

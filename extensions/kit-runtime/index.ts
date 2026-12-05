@@ -60,6 +60,7 @@ export const EVENT_POLICY = Object.freeze({
   PreToolUse: Object.freeze({
     "context-firewall.cjs": { failureMode: "open", matchers: ["bash", "read"] },
     "descriptive-name.cjs": { failureMode: "open", matchers: ["write"] },
+    "destructive-command-guard.cjs": { failureMode: "open", matchers: ["bash"] },
     "privacy-block.cjs": { failureMode: "closed", matchers: ["read", "write", "edit", "bash"] },
     "scout-block.cjs": { failureMode: "closed", matchers: ["bash", "read"] },
   }),
@@ -317,6 +318,8 @@ function childEnvironment(handler, sessionId, projectTrusted = false) {
     : ["TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
   for (const name of [...names, "HOME", "PI_KIT_HOME"]) copyEnv(name, env);
   copyEnv("PI_KIT_HOOK_LOG_DIR", env);
+  // The user's session-start bypass for destructive-command-guard.cjs; only "1" counts.
+  if (handler.id === "destructive-command-guard.cjs") copyEnv("PI_KIT_ALLOW_DESTRUCTIVE", env);
   if (handler.failureMode === "open") copyEnv("PATH", env);
   else env.PATH = minimalPath();
   env.PI_SESSION_ID = sessionId;
