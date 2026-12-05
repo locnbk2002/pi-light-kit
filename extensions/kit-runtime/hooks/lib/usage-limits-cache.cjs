@@ -179,6 +179,7 @@ function readClaudeCredentials({
 }
 
 // The active profile and its secure storage can be configured separately.
+// A missing, malformed or UUID-less candidate falls through to the next one.
 function readClaudeProfileAccount({ homedir = os.homedir(), env: envObj = process.env } = {}) {
   const dir = envObj?.CLAUDE_CONFIG_DIR;
   const files = typeof dir === 'string' && dir !== ''
@@ -187,12 +188,9 @@ function readClaudeProfileAccount({ homedir = os.homedir(), env: envObj = proces
   for (const file of files) {
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    try {
-      const account = JSON.parse(raw)?.oauthAccount?.accountUuid;
-      return typeof account === 'string' ? account.trim() : '';
-    } catch {
-      return '';
-    }
+    let account;
+    try { account = JSON.parse(raw)?.oauthAccount?.accountUuid; } catch { continue; }
+    if (typeof account === 'string' && account.trim() !== '') return account.trim();
   }
   return '';
 }
@@ -337,6 +335,7 @@ module.exports = {
   DEFAULT_ELIGIBILITY_CACHE_TTL_MS,
   claudeConfigDir,
   claudeSecureStorageDir,
+  readClaudeProfileAccount,
   getUsageCachePath,
   getQuotaEligibilityCachePath,
   readUsageCache,
