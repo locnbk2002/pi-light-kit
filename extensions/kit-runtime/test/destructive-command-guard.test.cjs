@@ -56,6 +56,13 @@ test('a child shell assignment does not reach the caller', () => {
   assert.equal(check(`T=./build; echo $(T=/); rm -rf "$T"`).blocked, false);
 });
 
+test('a PowerShell subexpression runs in the current scope', () => {
+  assert.equal(check(`pwsh -Command 'Write-Output $($target = "/"); Remove-Item -Recurse $target'`).blocked, true);
+  const ps = (command) => checkDestructiveCommand({ toolName: 'PowerShell', command, cwd: PROJECT, homes: [HOME], env: { HOME } });
+  assert.equal(ps('Write-Output $($t = "/"); Remove-Item -Recurse $t').blocked, true);
+  assert.equal(ps('$t = "./build"; Remove-Item -Recurse $t').blocked, false);
+});
+
 test('eval runs in the current shell', () => {
   assert.equal(check(`eval 'cd /'; rm -rf ./*`).blocked, true);
   assert.equal(check(`eval 'T=/'; rm -rf "$T"`).blocked, true);

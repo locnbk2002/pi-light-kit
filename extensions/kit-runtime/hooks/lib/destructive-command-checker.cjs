@@ -809,7 +809,10 @@ function checkLine(line, dialect, context, depth) {
       : entry.command;
     const { tokens, substitutions } = tokenizeShell(text, entry.dialect === POWERSHELL);
     for (const substitution of substitutions) {
-      const nested = checkLine(substitution, entry.dialect, childContext(lineContext), depth + 1);
+      // A POSIX `$(...)` runs in a subshell; a PowerShell `$(...)` runs in the
+      // current scope, so its assignments and location changes persist.
+      const scope = entry.dialect === POWERSHELL ? lineContext : childContext(lineContext);
+      const nested = checkLine(substitution, entry.dialect, scope, depth + 1);
       if (nested) return nested;
     }
     const scopes = [];
