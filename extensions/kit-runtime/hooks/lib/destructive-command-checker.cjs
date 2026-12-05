@@ -436,6 +436,8 @@ function shortFlags(word) {
 
 /**
  * Words of a POSIX command split into options and operands, honouring `--`.
+ * Quoting does not stop a program from reading a word as an option:
+ * `rm '-rf' dir` is `rm -rf dir`.
  * @param {Array<object>} args
  * @returns {{options: string[], operands: Array<object>}}
  */
@@ -446,7 +448,7 @@ function splitOptions(args) {
   for (const word of args) {
     if (!ended && word.text === '--') {
       ended = true;
-    } else if (!ended && word.text.startsWith('-') && word.text.length > 1 && !word.quoted) {
+    } else if (!ended && word.text.startsWith('-') && word.text.length > 1) {
       options.push(word.text);
     } else {
       operands.push(word);
@@ -549,22 +551,23 @@ function checkCommand(command, previous, context, depth, source) {
 
   if (name === 'wsl') return checkWsl(args, context, depth, source);
 
-  // Nested shells: read the body in its own syntax.
+  // Nested shells: read the body in its own syntax. A child process (`bash -c`,
+  // `pwsh -c`, `cmd /c`) gets a copy of the state, so its `cd` and assignments
+  // never reach the caller; `eval` and `iex` run in the current shell.
   if (POSIX_SHELLS.has(name) || name === 'eval') {
     const body = name === 'eval' ? args.map(word => word.text).join(' ') : executorBody(args);
-    if (body !== null) return checkLine(body, POSIX, context, depth + 1);
+    if (body !== null) return checkLine(body, POSIX, name === 'eval' ? context : childContext(context), depth + 1);
     return null;
   }
   if (POWERSHELL_HOSTS.has(name) || name === 'invoke-expression' || name === 'iex') {
-    const body = name === 'invoke-expression' || name === 'iex'
-      ? args.map(word => word.text).join(' ')
-      : powerShellBody(args);
-    if (body !== null) return checkLine(body, POWERSHELL, context, depth + 1);
+    const inline = name === 'invoke-expression' || name === 'iex';
+    const body = inline ? args.map(word => word.text).join(' ') : powerShellBody(args);
+    if (body !== null) return checkLine(body, POWERSHELL, inline ? context : childContext(context), depth + 1);
     return null;
   }
   if (name === 'cmd') {
     const index = args.findIndex(word => /^\/[cCkK]$/.test(word.text));
-    if (index !== -1) return checkLine(args.slice(index + 1).map(word => word.text).join(' '), POWERSHELL, context, depth + 1);
+    if (index !== -1) return checkLine(args.slice(index + 1).map(word => word.text).join(' '), POWERSHELL, childContext(context), depth + 1);
     return null;
   }
 
@@ -675,6 +678,16 @@ function checkCommand(command, previous, context, depth, source) {
     }
   }
   return null;
+}
+
+/**
+ * State for a child process or subshell: its own variables and working
+ * directory, so changes made there never reach the caller.
+ * @param {object} context
+ * @returns {object}
+ */
+function childContext(context) {
+  return { ...context, vars: new Map(context.vars) };
 }
 
 function executorBody(args) {
@@ -796,7 +809,7 @@ function checkLine(line, dialect, context, depth) {
       : entry.command;
     const { tokens, substitutions } = tokenizeShell(text, entry.dialect === POWERSHELL);
     for (const substitution of substitutions) {
-      const nested = checkLine(substitution, entry.dialect, { ...lineContext }, depth + 1);
+      const nested = checkLine(substitution, entry.dialect, childContext(lineContext), depth + 1);
       if (nested) return nested;
     }
     const scopes = [];
@@ -815,9 +828,11 @@ function checkLine(line, dialect, context, depth) {
         }
         continue;
       }
+      // Each part of a POSIX pipeline runs in its own subshell.
+      const isolated = entry.dialect !== POWERSHELL && pipeline.length > 1;
       let previous = null;
       for (const command of pipeline) {
-        const result = checkCommand(command, previous, lineContext, depth, entry.command);
+        const result = checkCommand(command, previous, isolated ? childContext(lineContext) : lineContext, depth, entry.command);
         if (result) return result;
         previous = command;
       }
