@@ -63,6 +63,17 @@ test('a PowerShell subexpression runs in the current scope', () => {
   assert.equal(ps('$t = "./build"; Remove-Item -Recurse $t').blocked, false);
 });
 
+test('a later PowerShell subexpression does not hide an earlier deletion', () => {
+  const ps = (command, cwd = HOME) => checkDestructiveCommand({ toolName: 'PowerShell', command, cwd, homes: [HOME], env: { HOME } });
+  // The deletion runs in home before the subexpression changes location.
+  assert.equal(ps('Remove-Item -Recurse ./*; Write-Output $(cd /tmp)').blocked, true);
+  assert.equal(check(`pwsh -Command 'Remove-Item -Recurse ./*; Write-Output $(cd /tmp)'`, HOME).blocked, true);
+  // An earlier assignment is not undone by a later subexpression.
+  assert.equal(ps('$t = "/"; Remove-Item -Recurse $t; Write-Output $($t = "./build")').blocked, true);
+  // Plain project cleanup with a subexpression stays allowed.
+  assert.equal(ps('Remove-Item -Recurse ./build; Write-Output $(Get-Date)', PROJECT).blocked, false);
+});
+
 test('eval runs in the current shell', () => {
   assert.equal(check(`eval 'cd /'; rm -rf ./*`).blocked, true);
   assert.equal(check(`eval 'T=/'; rm -rf "$T"`).blocked, true);

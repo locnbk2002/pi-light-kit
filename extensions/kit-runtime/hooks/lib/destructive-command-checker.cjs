@@ -793,6 +793,40 @@ function checkGitClean(args, context, source) {
 }
 
 /**
+ * Check the commands of one tokenized line in order, updating `state` as
+ * they change variables and the working directory.
+ * @returns {object|null}
+ */
+function checkPipelines(tokens, dialect, state, depth, source) {
+  const scopes = [];
+  for (const pipeline of splitPipelines(tokens, dialect)) {
+    if (pipeline.scope === '(') {
+      scopes.push({ vars: new Map(state.vars), cwd: state.cwd });
+      continue;
+    }
+    if (pipeline.scope === ')') {
+      const saved = scopes.pop();
+      if (saved) {
+        // The map is shared with the caller's context, so refill it in place.
+        state.vars.clear();
+        for (const [key, value] of saved.vars) state.vars.set(key, value);
+        state.cwd = saved.cwd;
+      }
+      continue;
+    }
+    // Each part of a POSIX pipeline runs in its own subshell.
+    const isolated = dialect !== POWERSHELL && pipeline.length > 1;
+    let previous = null;
+    for (const command of pipeline) {
+      const result = checkCommand(command, previous, isolated ? childContext(state) : state, depth, source);
+      if (result) return result;
+      previous = command;
+    }
+  }
+  return null;
+}
+
+/**
  * Check one command line in a dialect.
  * @returns {object|null}
  */
@@ -808,38 +842,23 @@ function checkLine(line, dialect, context, depth) {
       ? entry.command.replace(/\$\(\s*(\$(?:env:)?[A-Za-z_]\w*)\s*\)/gi, '$1')
       : entry.command;
     const { tokens, substitutions } = tokenizeShell(text, entry.dialect === POWERSHELL);
+    // A POSIX `$(...)` runs in a subshell. A PowerShell `$(...)` runs in the
+    // current scope, so its assignments and location changes persist; the
+    // tokenizer does not say which command owns it, so the commands are
+    // checked both before and after its effects, and either may block.
+    const shared = entry.dialect === POWERSHELL && substitutions.length > 0;
+    const before = shared ? childContext(lineContext) : null;
     for (const substitution of substitutions) {
-      // A POSIX `$(...)` runs in a subshell; a PowerShell `$(...)` runs in the
-      // current scope, so its assignments and location changes persist.
       const scope = entry.dialect === POWERSHELL ? lineContext : childContext(lineContext);
       const nested = checkLine(substitution, entry.dialect, scope, depth + 1);
       if (nested) return nested;
     }
-    const scopes = [];
-    for (const pipeline of splitPipelines(tokens, entry.dialect)) {
-      if (pipeline.scope === '(') {
-        scopes.push({ vars: new Map(lineContext.vars), cwd: lineContext.cwd });
-        continue;
-      }
-      if (pipeline.scope === ')') {
-        const saved = scopes.pop();
-        if (saved) {
-          // The map is shared with the caller's context, so refill it in place.
-          lineContext.vars.clear();
-          for (const [key, value] of saved.vars) lineContext.vars.set(key, value);
-          lineContext.cwd = saved.cwd;
-        }
-        continue;
-      }
-      // Each part of a POSIX pipeline runs in its own subshell.
-      const isolated = entry.dialect !== POWERSHELL && pipeline.length > 1;
-      let previous = null;
-      for (const command of pipeline) {
-        const result = checkCommand(command, previous, isolated ? childContext(lineContext) : lineContext, depth, entry.command);
-        if (result) return result;
-        previous = command;
-      }
+    if (before) {
+      const result = checkPipelines(tokens, entry.dialect, before, depth, entry.command);
+      if (result) return result;
     }
+    const result = checkPipelines(tokens, entry.dialect, lineContext, depth, entry.command);
+    if (result) return result;
     context.cwd = lineContext.cwd;
   }
   return null;
