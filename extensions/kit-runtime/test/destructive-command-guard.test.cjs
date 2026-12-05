@@ -70,6 +70,13 @@ test('a later PowerShell subexpression does not hide an earlier deletion', () =>
   assert.equal(check(`pwsh -Command 'Remove-Item -Recurse ./*; Write-Output $(cd /tmp)'`, HOME).blocked, true);
   // An earlier assignment is not undone by a later subexpression.
   assert.equal(ps('$t = "/"; Remove-Item -Recurse $t; Write-Output $($t = "./build")').blocked, true);
+  // A subexpression between an assignment and the deletion changes the target.
+  assert.equal(ps('$t = "./build"; Write-Output $($t = "/"); Remove-Item -Recurse $t', PROJECT).blocked, true);
+  assert.equal(check(`pwsh -Command '$t = "./build"; Write-Output $($t = "/"); Remove-Item -Recurse $t'`).blocked, true);
+  // A subexpression that changes location makes a relative target unknown.
+  assert.equal(ps('cd ./src; Write-Output $(cd /); Remove-Item -Recurse ./build', PROJECT).blocked, true);
+  // A subexpression that changes nothing the target depends on is fine.
+  assert.equal(ps('$t = "./build"; Write-Output $($n = 1); Remove-Item -Recurse $t', PROJECT).blocked, false);
   // Plain project cleanup with a subexpression stays allowed.
   assert.equal(ps('Remove-Item -Recurse ./build; Write-Output $(Get-Date)', PROJECT).blocked, false);
 });

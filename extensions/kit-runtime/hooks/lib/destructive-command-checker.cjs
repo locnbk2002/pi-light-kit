@@ -590,14 +590,14 @@ function checkCommand(command, previous, context, depth, source) {
       // `Get-ChildItem C:\ -Recurse | Remove-Item` reaches every file as well.
       const list = readRemoveItem(previous.words.slice(commandIndex(previous.words) + 1));
       for (const word of recurse || list.recurse ? list.targets : []) {
-        const hit = label(word);
-        if (hit) return targetBlock('remove-item-protected-path', 'recursively deletes everything inside', word, hit, source);
+        const hit = label(word) || subexpressionHit(word, context);
+        if (hit) return targetBlock(hit.rule || 'remove-item-protected-path', 'recursively deletes everything inside', word, hit, source);
       }
     }
     if (!recurse) return null;
     for (const word of targets) {
-      const hit = label(word);
-      if (hit) return targetBlock('remove-item-protected-path', 'recursively deletes', word, hit, source);
+      const hit = label(word) || subexpressionHit(word, context);
+      if (hit) return targetBlock(hit.rule || 'remove-item-protected-path', 'recursively deletes', word, hit, source);
     }
     return null;
   }
@@ -678,6 +678,43 @@ function checkCommand(command, previous, context, depth, source) {
     }
   }
   return null;
+}
+
+/**
+ * A PowerShell `$(...)` changes variables and the location in the current
+ * scope, at a point the checker cannot place. A recursive delete whose target
+ * depends on something one of them changed cannot be shown safe.
+ * @param {{text: string}} word
+ * @param {object} context
+ * @returns {{label: string, rule: string}|null}
+ */
+function subexpressionHit(word, context) {
+  const changed = context.subexpressionChanges;
+  if (!changed || context.dialect !== POWERSHELL) return null;
+  const names = [...word.text.matchAll(POWERSHELL_VARIABLE)]
+    .map(match => `${match[1] || match[3] || ''}${match[2] || match[4]}`.toLowerCase());
+  const variable = names.find(name => changed.vars.has(name) || (name === 'pwd' && changed.cwd));
+  const relative = changed.cwd && !names.length && !/^~/.test(word.text)
+    && !parseAbsolute(word.text, context.windows);
+  if (!variable && !relative) return null;
+  const what = variable ? `$${variable}` : 'the current location';
+  return {
+    rule: 'remove-item-subexpression-changed-target',
+    label: `whose target depends on ${what}, which a $(...) subexpression on the same line changes, so it cannot be shown safe`,
+  };
+}
+
+/**
+ * The variables and location a PowerShell `$(...)` changed, compared with
+ * the state before it ran.
+ * @returns {{vars: Set<string>, cwd: boolean}}
+ */
+function stateChanges(before, after) {
+  const vars = new Set();
+  for (const key of new Set([...before.vars.keys(), ...after.vars.keys()])) {
+    if (before.vars.get(key) !== after.vars.get(key)) vars.add(key);
+  }
+  return { vars, cwd: before.cwd !== after.cwd };
 }
 
 /**
@@ -854,6 +891,11 @@ function checkLine(line, dialect, context, depth) {
       if (nested) return nested;
     }
     if (before) {
+      const changes = stateChanges(before, lineContext);
+      if (changes.vars.size || changes.cwd) {
+        before.subexpressionChanges = changes;
+        lineContext.subexpressionChanges = changes;
+      }
       const result = checkPipelines(tokens, entry.dialect, before, depth, entry.command);
       if (result) return result;
     }
