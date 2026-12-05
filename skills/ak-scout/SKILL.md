@@ -156,4 +156,4 @@ verifier mode inspired by LLM-as-a-Verifier, not the full framework.
 ## Workflow Position
 
 **Typically precedes:** `/ak-fix` (fix after locating code)
-**Related:** `the engineer debug skill` (investigate after scouting), `/ak-brainstorm` (explore after scouting), `the installed code-review skill` (scout edge cases before review, engineer tier)
+**Related:** `/ak-debug` (investigate after scouting), `/ak-brainstorm` (explore after scouting), `the installed code-review skill` (scout edge cases before review, engineer tier)
