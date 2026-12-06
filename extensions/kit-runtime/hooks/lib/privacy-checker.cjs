@@ -10,6 +10,7 @@
 
 const path = require('path');
 const { resolvePrefs } = require('./ak-prefs-client.cjs');
+const { quotedSubscriptSubstitutions } = require('../scout-block/path-extractor.cjs');
 const {
   SHELL_DIALECT_POSIX,
   SHELL_DIALECT_POWERSHELL,
@@ -477,6 +478,26 @@ function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segmen
     if (substitutions === null) {
       result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
       return segments;
+    }
+    // Arithmetic reads a quoted array subscript again and runs the
+    // substitution in it (`[[ 'a[$(cat .env)]' -eq 0 ]]`).
+    if (dialect !== SHELL_DIALECT_POWERSHELL) {
+      // The tokenizer reads the whole segment, so it is charged to the same
+      // scan budget as the substitution scan above, and fails closed on it.
+      let quoted = [];
+      if (segment.includes('$(') || segment.includes('`')) {
+        budget.scan.scanned += segment.length;
+        if (budget.scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) {
+          result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+          return segments;
+        }
+        quoted = quotedSubscriptSubstitutions(segment);
+      }
+      if (quoted === null) {
+        result.uninspectable.push('the command nests command substitutions too deeply to inspect');
+        return segments;
+      }
+      for (const inner of quoted) substitutions.push(inner);
     }
     for (const substitution of substitutions) {
       splitPrivacyCommandSegments(substitution, dialect, result, depth + 1, segments, budget);

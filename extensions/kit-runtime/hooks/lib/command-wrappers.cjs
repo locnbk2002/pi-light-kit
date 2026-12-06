@@ -220,6 +220,7 @@ function commandWordIndex(words, parseOptions) {
 
 
 module.exports = {
+  RESERVED_WORDS,
   unescapeShellWord,
   wrapperName,
   wrapperPositionalCount,

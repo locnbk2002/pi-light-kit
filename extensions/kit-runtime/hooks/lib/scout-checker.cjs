@@ -15,6 +15,9 @@ const path = require('path');
 const { loadPatterns, createMatcher, matchPath, createMatchBudget } = require('../scout-block/pattern-matcher.cjs');
 const {
   extractFromToolInput,
+  definesTestCommand,
+  createTestOperandState,
+  testOperandPaths,
   readHeredocDelimiter,
   skipHeredocBodies,
   substitutionReadingOn,
@@ -1872,11 +1875,17 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
   // Extract paths from tool input. Fail closed: an extractor error (a command
   // with too many words, or any other throw) must not reach the hook's outer
   // allow-on-error catch and let the whole command through.
+  // A test, [ or [[ redefined anywhere in the command (an earlier line may
+  // define the function a later line calls) keeps their operands checked.
+  const testCommandsRedefined = definesTestCommand(toolInput.command);
+  // Skipped test operands of every line, checked again at the end when an
+  // expansion on any line may have replaced the test command.
+  const testState = createTestOperandState();
   let extractedPaths;
   try {
     extractedPaths = extractFromToolInput(
       commandLines ? { ...toolInput, command: undefined } : toolInput,
-      { dialect: shellDialect(toolName) }
+      { dialect: shellDialect(toolName), testCommandsRedefined, testState }
     );
     // Lines collected later first: an `env -S` string is collected after the
     // line holding it, so a block names the path inside the string rather than
@@ -1884,11 +1893,12 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
     for (const line of [...(commandLines || [])].reverse()) {
       if (line.checked) {
         // Appended one by one: spreading a huge array into push() overflows the stack.
-        for (const extracted of extractFromToolInput({ command: line.checked }, { dialect: line.dialect })) {
+        for (const extracted of extractFromToolInput({ command: line.checked }, { dialect: line.dialect, testCommandsRedefined, testState })) {
           extractedPaths.push(extracted);
         }
       }
     }
+    for (const extracted of testOperandPaths(testState)) extractedPaths.push(extracted);
   } catch (error) {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
     return {
