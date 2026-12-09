@@ -15,6 +15,7 @@
 try { require('./lib/grok-compat-duplicate-guard.cjs').exitIfGrokClaudeCompatDuplicate(__filename); } catch (_) { /* guard unavailable: run the hook */ }
 
 const fs = require('fs');
+const { execFileSync } = require('child_process');
 const os = require('os');
 const path = require('path');
 
@@ -80,14 +81,35 @@ function sampleFreeSpace(paths) {
   return out;
 }
 
-/** Memory in use, excluding reclaimable cache where the OS reports it. */
-function sampleMemoryUsedPct(readFile = fs.readFileSync) {
+/** macOS kernel's own available-memory percentage (0-100), or null. */
+function readDarwinMemoryLevel() {
+  try {
+    const out = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'], {
+      encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore']
+    });
+    return Number(out.trim());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Memory in use, excluding reclaimable cache where the OS reports it.
+ * macOS keeps free pages near zero (file cache, compressor), so os.freemem()
+ * reads ~95%+ there even when the kernel reports normal pressure; use the
+ * kernel's kern.memorystatus_level instead.
+ */
+function sampleMemoryUsedPct(readFile = fs.readFileSync, platform = process.platform, readDarwinLevel = readDarwinMemoryLevel) {
   try {
     const text = readFile('/proc/meminfo', 'utf8');
     const total = Number((/^MemTotal:\s+(\d+)/m.exec(text) || [])[1]);
     const avail = Number((/^MemAvailable:\s+(\d+)/m.exec(text) || [])[1]);
     if (total > 0 && Number.isFinite(avail)) return ((total - avail) / total) * 100;
   } catch {}
+  if (platform === 'darwin') {
+    const level = readDarwinLevel();
+    if (Number.isFinite(level) && level >= 0 && level <= 100) return 100 - level;
+  }
   const total = os.totalmem();
   return total > 0 ? ((total - os.freemem()) / total) * 100 : null;
 }

@@ -82,6 +82,19 @@ test('samplers read real values', () => {
   assert.equal(sampleMemoryUsedPct(() => meminfo), 75);
 });
 
+test('macOS memory uses the kernel memorystatus level, not free pages', () => {
+  const noMeminfo = () => { throw new Error('ENOENT'); };
+  assert.equal(sampleMemoryUsedPct(noMeminfo, 'darwin', () => 64), 36);
+  // Unreadable or out-of-range level falls back to os.freemem().
+  const fallback = sampleMemoryUsedPct(noMeminfo, 'darwin', () => null);
+  assert.ok(fallback >= 0 && fallback <= 100);
+  assert.ok(Number.isFinite(sampleMemoryUsedPct(noMeminfo, 'darwin', () => 250)));
+  if (process.platform === 'darwin') {
+    const live = sampleMemoryUsedPct();
+    assert.ok(live >= 0 && live <= 100);
+  }
+});
+
 test('the hook runs from PI_KIT_HOME settings without ak on PATH', () => withTmp((kitHome) => {
   fs.writeFileSync(path.join(kitHome, '.pikit.json'), JSON.stringify({ hostPressure: { minFreeGb: 1e9 } }));
   const r = spawnSync(process.execPath, [HOOK], {
