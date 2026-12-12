@@ -560,7 +560,7 @@
         "rules-section": {
           "type": "boolean",
           "default": true,
-          "description": "Rules section (development rules path, markdown locations, KISS/DRY reminders) in dev-rules-reminder"
+          "description": "Rules section (development rules path, skills venv) in dev-rules-reminder"
         },
         "scout-block": {
           "type": "boolean",

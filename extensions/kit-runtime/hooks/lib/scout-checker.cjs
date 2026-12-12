@@ -19,11 +19,13 @@ const {
   createTestOperandState,
   testOperandPaths,
   readHeredocDelimiter,
+  unmodelledHeredocs,
   skipHeredocBodies,
   substitutionReadingOn,
   withBaseSubstitutionReading,
   tokenizeShell,
   createExpansionTracker,
+  readBacktickBody,
   COMMENT_START_AFTER
 } = require('../scout-block/path-extractor.cjs');
 const { detectBroadPatternIssue } = require('../scout-block/broad-pattern-detector.cjs');
@@ -355,9 +357,11 @@ function normalizePowerShellText(source, state, findCloser) {
  * text, which joins at least as much as before.
  * @param {string} command
  * @param {boolean} [heredocs] - Follow the heredoc rules above
+ * @param {{inlineCloseLines: number}} [budget] - Heredoc index work shared by
+ *   every command line of one check (see createHeredocCloseIndex)
  * @returns {string}
  */
-function joinPosixLineContinuations(command, heredocs) {
+function joinPosixLineContinuations(command, heredocs, budget) {
   // The joined text is built from parts: reading the last character of a
   // string grown by `+=` copies it in V8, so a check per unquoted `#` cost
   // quadratic time on a long run of them.
@@ -386,11 +390,14 @@ function joinPosixLineContinuations(command, heredocs) {
   // Open `${...}`, `$[...]` and `a[...]`, where `<<` opens no body and a
   // parenthesis is pattern text. Each substitution has its own.
   let expansion = createExpansionTracker();
-  // Inside an unquoted or double-quoted backtick substitution.
+  // Inside an unquoted or double-quoted backtick substitution, and the quote
+  // open around it (`"` when it sits in a double-quoted string).
   let inBacktick = false;
+  let backtickQuote = null;
   // Without the substitution-aware reading only a `$(` inside double quotes
   // is followed, and a heredoc in it ends only at an exact line.
   const aware = heredocs && substitutionReadingOn();
+  let closeIndex = null;
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
     if (quote === "'") {
@@ -409,23 +416,34 @@ function joinPosixLineContinuations(command, heredocs) {
       }
       continue;
     }
-    if (aware && char === '`' && quote !== "'") {
-      // Text inside backticks opens no `$(` or `<(` here: bash ends an
-      // unclosed one with the backtick substitution, not the whole command.
-      inBacktick = !inBacktick;
+    if (aware && (char === '`' || inBacktick)) {
+      // Bash reads a backtick substitution, in a double-quoted string too,
+      // up to the next unescaped backtick, past quotes and `#`, deleting
+      // only backslash-newline (handled above). Its text opens no quote,
+      // comment, heredoc, `$(`, `<(` or expansion out here, so none can keep
+      // the closing backtick unseen, and an unclosed one ends with it.
+      if (char === '`') {
+        inBacktick = !inBacktick;
+        if (inBacktick) backtickQuote = quote;
+        quote = inBacktick ? null : backtickQuote;
+      } else if (char === '\n') {
+        pendingHeredocs = [];
+      }
+      append(char);
+      continue;
     }
     // A command substitution `$(`, or outside double quotes and arithmetic a
     // process substitution `<(` / `>(`, is a command of its own. `<<(` and
     // `>>(` are not, unless the first `<` or `>` is escaped.
     const opensSubstitution = !aware
       ? quote === '"' && char === '$' && command[index + 1] === '(' && command[index + 2] !== '('
-      : !inBacktick && command[index + 1] === '(' && (
+      : command[index + 1] === '(' && (
         (char === '$' && command[index + 2] !== '(' && (quote === '"' || quote === null))
         || ((char === '<' || char === '>') && quote === null && arithmeticDepth === 0
           && expansion.dollarDepth === 0
           && (lastJoined !== char || joinedLength === escapedEnd)));
     if (heredocs && opensSubstitution) {
-      substitutions.push({ parenDepth, arithmeticDepth, quote, expansion, inBacktick });
+      substitutions.push({ parenDepth, arithmeticDepth, quote, expansion });
       quote = null;
       parenDepth = 0;
       arithmeticDepth = 0;
@@ -435,13 +453,11 @@ function joinPosixLineContinuations(command, heredocs) {
       continue;
     }
     if (heredocs && quote === null) {
-      // Backtick text is a script of its own: an unclosed `${` there does not
-      // reach the enclosing substitution.
-      if (!inBacktick) expansion.step(command, index);
+      expansion.step(command, index);
       // Comment detection here does not depend on the expansion tracker: a
       // wrong tracker state must never let a comment's backslash join the
       // next line into it.
-      if (arithmeticDepth === 0 && !inBacktick && char === '#' && joinedLength !== escapedEnd
+      if (arithmeticDepth === 0 && char === '#' && joinedLength !== escapedEnd
         && (joinedLength === 0 || COMMENT_START_AFTER.includes(lastJoined))) {
         // A comment runs to the end of its line and is kept as written: its
         // quotes, parentheses, `<<` and trailing backslash are plain text
@@ -464,12 +480,12 @@ function joinPosixLineContinuations(command, heredocs) {
         continue;
       }
       if (substitutions.length && arithmeticDepth === 0
-        && (!aware || (expansion.dollarDepth === 0 && !inBacktick))
+        && (!aware || expansion.dollarDepth === 0)
         && (char === '(' || char === ')')) {
         if (char === ')' && parenDepth === 0) {
           // The substitution ends; the enclosing word goes on (a double-quoted
           // string goes on as one).
-          ({ parenDepth, arithmeticDepth, quote, expansion, inBacktick } = substitutions.pop());
+          ({ parenDepth, arithmeticDepth, quote, expansion } = substitutions.pop());
         } else {
           parenDepth += char === '(' ? 1 : -1;
         }
@@ -495,8 +511,12 @@ function joinPosixLineContinuations(command, heredocs) {
         continue;
       }
       if (char === '\n' && pendingHeredocs.length) {
-        const bodies = joinHeredocBodies(command, index + 1, pendingHeredocs,
-          aware && substitutions.length > 0 && !inBacktick);
+        const substitution = aware && substitutions.length > 0;
+        // The index answers first, so a body that never closes is not read.
+        closeIndex ||= createHeredocCloseIndex(command, budget);
+        const bodies = closeIndex.bodiesClose(index + 1, pendingHeredocs, { joined: true, substitution })
+          ? joinHeredocBodies(command, index + 1, pendingHeredocs, substitution)
+          : null;
         pendingHeredocs = [];
         if (bodies) {
           append('\n' + bodies.text);
@@ -550,8 +570,24 @@ function joinHeredocOperator(command, index) {
   let i = operatorEnd;
   let quote = null;
   let inWord = false;
+  // Length of the run of unquoted `$` right before `i`: after an odd run, a
+  // `'` opens ANSI-C quoting, where a backslash escapes the next character
+  // (`$'\''` is one quote), as readHeredocDelimiter reads it.
+  let dollarRun = 0;
   while (i < command.length) {
     const char = command[i];
+    if (quote === "$'") {
+      if (char === '\\' && i + 1 < command.length) {
+        rawIndex.push(i, i + 1);
+        text += command[i] + command[i + 1];
+        i += 2;
+        continue;
+      }
+      if (char === "'") quote = null;
+      rawIndex.push(i);
+      text += command[i++];
+      continue;
+    }
     if (quote === "'") {
       // Single-quoted text, newlines and backslashes included, is literal.
       if (char === "'") quote = null;
@@ -566,6 +602,7 @@ function joinHeredocOperator(command, index) {
         continue;
       }
       inWord = true;
+      dollarRun = 0;
       rawIndex.push(i, i + 1);
       text += command[i] + command[i + 1];
       i += 2;
@@ -580,7 +617,9 @@ function joinHeredocOperator(command, index) {
       if (HEREDOC_WORD_END.includes(char)) break;
     }
     inWord = true;
-    if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
+    if (!quote && char === "'" && dollarRun % 2 === 1) quote = "$'";
+    else if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
+    dollarRun = !quote && char === '$' ? dollarRun + 1 : 0;
     rawIndex.push(i);
     text += command[i++];
   }
@@ -655,19 +694,264 @@ function joinHeredocBodies(command, index, delimiters, substitution) {
 }
 
 /**
+ * Index the heredoc body lines of `command` so that whether bodies reach
+ * their closing lines is known without reading them. A body that never
+ * closes would otherwise be read to the end of the command for every `<<`
+ * that opens one, which is quadratic and can run past the hook timeout,
+ * and a timed-out hook lets the command run.
+ *
+ * Lines are read as joinHeredocBodies (`joined`, for an unquoted delimiter)
+ * or skipHeredocBodies (as written) reads them. Where a line ends does not
+ * depend on where reading started: a body starts after a newline, and a
+ * backslash run lies inside one physical line, so every reader pairs it the
+ * same way. A body that starts after a newline a backslash continues (`# \`
+ * on a comment line) starts inside an indexed joined line; that first line
+ * is compared from its start without being read whole. Each reading is built
+ * once, on first use.
+ *
+ * The lines that close a body inside a substitution without being its exact
+ * closing line (see inlineCloseLines) are indexed once per delimiter length,
+ * a pass over every line each time. That is quadratic in the worst case (a
+ * few thousand delimiter lengths over a million lines takes longer than the
+ * hook timeout), so those passes draw on a work budget, and past it the
+ * command is refused as uninspectable rather than read slowly.
+ * @param {string} command
+ * @param {{inlineCloseLines: number}} [budget] - Lines the inline passes may
+ *   still visit, shared by every index built for one check
+ * @returns {{ bodiesClose: (index: number, delimiters: Array<{word: string, quoted: boolean, dash: boolean}>, options?: {joined?: boolean, substitution?: boolean}) => boolean }}
+ */
+function createHeredocCloseIndex(command, budget = { inlineCloseLines: MAX_INLINE_CLOSE_LINE_VISITS }) {
+  const readings = new Map();
+  const reading = (joined) => {
+    if (!readings.has(joined)) readings.set(joined, indexHeredocLines(command, joined));
+    return readings.get(joined);
+  };
+  return {
+    /**
+     * Whether every body starting at `index` reaches its closing line, as
+     * joinHeredocBodies (`joined`) or skipHeredocBodies decides it: the
+     * former returns null exactly when this is false, and for the latter the
+     * last body then runs to the end of the command.
+     * @param {number} index - The character after the newline that ends the heredoc's command line
+     * @param {Array<{word: string, quoted: boolean, dash: boolean}>} delimiters - In the order the heredocs were opened
+     * @param {{joined?: boolean, substitution?: boolean}} [options] - `joined`:
+     *   join the lines of unquoted bodies; `substitution`: the heredocs were
+     *   opened inside a substitution, where a line that starts with the
+     *   delimiter and has a `)` after it ends the last body and fails an
+     *   earlier one
+     * @returns {boolean}
+     */
+    bodiesClose(index, delimiters, { joined = false, substitution = false } = {}) {
+      let at = index;
+      for (let d = 0; d < delimiters.length; d++) {
+        const delimiter = delimiters[d];
+        const last = d === delimiters.length - 1;
+        if (at >= command.length) return false;
+        const join = joined && !delimiter.quoted;
+        const lines = reading(join);
+        let line = lastAtOrBefore(lines.starts, at);
+        if (lines.starts[line] < at) {
+          const close = partialLineClose(command, at, lines, line, delimiter, join, substitution);
+          if (close === 'exact') {
+            at = lines.nexts[line];
+            continue;
+          }
+          if (close === 'inline') return last;
+          line++;
+        }
+        const exact = firstAtOrAfter((delimiter.dash ? lines.tabless : lines.exact).get(delimiter.word), line);
+        const inline = substitution ? firstAtOrAfter(inlineCloseLines(lines, delimiter, budget), line) : -1;
+        if (inline !== -1 && (exact === -1 || inline < exact)) return last;
+        if (exact === -1) return false;
+        at = lines.nexts[exact];
+      }
+      return true;
+    },
+    /**
+     * Whether the last line of the command, read as written, is the closing
+     * line of `delimiter`: heredocBodyClosed for a body that runs to the end.
+     * @param {{word: string, dash: boolean}} delimiter
+     * @returns {boolean}
+     */
+    lastLineCloses(delimiter) {
+      const { texts, exact, tabless } = reading(false);
+      const last = texts.length - 1;
+      const lines = (delimiter.dash ? tabless : exact).get(delimiter.word);
+      return lines !== undefined && lines[lines.length - 1] === last;
+    }
+  };
+}
+
+/**
+ * Read every heredoc body line of `command` from its start, as
+ * joinHeredocBodies (`joined`) or skipHeredocBodies reads them, and index
+ * line numbers by text, as written and with leading tabs stripped (`<<-`).
+ * @param {string} command
+ * @param {boolean} joined - Delete backslash-newline; `\\` is an escaped backslash
+ */
+function indexHeredocLines(command, joined) {
+  const starts = [];
+  const nexts = [];
+  const texts = [];
+  // Index in `command` of each line's last `)`, or -1.
+  const lastParens = [];
+  const exact = new Map();
+  const tabless = new Map();
+  const add = (map, key, line) => {
+    const list = map.get(key);
+    if (list) list.push(line);
+    else map.set(key, [line]);
+  };
+  for (let i = 0; i < command.length;) {
+    const start = i;
+    let text = '';
+    let from = i;
+    let lastParen = -1;
+    while (i < command.length && command[i] !== '\n') {
+      if (joined && command[i] === '\\' && i + 1 < command.length) {
+        if (continuationLength(command, i)) {
+          text += command.slice(from, i);
+          i += 2;
+          from = i;
+          continue;
+        }
+        if (command[i + 1] === '\\') {
+          i += 2;
+          continue;
+        }
+      }
+      if (command[i] === ')') lastParen = i;
+      i++;
+    }
+    text += command.slice(from, i);
+    const line = starts.length;
+    if (i < command.length) i++;
+    starts.push(start);
+    nexts.push(i);
+    texts.push(text);
+    lastParens.push(lastParen);
+    add(exact, text, line);
+    add(tabless, text.replace(/^\t+/, ''), line);
+  }
+  return { starts, nexts, texts, lastParens, exact, tabless, inline: new Map() };
+}
+
+/**
+ * Line numbers, ascending, of the lines that end a body inside a
+ * substitution without being its exact closing line: the line (without
+ * leading tabs under `<<-`) starts with the delimiter and has a `)` after
+ * it, so the delimiter is a prefix of its text before its last `)`. Built
+ * once per delimiter length and `<<-`, each build a pass over every line:
+ * with up to the square root of twice the command's length distinct lengths,
+ * that is O(n^1.5) in the command's length. Each pass is charged to
+ * `budget` before it runs, and an exhausted budget throws, which the check
+ * turns into a block.
+ * @param {{texts: string[], lastParens: number[], inline: Map<string, Map<string, number[]>>}} lines
+ * @param {{word: string, dash: boolean}} delimiter
+ * @param {{inlineCloseLines: number}} budget
+ * @returns {number[]|undefined}
+ */
+function inlineCloseLines(lines, delimiter, budget) {
+  const length = delimiter.word.length;
+  const key = (delimiter.dash ? 't' : 'x') + length;
+  let byPrefix = lines.inline.get(key);
+  if (!byPrefix) {
+    budget.inlineCloseLines -= lines.texts.length;
+    if (budget.inlineCloseLines < 0) {
+      throw new Error('the command has too many heredocs inside command substitutions, with delimiters of too many lengths, to be checked in time');
+    }
+    byPrefix = new Map();
+    for (let line = 0; line < lines.texts.length; line++) {
+      if (lines.lastParens[line] === -1) continue;
+      const text = delimiter.dash ? lines.texts[line].replace(/^\t+/, '') : lines.texts[line];
+      const paren = text.lastIndexOf(')');
+      if (paren < length) continue;
+      const prefix = text.slice(0, length);
+      const list = byPrefix.get(prefix);
+      if (list) list.push(line);
+      else byPrefix.set(prefix, [line]);
+    }
+    lines.inline.set(key, byPrefix);
+  }
+  return byPrefix.get(delimiter.word);
+}
+
+/**
+ * How the part of an indexed line from `at` (after a newline a backslash
+ * continued) ends a body: `exact` when it reads as the delimiter, `inline`
+ * when inside a substitution it starts with the delimiter and has a `)`
+ * after it, else null. It is read only as far as the delimiter, so a long
+ * joined line costs no more than the delimiter for each body starting in it.
+ * @returns {'exact'|'inline'|null}
+ */
+function partialLineClose(command, at, lines, line, delimiter, joined, substitution) {
+  const next = lines.nexts[line];
+  const end = command[next - 1] === '\n' ? next - 1 : next;
+  const word = delimiter.word;
+  let leading = delimiter.dash;
+  let matched = 0;
+  for (let i = at; i < end;) {
+    let piece = command[i];
+    if (joined && piece === '\\' && i + 1 < command.length) {
+      if (continuationLength(command, i)) {
+        i += 2;
+        continue;
+      }
+      if (command[i + 1] === '\\') piece = '\\\\';
+    }
+    for (const char of piece) {
+      if (leading && char === '\t') continue;
+      leading = false;
+      if (matched === word.length) return substitution && lines.lastParens[line] >= i ? 'inline' : null;
+      if (word[matched] !== char) return null;
+      matched++;
+    }
+    i += piece.length;
+  }
+  return matched === word.length ? 'exact' : null;
+}
+
+/** Index of the last entry of the ascending `values` at or before `target`, or -1. */
+function lastAtOrBefore(values, target) {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (values[mid] <= target) low = mid + 1;
+    else high = mid;
+  }
+  return low - 1;
+}
+
+/** The first entry of the ascending `values` at or after `target`, or -1. */
+function firstAtOrAfter(values, target) {
+  if (!values) return -1;
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (values[mid] < target) low = mid + 1;
+    else high = mid;
+  }
+  return low === values.length ? -1 : values[low];
+}
+
+/**
  * Rewrite a command line into the plain spelling the guards parse, without
  * changing which command it runs or which files it names.
  * @param {string} command
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
- * @param {{heredocs?: boolean}} [options] - `heredocs`: keep POSIX heredoc
- *   bodies the way the shell reads them (see joinPosixLineContinuations)
+ * @param {{heredocs?: boolean, budget?: {inlineCloseLines: number}}} [options] -
+ *   `heredocs`: keep POSIX heredoc bodies the way the shell reads them (see
+ *   joinPosixLineContinuations); `budget`: heredoc index work shared across
+ *   calls (see createHeredocCloseIndex)
  * @returns {string}
  */
 function normalizeShellCommand(command, dialect, options = {}) {
   if (typeof command !== 'string' || !command) return command;
   return dialect === SHELL_DIALECT_POWERSHELL
     ? normalizePowerShellCommand(command)
-    : joinPosixLineContinuations(command, options.heredocs === true);
+    : joinPosixLineContinuations(command, options.heredocs === true, options.budget);
 }
 
 /**
@@ -864,8 +1148,10 @@ function isBuildCommand(command, dialect) {
  * @returns {boolean}
  */
 function heredocBodyClosed(command, bodyEnd, delimiter) {
-  const text = command.slice(0, bodyEnd).replace(/\n$/, '');
-  const line = text.slice(text.lastIndexOf('\n') + 1);
+  // Only the last line is read, so the check costs its length, not the
+  // length of everything before it.
+  const end = bodyEnd > 0 && command[bodyEnd - 1] === '\n' ? bodyEnd - 1 : bodyEnd;
+  const line = command.slice(end > 0 ? command.lastIndexOf('\n', end - 1) + 1 : 0, end);
   return (delimiter.dash ? line.replace(/^\t+/, '') : line) === delimiter.word;
 }
 
@@ -938,6 +1224,12 @@ function splitCompoundCommand(command, dialect, options = {}) {
   // Index of the last escaped character: a `#` right after it is part of a
   // word, not a comment.
   let escapedIndex = -1;
+  let closeIndex = null;
+  // Inside an unquoted backtick substitution. Bash reads it up to the next
+  // unescaped backtick, past quotes and `#`, so its text opens no quote,
+  // comment, heredoc or expansion here; it still splits at separators,
+  // which only checks more of it.
+  let inBacktick = false;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (inComment && ch !== '\n') {
@@ -954,6 +1246,14 @@ function splitCompoundCommand(command, dialect, options = {}) {
       continue;
     }
     if (quoteChar) {
+      if (heredocs && quoteChar === '"' && ch === '`') {
+        // A backtick substitution in a double-quoted string runs to the next
+        // unescaped backtick; a `"` inside it does not close the string.
+        const end = readBacktickBody(command, i + 1).end;
+        add(command.slice(i, end));
+        i = end - 1;
+        continue;
+      }
       add(ch);
       if (ch === escape && quoteChar === '"' && i + 1 < command.length) {
         add(command[++i]);
@@ -967,20 +1267,26 @@ function splitCompoundCommand(command, dialect, options = {}) {
       escapedIndex = i;
       continue;
     }
-    if (heredocs) expansion.step(command, i);
-    if (comments && arithmeticDepth === 0 && expansion.depth === 0 && ch === '#'
+    if (heredocs && ch === '`') {
+      inBacktick = !inBacktick;
+      add(ch);
+      continue;
+    }
+    const opaque = heredocs && inBacktick;
+    if (heredocs && !opaque) expansion.step(command, i);
+    if (!opaque && comments && arithmeticDepth === 0 && expansion.depth === 0 && ch === '#'
       && escapedIndex !== i - 1
       && (currentLength === 0 || COMMENT_START_AFTER.includes(lastCurrent))) {
       inComment = true;
       add(ch);
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (!opaque && (ch === '"' || ch === "'")) {
       quoteChar = ch;
       add(ch);
       continue;
     }
-    if (heredocs && arithmeticDepth === 0 && ch === '(' && command[i + 1] === '(') {
+    if (!opaque && heredocs && arithmeticDepth === 0 && ch === '(' && command[i + 1] === '(') {
       arithmeticDepth = 2;
       add('((');
       i++;
@@ -997,7 +1303,7 @@ function splitCompoundCommand(command, dialect, options = {}) {
       i += 2;
       continue;
     }
-    if (heredocs && arithmeticDepth === 0 && expansion.depth === 0 && ch === '<' && command[i + 1] === '<') {
+    if (!opaque && heredocs && arithmeticDepth === 0 && expansion.depth === 0 && ch === '<' && command[i + 1] === '<') {
       const dash = command[i + 2] === '-';
       const heredoc = readHeredocDelimiter(command, i + (dash ? 3 : 2), dash);
       if (heredoc.word) pendingHeredocs.push(heredoc);
@@ -1007,12 +1313,20 @@ function splitCompoundCommand(command, dialect, options = {}) {
     }
     if (ch === '\n') {
       inComment = false;
+      // Inside backticks a pending body is not read: the lines split.
+      if (opaque) pendingHeredocs = [];
       if (pendingHeredocs.length) {
-        const bodyEnd = skipHeredocBodies(command, i + 1, pendingHeredocs);
+        // A body that never closes runs to the end of the command; the index
+        // tells so without reading the rest again for every `<<`.
+        closeIndex ||= createHeredocCloseIndex(command);
+        const lastHeredoc = pendingHeredocs[pendingHeredocs.length - 1];
+        const closes = closeIndex.bodiesClose(i + 1, pendingHeredocs);
+        const bodyEnd = closes ? skipHeredocBodies(command, i + 1, pendingHeredocs) : command.length;
         // A body that never reaches its closing line (`$((1<<2))` read as a
         // heredoc, or a missing delimiter) would hide every later line, so
         // only a closed body is kept attached; otherwise the lines split.
-        if (heredocBodyClosed(command, bodyEnd, pendingHeredocs[pendingHeredocs.length - 1])) {
+        // When one runs to the end, the last line of the command decides.
+        if (closes ? heredocBodyClosed(command, bodyEnd, lastHeredoc) : closeIndex.lastLineCloses(lastHeredoc)) {
           add(command.slice(i, bodyEnd));
           i = bodyEnd - 1;
         }
@@ -1352,6 +1666,13 @@ const MAX_EXECUTOR_UNWRAP_DEPTH = 8;
 // inspected and is blocked.
 const MAX_COLLECTED_COMMAND_CHARS = 4 * 1024 * 1024;
 
+// Heredoc body lines the inline-close passes of one check may visit (see
+// createHeredocCloseIndex). A heredoc in a substitution costs one pass over
+// the command's lines per distinct delimiter length, so a 300 KB commit
+// message costs a few thousand visits; past this budget, which takes well
+// under a second, the command is blocked as uninspectable.
+const MAX_INLINE_CLOSE_LINE_VISITS = 8 * 1000 * 1000;
+
 const ENV_SPLIT_BLANKS = ' \t\n\r\f\v';
 const ENV_SPLIT_ESCAPES = Object.freeze({ f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' });
 
@@ -1558,12 +1879,17 @@ function envSplitCommandLines(subCommand, dialect) {
  * @param {string} dialect - Syntax of the shell that runs `command`
  * @param {Array<{command: string, dialect: string, subCommands: string[], uninspectable?: boolean}>} lines - Appended to
  * @param {number} depth - Nesting depth of `command`
- * @param {{chars: number, seen: Set<string>}} [budget] - Characters and lines collected so far, shared by every line
+ * @param {{chars: number, seen: Set<string>, inlineCloseLines: number}} [budget] - Characters and lines
+ *   collected so far, and heredoc index work left, shared by every line
  * @param {number} [executorLevel] - Shell executors already unwrapped around `command`
  */
-function collectCommandLines(command, dialect, lines, depth, budget = { chars: 0, seen: new Set() }, executorLevel = 0) {
+function collectCommandLines(
+  command, dialect, lines, depth,
+  budget = { chars: 0, seen: new Set(), inlineCloseLines: MAX_INLINE_CLOSE_LINE_VISITS },
+  executorLevel = 0
+) {
   let lineDialect = dialect;
-  let normalized = normalizeShellCommand(command, lineDialect, { heredocs: true });
+  let normalized = normalizeShellCommand(command, lineDialect, { heredocs: true, budget });
   // Other readings of the same command, each collected as well (fail closed).
   const alternates = [];
   // Unwrap nested executors (`bash -c "sh -c '...'"`) the way the shells run
@@ -1610,7 +1936,7 @@ function collectCommandLines(command, dialect, lines, depth, budget = { chars: 0
       }
     }
     lineDialect = unwrapped.dialect;
-    normalized = normalizeShellCommand(body, lineDialect, { heredocs: true });
+    normalized = normalizeShellCommand(body, lineDialect, { heredocs: true, budget });
   }
   for (const alternate of alternates) {
     collectCommandLines(alternate.body, alternate.dialect, lines, depth, budget, alternate.level);
@@ -1795,9 +2121,23 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
   // BUILD_COMMAND_PATTERN has no end anchor and would match the prefix of
   // "npm run build && cat dist/file.js".
   let commandLines = null;
+  const unmodelledBefore = unmodelledHeredocs();
   if (typeof toolInput.command === 'string' && toolInput.command) {
     commandLines = [];
-    collectCommandLines(toolInput.command, shellDialect(toolName), commandLines, 0);
+    try {
+      collectCommandLines(toolInput.command, shellDialect(toolName), commandLines, 0);
+    } catch (error) {
+      // Fail closed: an error here must not reach the hook's outer
+      // allow-on-error catch and let the whole command through.
+      return {
+        blocked: true,
+        uninspectable: true,
+        path: toolInput.command.slice(0, 200),
+        reason: `Command could not be checked against the ignore patterns (${error && error.message ? error.message : String(error)})`,
+        nextStep: 'split the command into smaller commands, then run them again.'
+      };
+    }
+    if (unmodelledHeredocs() !== unmodelledBefore) return unmodelledHeredocBlock(toolInput.command);
     const uninspectable = commandLines.find(line => line.uninspectable);
     if (uninspectable) {
       // Fail closed: past the nesting or size cap a command cannot be inspected.
@@ -1944,8 +2284,31 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
     }
   }
 
+  // Reading the paths may have read heredocs the command lines did not.
+  if (unmodelledHeredocs() !== unmodelledBefore) {
+    return { ...unmodelledHeredocBlock(toolInput.command || ''), configPath, ...diagnostics };
+  }
+
   // All paths allowed
   return { blocked: false, ...diagnostics };
+}
+
+/**
+ * The block for a command with a heredoc whose closing line bash finds in a
+ * way this checker does not model (see readHeredocDelimiter): its body may
+ * end on a different line than read here, and a line read as body text may
+ * be a command bash runs.
+ * @param {string} command
+ * @returns {object}
+ */
+function unmodelledHeredocBlock(command) {
+  return {
+    blocked: true,
+    uninspectable: true,
+    path: command.slice(0, 200),
+    reason: 'The command has a heredoc delimiter whose closing line cannot be determined (an empty quoted word, an ANSI-C escape that is not plain ASCII, or a tab at the start of a <<- word)',
+    nextStep: 'use a plain delimiter word such as EOF or \'EOF\', then run the command again.'
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

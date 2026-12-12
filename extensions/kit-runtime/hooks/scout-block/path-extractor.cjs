@@ -424,9 +424,12 @@ function withBaseSubstitutionReading(fn) {
  * comment is text).
  * @param {string} source
  * @param {number} start
+ * @param {boolean} [powershell] - A backtick escapes the next character
+ *   and a backslash is plain text; in a POSIX shell a backtick starts a
+ *   substitution and a backslash escapes
  * @returns {{ inner: string, end: number }} end is the index after `)`
  */
-function readParenBody(source, start) {
+function readParenBody(source, start, powershell = false) {
   const aware = substitutionReading;
   let depth = 1;
   let pendingHeredocs = [];
@@ -442,9 +445,9 @@ function readParenBody(source, start) {
   let escaped = -1;
   for (let i = start; i < source.length; i++) {
     const char = source[i];
-    if (char === '\\') {
+    if (char === '\\' && !powershell) {
       // An escaped character is part of a word: `\#` starts no comment and
-      // `\)` closes nothing.
+      // `\)` closes nothing. A PowerShell backslash is a plain character.
       escaped = ++i;
       continue;
     }
@@ -459,10 +462,13 @@ function readParenBody(source, start) {
       continue;
     }
     expansion.step(source, i);
-    if (char === '`') {
+    if (char === '`' && powershell) {
+      // A PowerShell backtick escapes the next character.
+      i++;
+    } else if (char === '`') {
       // A backtick substitution's text, a `#` or `)` in it included, is its own.
-      const close = source.indexOf('`', i + 1);
-      if (close !== -1) i = close;
+      const body = readBacktickBody(source, i + 1);
+      if (body.closed) i = body.end - 1;
     } else if (expansion.depth === 0 && escaped !== i - 1 && startsPosixComment(source, i)) {
       const newline = source.indexOf('\n', i);
       // Stop before the newline so a heredoc opened earlier on the line
@@ -480,7 +486,15 @@ function readParenBody(source, start) {
     } else if (char === '"') {
       i++;
       while (i < source.length && source[i] !== '"') {
-        if (source[i] === '\\' || source[i] === '`') i++;
+        if (source[i] === '`' && !powershell) {
+          // A POSIX backtick substitution runs to its closing backtick, past
+          // any `"` inside it (`"`echo "a"`"`), as bash reads it. Only the
+          // end is used, which `\"` never moves.
+          const body = readBacktickBody(source, i + 1);
+          if (body.closed) i = body.end - 1;
+        } else if ((source[i] === '\\' && !powershell) || source[i] === '`') {
+          i++;
+        }
         i++;
       }
     } else if (aware && char === '$' && source[i + 1] === '(' && source[i + 2] !== '(') {
@@ -497,6 +511,38 @@ function readParenBody(source, start) {
     }
   }
   return { inner: splitInner(source, start, source.length, splits), end: source.length };
+}
+
+/**
+ * Read a backtick substitution's body starting just after the opening
+ * backtick, as bash does: the first unescaped backtick closes it, and a
+ * backslash before `$`, a backtick or another backslash is removed, so
+ * `` `echo \`ls dist\`` `` runs `echo `ls dist``. A backslash-newline is
+ * deleted. In a double-quoted string a backslash before `"` is removed too
+ * (`"`echo \"a\"`"` prints `a`), except inside `"${...}"`, where bash keeps
+ * it; callers that cannot tell check both readings.
+ * @param {string} source
+ * @param {number} start
+ * @param {boolean} [inDoubleQuote] - The substitution sits in a double-quoted string
+ * @returns {{ inner: string, end: number, closed: boolean }} end is the index
+ *   after the closing backtick, or the source length when it is unclosed
+ */
+function readBacktickBody(source, start, inDoubleQuote = false) {
+  const escapable = inDoubleQuote ? '$`\\\n"' : '$`\\\n';
+  let inner = '';
+  let from = start;
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
+    if (char === '`') return { inner: inner + source.slice(from, i), end: i + 1, closed: true };
+    if (char === '\\' && i + 1 < source.length) {
+      if (escapable.includes(source[i + 1])) {
+        inner += source.slice(from, i) + (source[i + 1] === '\n' ? '' : source[i + 1]);
+        from = i + 2;
+      }
+      i++;
+    }
+  }
+  return { inner: inner + source.slice(from), end: source.length, closed: false };
 }
 
 /**
@@ -521,26 +567,146 @@ function splitInner(source, start, end, splits) {
   return inner + source.slice(from, end);
 }
 
+const ANSI_C_ESCAPES = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+
+/**
+ * Read the text of a `$'...'` word from just after its opening quote, with
+ * its backslash escapes decoded as bash decodes them: `\cX` is the control
+ * character of X (`\c?` is 0x7f, `\c\\` the control character of a
+ * backslash), and `\u` / `\U` take up to 4 / 8 hex digits. Only escapes that
+ * give a plain ASCII character are decoded; for any other (a code point
+ * above 0x7f, `\c` before a non-ASCII character, a NUL, or a byte bash
+ * stores escaped, 0x01 or 0x7f) the text bash compares is not modelled, and
+ * `exact` is false. An unknown escape, and `\u`, `\U` or `\x` without a
+ * digit, keeps its backslash; so does a `\c` that ends the word.
+ * @param {string} source
+ * @param {number} start
+ * @returns {{text: string, end: number, exact: boolean}} end is the index after the closing quote
+ */
+function readAnsiCQuoted(source, start) {
+  let text = '';
+  let exact = true;
+  let i = start;
+  const plain = code => {
+    if (code < 0x02 || code > 0x7e) exact = false;
+    else text += String.fromCharCode(code);
+  };
+  const raw = char => {
+    const code = char.charCodeAt(0);
+    if (code === 0x01 || code === 0x7f) exact = false;
+    text += char;
+  };
+  while (i < source.length && source[i] !== "'") {
+    if (source[i] !== '\\' || i + 1 >= source.length) {
+      raw(source[i++]);
+      continue;
+    }
+    const kind = source[i + 1];
+    let digits;
+    if (Object.hasOwn(ANSI_C_ESCAPES, kind)) {
+      text += ANSI_C_ESCAPES[kind];
+      i += 2;
+    } else if ((digits = /^[0-7]{1,3}/.exec(source.slice(i + 1, i + 4)))) {
+      plain(parseInt(digits[0], 8));
+      i += 1 + digits[0].length;
+    } else if (kind === 'x' && (digits = /^[0-9a-fA-F]{1,2}/.exec(source.slice(i + 2, i + 4)))) {
+      plain(parseInt(digits[0], 16));
+      i += 2 + digits[0].length;
+    } else if ((kind === 'u' || kind === 'U')
+      && (digits = (kind === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(source.slice(i + 2, i + 10)))) {
+      plain(parseInt(digits[0], 16));
+      i += 2 + digits[0].length;
+    } else if (kind === 'c') {
+      const target = source[i + 2];
+      if (target === undefined || target === "'") {
+        // Nothing to control: bash keeps `\c` as written.
+        text += '\\c';
+        i += 2;
+      } else if (target.charCodeAt(0) > 0x7f) {
+        // Bash controls the first byte of the character's encoding.
+        exact = false;
+        i += 2;
+      } else {
+        plain(target === '?' ? 0x7f : target.charCodeAt(0) & 0x1f);
+        i += 3;
+        if (target === '\\') {
+          // `\c\\` is one control character. A lone `\c\` still escapes the
+          // next character for the quote scan, so a `'` there is text.
+          if (source[i] === '\\') i++;
+          else if (i < source.length) raw(source[i++]);
+        }
+      }
+    } else {
+      text += '\\';
+      i++;
+    }
+  }
+  return { text, end: Math.min(i + 1, source.length), exact };
+}
+
+// Heredoc delimiters read so far whose closing line bash finds in a way not
+// modelled here (see readHeredocDelimiter). Reading a delimiter never
+// decrements it, so a checker that compares the count before and after
+// reading a command learns whether the command has such a heredoc.
+let unmodelledHeredocCount = 0;
+
+/**
+ * @returns {number} How many unmodelled heredoc delimiters have been read
+ */
+function unmodelledHeredocs() {
+  return unmodelledHeredocCount;
+}
+
 /**
  * Read the delimiter word of a heredoc, starting just after `<<` or `<<-`.
  * Single quotes, double quotes and backslashes are removed from the word,
  * and any of them marks the delimiter as quoted (`<<'E'`, `<<"E"`, `<<\\E`,
- * `<<E"X"`). ANSI-C `$'E'` and locale `$"E"` quoting are not handled.
+ * `<<E"X"`), as do ANSI-C `$'E'` (decoded, so `<<$'E'` ends at `E`) and
+ * locale `$"E"` quoting (whose `$` is dropped).
+ *
+ * Some delimiters close on lines this reader does not model, and their
+ * result has `unmodelled` set: an ANSI-C escape bash stores escaped or as
+ * a multibyte character, a raw 0x01 or 0x7f in a quoted word, an empty
+ * quoted word (bash closes it at an empty line, and inside a substitution
+ * at any line with a `)`), and under `<<-` a word that starts with a tab
+ * (bash also compares each line before stripping its tabs). Their word is
+ * returned empty, except that a `<<-` word keeps its text; either way the
+ * body is not read the way bash reads it, so a caller that must not miss a
+ * command treats an unmodelled delimiter as a command it cannot inspect
+ * (see unmodelledHeredocs).
  * @param {string} source
  * @param {number} start
  * @param {boolean} dash - `<<-`: leading tabs are stripped from body lines
- * @returns {{ word: string, quoted: boolean, dash: boolean, end: number }}
+ * @returns {{ word: string, quoted: boolean, dash: boolean, end: number, unmodelled: boolean }}
  */
 function readHeredocDelimiter(source, start, dash) {
   let i = start;
   while (source[i] === ' ' || source[i] === '\t') i++;
   let word = '';
   let quoted = false;
+  // False once the word holds text whose bash form is not modelled.
+  let exact = true;
   // Like the shell, only a space, tab or newline ends the word (a carriage
   // return is part of it), and quoted blanks or operators stay in it.
   while (i < source.length && !' \t\n'.includes(source[i]) && !OPERATOR_CHARS.includes(source[i])) {
     const char = source[i];
-    if (char === "'") {
+    let run = 0;
+    if (char === '$') while (source[i + run] === '$') run++;
+    if (run % 2 === 1 && source[i + run] === "'") {
+      // `$$` before the quote is the text `$$`; the last `$` opens `$'...'`.
+      quoted = true;
+      const ansi = readAnsiCQuoted(source, i + run + 1);
+      word += '$'.repeat(run - 1) + ansi.text;
+      exact &&= ansi.exact;
+      i = ansi.end;
+    } else if (run % 2 === 1 && source[i + run] === '"') {
+      // The `$` of a locale-translated `$"..."` is dropped; the quote is read next.
+      word += '$'.repeat(run - 1);
+      i += run;
+    } else if (run) {
+      word += '$'.repeat(run);
+      i += run;
+    } else if (char === "'") {
       quoted = true;
       const close = source.indexOf("'", i + 1);
       const end = close === -1 ? source.length : close;
@@ -563,7 +729,12 @@ function readHeredocDelimiter(source, start, dash) {
       i++;
     }
   }
-  return { word, quoted, dash, end: Math.min(i, source.length) };
+  // Bash stores a raw 0x01 or 0x7f of a quoted word behind its escape byte,
+  // so the body closes on a line this comparison never matches.
+  if (quoted && /[\x01\x7f]/.test(word)) exact = false;
+  const unmodelled = !exact || (quoted && word === '') || (dash && word[0] === '\t');
+  if (unmodelled) unmodelledHeredocCount++;
+  return { word: exact ? word : '', quoted, dash, end: Math.min(i, source.length), unmodelled };
 }
 
 /**
@@ -638,9 +809,9 @@ function collectHeredocSubstitutions(body, substitutions) {
       substitutions.push(inner.inner);
       i = inner.end;
     } else if (char === '`') {
-      const close = body.indexOf('`', i + 1);
-      substitutions.push(body.slice(i + 1, close === -1 ? body.length : close));
-      i = close === -1 ? body.length : close + 1;
+      const inner = readBacktickBody(body, i + 1);
+      substitutions.push(inner.inner);
+      i = inner.end;
     } else {
       i++;
     }
@@ -751,7 +922,7 @@ function parameterExpansionSpan(source, start, powershell = false) {
       if (close === -1) return { unterminated: true };
       i = close + 1;
     } else if (char === '$' && source[i + 1] === '(') {
-      const body = readParenBody(source, i + 2);
+      const body = readParenBody(source, i + 2, powershell);
       if (body.end !== i + 3 + body.inner.length) return { unterminated: true };
       i = body.end;
     } else if (char === '$' && source[i + 1] === '{') {
@@ -1050,13 +1221,17 @@ function tokenizeShell(command, powershell) {
           add(after, i);
           i += 2;
         } else if (inner === '$' && after === '(') {
-          const body = readParenBody(command, i + 2);
+          const body = readParenBody(command, i + 2, powershell);
           substitutions.push(body.inner);
           i = body.end;
         } else if (!powershell && inner === '`') {
-          const close = command.indexOf('`', i + 1);
-          substitutions.push(command.slice(i + 1, close === -1 ? command.length : close));
-          i = close === -1 ? command.length : close + 1;
+          // Bash removes the backslash of `\"` in a double-quoted backtick
+          // body but keeps it inside `"${...}"`; both readings are checked.
+          const body = readBacktickBody(command, i + 1, true);
+          const kept = readBacktickBody(command, i + 1).inner;
+          substitutions.push(body.inner);
+          if (kept !== body.inner) substitutions.push(kept);
+          i = body.end;
         } else {
           const pairEnd = inner === '$' ? readDollar(i, true) : -1;
           if (pairEnd !== -1) {
@@ -1070,9 +1245,13 @@ function tokenizeShell(command, powershell) {
       i++;
       continue;
     }
+    // An unquoted POSIX command substitution yields unknown text, read as
+    // empty: bash drops a word that expands to nothing, so the next word may
+    // be the command (`` `true` ls dist `` runs `ls dist`). Each reading of
+    // the word (see expansionReading) leaves the substitution out.
     if (char === '$' && next === '(') {
-      begin();
-      const body = readParenBody(command, i + 2);
+      begin().expanded ||= !powershell;
+      const body = readParenBody(command, i + 2, powershell);
       substitutions.push(body.inner);
       i = body.end;
       continue;
@@ -1082,10 +1261,10 @@ function tokenizeShell(command, powershell) {
         add(next === undefined ? '' : next, i);
         i += 2;
       } else {
-        begin();
-        const close = command.indexOf('`', i + 1);
-        substitutions.push(command.slice(i + 1, close === -1 ? command.length : close));
-        i = close === -1 ? command.length : close + 1;
+        begin().expanded = true;
+        const body = readBacktickBody(command, i + 1);
+        substitutions.push(body.inner);
+        i = body.end;
       }
       continue;
     }
@@ -1924,10 +2103,12 @@ module.exports = {
   isBlockedDirName,
   normalizeExtractedPath,
   readHeredocDelimiter,
+  unmodelledHeredocs,
   skipHeredocBodies,
   substitutionReadingOn,
   withBaseSubstitutionReading,
   collectHeredocSubstitutions,
+  readBacktickBody,
   createExpansionTracker,
   startsPosixComment,
   COMMENT_START_AFTER,
