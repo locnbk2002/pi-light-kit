@@ -19,17 +19,22 @@ const {
   createTestOperandState,
   testOperandPaths,
   readHeredocDelimiter,
+  heredocWordSpanEnd,
+  readParenBody,
+  oddDollarRun,
+  closesArithmetic,
   unmodelledHeredocs,
   skipHeredocBodies,
   substitutionReadingOn,
   withBaseSubstitutionReading,
   tokenizeShell,
+  opensAnsiCQuote,
   createExpansionTracker,
   readBacktickBody,
   COMMENT_START_AFTER
 } = require('../scout-block/path-extractor.cjs');
 const { detectBroadPatternIssue } = require('../scout-block/broad-pattern-detector.cjs');
-const { unescapeShellWord } = require('./command-wrappers.cjs');
+const { unescapeShellWord, commandWordIndex } = require('./command-wrappers.cjs');
 
 // ═══════════════════════════════════════════════════════════════════════════
 // COMMAND PATTERNS
@@ -67,7 +72,12 @@ const POSIX_PATTERNS = {
   build: /^(npm|pnpm|yarn|bun)[ \t]+([^ \t]+[ \t]+)*(run[ \t]+)?(build|test|lint|dev|start|install|ci|add|remove|update|publish|pack|init|create|exec)/,
   tool: TOOL_COMMAND_PATTERN,
   venvCreation: /^(python3?|py)[ \t]+(-[\w.]+[ \t]+)*-m[ \t]+venv[ \t]+|^uv[ \t]+venv([ \t]|$)|^virtualenv[ \t]+/,
-  envAssignment: /^(\w+=[^ \t]+[ \t]+)+/,
+  // A quoted value keeps its blanks (`FOO='x npm run build' cat a` runs
+  // `cat`), so a quote runs to its closing quote. A value with a
+  // substitution, a backtick, `${`, `$[`, ANSI-C `$'...'` or an unquoted `(`
+  // is not read here (a quote inside `$( )` does not end the outer string),
+  // so no prefix is stripped and the line is checked as written.
+  envAssignment: /^(\w+=(?:'[^']*'|"(?:\\[^`]|[^"\\$`]|\$(?![({[]))*"|\\[^`]|[^ \t'"\\$`()]|\$(?![({['"]))+[ \t]+)+/,
   wrapper: /^(sudo|env|nice|nohup|time|timeout)[ \t]+/
 };
 
@@ -239,20 +249,67 @@ function quoteHereStringBody(quote, body) {
  * become ASCII quotes, here-strings become quoted strings, a backtick line
  * continuation becomes a space, a Unicode dash that starts a word becomes `-`,
  * and the escape sequences of double-quoted strings (`` `n ``, `` `u{2e} ``)
- * are decoded.
+ * are decoded. A block comment becomes a blank; its text, with the
+ * characters that could open a string, group or variable or join two lines
+ * blanked, is appended to `comments` when given, for the caller to check as
+ * lines of their own.
  * @param {string} command
+ * @param {string[]} [comments]
  * @returns {string}
  */
-function normalizePowerShellCommand(command) {
+function normalizePowerShellCommand(command, comments) {
   let source = '';
   for (const char of command) {
     if (POWERSHELL_SINGLE_QUOTES.includes(char)) source += "'";
     else if (POWERSHELL_DOUBLE_QUOTES.includes(char)) source += '"';
     else source += char;
   }
-  const state = { normalized: '', quote: null };
+  const state = { normalized: '', quote: null, outer: [], depth: 0, bracesUnclosed: false, comments: [] };
   normalizePowerShellText(source, state, createHereStringCloserFinder(source));
+  if (comments) {
+    for (const comment of state.comments) comments.push(comment.replace(POWERSHELL_BLOCK_COMMENT_SYNTAX, ' '));
+  }
   return state.normalized;
+}
+
+// Characters before which a PowerShell `#` starts a new token, so a comment.
+// After `=`, `:` (`-Name:#`) or a closing quote PowerShell may start one too;
+// there the comment is also read this way, which keeps its words checked.
+const POWERSHELL_COMMENT_AFTER = /[\s\u0085;,|&(){}=:'"]/;
+// Characters with syntax inside a PowerShell line comment or `--%` text,
+// blanked there so they open no string, group or variable for the lexers.
+const POWERSHELL_COMMENT_SYNTAX = /['"`$(){}@<>]/g;
+// Characters blanked in a block comment's text, which is checked as lines of
+// its own: line-comment syntax and `#`.
+const POWERSHELL_BLOCK_COMMENT_SYNTAX = /['"`$(){}@<>#\u0085]/g;
+// Drives of `${drive:name}` that are not files (`${env:PATH}`, `${script:x}`).
+const POWERSHELL_NON_FILE_DRIVES = new Set([
+  'env', 'variable', 'function', 'alias', 'global', 'script', 'local', 'private', 'using', 'workflow'
+]);
+
+/**
+ * Read a PowerShell braced variable `${...}` starting at its `$`. The name is
+ * literal up to the first unescaped `}` (quotes in it open nothing). A name
+ * with a drive (`${c:node_modules/x.js}`) reads that item, so it is
+ * rewritten as the equivalent `$(Get-Content '...')` for the lexers to check;
+ * any other name has its quotes blanked.
+ * @param {string} source
+ * @param {number} start - Index of the `$`
+ * @returns {{text: string, end: number}|null} end is the index after `}`
+ */
+function readPowerShellBracedVariable(source, start) {
+  let name = '';
+  let i = start + 2;
+  while (i < source.length && source[i] !== '}') {
+    if (source[i] === '`' && i + 1 < source.length) i++;
+    name += source[i++];
+  }
+  if (i >= source.length) return null;
+  const drive = /^([A-Za-z]\w*):(.+)$/s.exec(name);
+  if (drive && !POWERSHELL_NON_FILE_DRIVES.has(drive[1].toLowerCase())) {
+    return { text: `$(Get-Content '${drive[2].replace(/'/g, "''")}')`, end: i + 1 };
+  }
+  return { text: `\${${name.replace(/['"`]/g, '_')}}`, end: i + 1 };
 }
 
 /**
@@ -272,6 +329,27 @@ function normalizePowerShellText(source, state, findCloser) {
     if (state.quote === "'") {
       state.normalized += char;
       if (char === "'") state.quote = null;
+      continue;
+    }
+    if (char === '$' && source[index + 1] === '{' && findCloser && !state.bracesUnclosed) {
+      // A braced variable name is literal text in code and in "...". Once
+      // one has no `}`, no later one has either: none is read again.
+      const braced = readPowerShellBracedVariable(source, index);
+      if (!braced) state.bracesUnclosed = true;
+      if (braced) {
+        state.normalized += braced.text;
+        index = braced.end - 1;
+        continue;
+      }
+    }
+    if (state.quote === '"' && char === '$' && source[index + 1] === '(' && findCloser) {
+      // A subexpression in "..." is script, with its own quotes and
+      // comments, up to its matching `)`.
+      state.outer.push(state.depth);
+      state.quote = null;
+      state.depth = 0;
+      state.normalized += '$(';
+      index++;
       continue;
     }
     if (state.quote === '"') {
@@ -320,6 +398,47 @@ function normalizePowerShellText(source, state, findCloser) {
     if (char === "'" || char === '"') {
       state.quote = char;
       state.normalized += char;
+      continue;
+    }
+    if (findCloser && state.outer.length && (char === '(' || char === ')')) {
+      if (char === '(') {
+        state.depth++;
+      } else if (state.depth > 0) {
+        state.depth--;
+      } else {
+        // The `)` that ends a subexpression: back inside "...".
+        state.depth = state.outer.pop();
+        state.quote = '"';
+      }
+      state.normalized += char;
+      continue;
+    }
+    if (findCloser && char === '<' && source[index + 1] === '#') {
+      // A block comment runs nothing and ends no statement, so it reads as a
+      // blank here. Its text is kept for scout-block to check as lines of
+      // its own (see collectCommandLines), so a path named there is still
+      // checked, and so is the text after a `<#` that PowerShell may read
+      // inside a word (`a<#x ; gc y #>`).
+      const close = source.indexOf('#>', index + 2);
+      state.comments.push(source.slice(index + 2, close === -1 ? source.length : close));
+      state.normalized += ' ';
+      index = close === -1 ? source.length - 1 : close + 1;
+      continue;
+    }
+    const tokenStart = index === 0 || POWERSHELL_COMMENT_AFTER.test(source[index - 1]);
+    if (findCloser && tokenStart && (char === '#' || (source.startsWith('--%', index) && /^[\s\u0085]?$/.test(source[index + 3] || '')))) {
+      // A line comment, or the literal text after the stop-parsing token
+      // `--%` (to the line end or a pipe): its quotes, groups and variables
+      // are text. Its words are kept, so a path named there is still checked.
+      let end = index;
+      while (end < source.length && source[end] !== '\n' && source[end] !== '\r' && (char === '#' || source[end] !== '|')) end++;
+      state.normalized += source.slice(index, end).replace(POWERSHELL_COMMENT_SYNTAX, ' ');
+      index = end - 1;
+      continue;
+    }
+    if (char === '\u0085') {
+      // NEL separates words in PowerShell (JavaScript's \s leaves it out).
+      state.normalized += ' ';
       continue;
     }
     if (char === '\r' && source[index + 1] !== '\n') {
@@ -405,6 +524,17 @@ function joinPosixLineContinuations(command, heredocs, budget) {
       if (char === "'") quote = null;
       continue;
     }
+    if (quote === "$'") {
+      // ANSI-C quoting: a backslash escapes the next character, so `$'\''`
+      // is one quote, and a backslash-newline inside it is kept.
+      if (char === '\\' && index + 1 < command.length) {
+        append(char + command[++index]);
+      } else {
+        append(char);
+        if (char === "'") quote = null;
+      }
+      continue;
+    }
     if (char === '\\' && index + 1 < command.length) {
       const continuation = continuationLength(command, index);
       if (continuation) {
@@ -435,10 +565,14 @@ function joinPosixLineContinuations(command, heredocs, budget) {
     // A command substitution `$(`, or outside double quotes and arithmetic a
     // process substitution `<(` / `>(`, is a command of its own. `<<(` and
     // `>>(` are not, unless the first `<` or `>` is escaped.
+    // A `$` that ends an even run of `$` follows the PID `$$`, so `"$$("` is
+    // text. `$((` is arithmetic only when bash finds its closing `))`.
     const opensSubstitution = !aware
       ? quote === '"' && char === '$' && command[index + 1] === '(' && command[index + 2] !== '('
+        && oddDollarRun(command, index)
       : command[index + 1] === '(' && (
-        (char === '$' && command[index + 2] !== '(' && (quote === '"' || quote === null))
+        (char === '$' && (command[index + 2] !== '(' || !closesArithmetic(command, index + 3))
+          && (quote === '"' || quote === null) && oddDollarRun(command, index))
         || ((char === '<' || char === '>') && quote === null && arithmeticDepth === 0
           && expansion.dollarDepth === 0
           && (lastJoined !== char || joinedLength === escapedEnd)));
@@ -468,10 +602,13 @@ function joinPosixLineContinuations(command, heredocs, budget) {
         index = stop - 1;
         continue;
       }
-      if (arithmeticDepth === 0 && char === '(' && command[index + 1] === '(') {
+      // The shell deletes backslash-newline before it reads an operator, so
+      // `(\<newline>(` is `((` and `<\<newline><<` is `<<<`.
+      const afterChar = char === '(' || char === '<' ? pastContinuations(command, index + 1) : index + 1;
+      if (arithmeticDepth === 0 && char === '(' && command[afterChar] === '(') {
         arithmeticDepth = 2;
         append('((');
-        index++;
+        index = afterChar;
         continue;
       }
       if (arithmeticDepth > 0 && (char === '(' || char === ')')) {
@@ -492,10 +629,11 @@ function joinPosixLineContinuations(command, heredocs, budget) {
         append(char);
         continue;
       }
-      if (char === '<' && command.startsWith('<<<', index)) {
+      const thirdChar = char === '<' && command[afterChar] === '<' ? pastContinuations(command, afterChar + 1) : -1;
+      if (thirdChar !== -1 && command[thirdChar] === '<') {
         // A here-string: its word is on the same line and opens no body.
         append('<<<');
-        index += 2;
+        index = thirdChar;
         continue;
       }
       if (arithmeticDepth === 0 && expansion.depth === 0 && char === '<' && command[index + 1] === '<') {
@@ -525,16 +663,29 @@ function joinPosixLineContinuations(command, heredocs, budget) {
         }
       }
     }
-    if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
+    if (char === "'" && quote === null && opensAnsiCQuote(command, index)) quote = "$'";
+    else if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
     append(char);
   }
   return parts.join('');
 }
 
 /**
+ * The index of the first character at or after `index` that is not part of
+ * a backslash-newline the shell deletes.
+ * @param {string} command
+ * @param {number} index
+ * @returns {number}
+ */
+function pastContinuations(command, index) {
+  let i = index;
+  while (command[i] === '\\' && continuationLength(command, i)) i += 2;
+  return i;
+}
+
+/**
  * Length of the newline that makes the backslash at `index` a line
- * continuation (1 for LF), or 0. Checked in place, so scanning a long command
- * stays linear.
+ * continuation (1 for LF), or 0.
  * @param {string} command
  * @param {number} index - Index of a backslash
  * @returns {number}
@@ -617,6 +768,18 @@ function joinHeredocOperator(command, index) {
       if (HEREDOC_WORD_END.includes(char)) break;
     }
     inWord = true;
+    // A substitution or expansion in the word stays in it, blanks and quotes
+    // included (see heredocWordSpanEnd).
+    const spanEnd = quote ? -1
+      : char === '`' ? heredocWordSpanEnd(command, i)
+        : char === '$' && dollarRun % 2 === 0 ? heredocWordSpanEnd(command, i) : -1;
+    if (spanEnd !== -1) {
+      for (let k = i; k < spanEnd; k++) rawIndex.push(k);
+      text += command.slice(i, spanEnd);
+      i = spanEnd;
+      dollarRun = 0;
+      continue;
+    }
     if (!quote && char === "'" && dollarRun % 2 === 1) quote = "$'";
     else if (char === '"' || char === "'") quote = quote === char ? null : (quote || char);
     dollarRun = !quote && char === '$' ? dollarRun + 1 : 0;
@@ -941,16 +1104,17 @@ function firstAtOrAfter(values, target) {
  * changing which command it runs or which files it names.
  * @param {string} command
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
- * @param {{heredocs?: boolean, budget?: {inlineCloseLines: number}}} [options] -
+ * @param {{heredocs?: boolean, budget?: {inlineCloseLines: number}, comments?: string[]}} [options] -
  *   `heredocs`: keep POSIX heredoc bodies the way the shell reads them (see
  *   joinPosixLineContinuations); `budget`: heredoc index work shared across
- *   calls (see createHeredocCloseIndex)
+ *   calls (see createHeredocCloseIndex); `comments`: receives the text of
+ *   each PowerShell block comment (see normalizePowerShellCommand)
  * @returns {string}
  */
 function normalizeShellCommand(command, dialect, options = {}) {
   if (typeof command !== 'string' || !command) return command;
   return dialect === SHELL_DIALECT_POWERSHELL
-    ? normalizePowerShellCommand(command)
+    ? normalizePowerShellCommand(command, options.comments)
     : joinPosixLineContinuations(command, options.heredocs === true, options.budget);
 }
 
@@ -1765,6 +1929,32 @@ function shellCommandWords(command, dialect) {
 }
 
 /**
+ * The commands an allowlisted command runs before it: its command
+ * substitutions (in its words and in an unquoted heredoc body) and, in a
+ * POSIX shell, its process substitutions (`<(...)`, `>(...)`), found by a
+ * scan that ignores quoting, so a misread only adds checks.
+ * @param {string} command
+ * @param {string} dialect
+ * @returns {string[]}
+ */
+function allowedCommandSubstitutions(command, dialect) {
+  // A PowerShell `( )` group may run a pipeline too (`npm run build (gc x)`).
+  if (!(dialect === SHELL_DIALECT_POWERSHELL ? /[$`<>(]/ : /[$`<>]/).test(command)) return [];
+  const { substitutions } = shellCommandWords(command, dialect);
+  const found = substitutions.slice();
+  if (dialect !== SHELL_DIALECT_POWERSHELL) {
+    for (let i = command.indexOf('('); i !== -1; i = command.indexOf('(', i + 1)) {
+      if (command[i - 1] !== '<' && command[i - 1] !== '>') continue;
+      const body = readParenBody(command, i + 1);
+      found.push(body.inner);
+      // A nested one is checked with the body it sits in.
+      i = body.end - 1;
+    }
+  }
+  return found;
+}
+
+/**
  * Whether a word runs env once the shell removes its escapes: `e\\nv` is
  * `env` to a POSIX shell, and the tokenizer keeps the backslash. Quotes are
  * already removed (`e''nv`, `"e"nv`).
@@ -1888,10 +2078,17 @@ function collectCommandLines(
   budget = { chars: 0, seen: new Set(), inlineCloseLines: MAX_INLINE_CLOSE_LINE_VISITS },
   executorLevel = 0
 ) {
+  budget.substitutionLimit ??= Math.max(MIN_SUBSTITUTION_RECHECK_CHARS, command.length);
   let lineDialect = dialect;
-  let normalized = normalizeShellCommand(command, lineDialect, { heredocs: true, budget });
   // Other readings of the same command, each collected as well (fail closed).
   const alternates = [];
+  // The text of a PowerShell block comment is checked as lines of its own.
+  const comments = [];
+  const collectComments = level => {
+    for (const comment of comments.splice(0)) alternates.push({ body: comment, dialect: SHELL_DIALECT_POWERSHELL, level });
+  };
+  let normalized = normalizeShellCommand(command, lineDialect, { heredocs: true, budget, comments });
+  collectComments(executorLevel);
   // Unwrap nested executors (`bash -c "sh -c '...'"`) the way the shells run
   // them. A POSIX shell drops the backslash before \\ " $ ` and newline inside
   // a double-quoted string, so a double-quoted body under a POSIX shell is
@@ -1935,8 +2132,20 @@ function collectCommandLines(
         alternates.push({ body: unwrapped.command, dialect: lineDialect, level: level + 1 });
       }
     }
+    if (unwrapped.cmd) {
+      // cmd.exe has no single quotes and splits at `&` and `|`: read each of
+      // its commands that way too (fail closed: both readings are checked).
+      for (const segment of cmdBodySegments(unwrapped.command)) {
+        alternates.push({ body: segment, dialect: SHELL_DIALECT_POWERSHELL, level: level + 1 });
+      }
+    }
+    // The outer shell still runs the line itself first: it expands the
+    // body's substitutions (`pwsh -c "$(cat x)"`) and, for `cmd /c`, runs
+    // whatever follows the cmd command (`cmd /c dir; cat x`).
+    pushOuterLine(normalized, lineDialect, lines, budget);
     lineDialect = unwrapped.dialect;
-    normalized = normalizeShellCommand(body, lineDialect, { heredocs: true, budget });
+    normalized = normalizeShellCommand(body, lineDialect, { heredocs: true, budget, comments });
+    collectComments(level + 1);
   }
   for (const alternate of alternates) {
     collectCommandLines(alternate.body, alternate.dialect, lines, depth, budget, alternate.level);
@@ -1954,6 +2163,324 @@ function collectCommandLines(
   const subCommands = splitCompoundCommand(normalized, lineDialect);
   lines.push({ command: normalized, dialect: lineDialect, subCommands });
   collectEnvSplitLines(subCommands, lineDialect, lines, depth, budget);
+  // An executor anywhere in the line, behind wrappers or assignments
+  // (`echo ok && sudo sh -c "cat x"`), runs its body as a command line of
+  // its own; so does a zsh glob qualifier's code (`*(e:'cat x':)`).
+  for (const subCommand of subCommands) {
+    for (const inner of executorBodies(subCommand, lineDialect)) {
+      // At the cap a body that runs no further executor is still read (it
+      // adds one level at most); one that does is refused.
+      if (executorLevel + 1 >= MAX_EXECUTOR_UNWRAP_DEPTH && runsExecutor(inner.body, inner.dialect)) {
+        lines.push({ command: subCommand.slice(0, 200), dialect: lineDialect, subCommands: [], uninspectable: true, executorTooDeep: true });
+        return;
+      }
+      collectCommandLines(inner.body, inner.dialect, lines, depth, budget, executorLevel + 1);
+    }
+    // A substitution runs its commands too (`x=$(sh -c "cat x")`,
+    // `echo "$(ls *(e:'cat x':))"`): one that may hand text to another shell
+    // is collected as a command line of its own.
+    if (lineDialect !== SHELL_DIALECT_POSIX || !/\$\(|`|[<>]\(/.test(subCommand)
+      || !SUBSTITUTION_EXECUTOR_HINT.test(subCommand)) continue;
+    for (const substitution of shellCommandWords(subCommand, lineDialect).substitutions) {
+      if (!SUBSTITUTION_EXECUTOR_HINT.test(substitution)) continue;
+      // Nested substitutions are each read again: their total length is
+      // capped so a deep chain costs no more than a few readings of the line.
+      budget.substitutionChars = (budget.substitutionChars || 0) + substitution.length;
+      if (depth >= MAX_ENV_SPLIT_DEPTH || budget.substitutionChars > budget.substitutionLimit) {
+        lines.push({ command: subCommand.slice(0, 200), dialect: lineDialect, subCommands: [subCommand], uninspectable: true });
+        return;
+      }
+      collectCommandLines(substitution, lineDialect, lines, depth + 1, budget, executorLevel);
+    }
+  }
+}
+
+// Characters of substitutions read again as command lines of their own
+// (see collectCommandLines): at least this many, or the command's
+// length. Past it the command is not inspectable.
+const MIN_SUBSTITUTION_RECHECK_CHARS = 16 * 1024;
+// Text a substitution needs before it can run another shell or a zsh
+// qualifier (the tests executorBodies starts with).
+const SUBSTITUTION_EXECUTOR_HINT = /sh\b|eval|pwsh|powershell|cmd|iex|invoke-expression|\([^()\s'"]*?e[^\w\s()]/i;
+
+/**
+ * Whether a command line hands any of its text to another shell.
+ * @param {string} command
+ * @param {string} dialect
+ * @returns {boolean}
+ */
+function runsExecutor(command, dialect) {
+  const normalized = normalizeShellCommand(command, dialect);
+  if (unwrapShellExecutorWithDialect(normalized).dialect) return true;
+  return splitCompoundCommand(normalized, dialect).some(subCommand => executorBodies(subCommand, dialect).length > 0);
+}
+
+/**
+ * Collect a line in its own syntax without unwrapping it again, once.
+ * @param {string} normalized
+ * @param {string} dialect
+ * @param {Array<object>} lines
+ * @param {{chars: number, seen: Set<string>}} budget
+ */
+function pushOuterLine(normalized, dialect, lines, budget) {
+  const key = `${dialect}\0${normalized}`;
+  if (budget.seen.has(key)) return;
+  budget.seen.add(key);
+  budget.chars += normalized.length;
+  if (budget.chars > MAX_COLLECTED_COMMAND_CHARS) {
+    lines.push({ command: normalized.slice(0, 200), dialect, subCommands: [], uninspectable: true, tooLarge: true });
+    return;
+  }
+  lines.push({ command: normalized, dialect, subCommands: splitCompoundCommand(normalized, dialect), outer: true });
+}
+
+// POSIX shells whose `-c` option takes the command string.
+const POSIX_SHELL_NAME = /^(?:bash|sh|zsh|dash|ksh|ash|mksh)$/;
+// A zsh glob qualifier that runs code: `(e:code:)`, `(e'code')`, `(+cmd)`
+// after a glob or word; the code is read between the delimiters.
+const ZSH_EVAL_QUALIFIER = /\((?:[^()\s'"]*?)e([^\w\s()])/g;
+const PAIRED_DELIMITERS = { '[': ']', '{': '}', '<': '>' };
+
+/**
+ * Indexes of the `(` characters a POSIX shell reads as code at the top
+ * level of a sub-command: not escaped, not inside single, double or ANSI-C
+ * quotes, a comment or a heredoc body, and not inside a `$( )`, backtick or
+ * `${ }` (substitutions are read as command lines of their own, see
+ * collectCommandLines). Quotes, comments and heredocs inside a substitution
+ * are followed so that they do not hide the code after it.
+ * @param {string} text
+ * @returns {Set<number>}
+ */
+function unquotedCodeParens(text) {
+  const parens = new Set();
+  // Open contexts: { kind: 'sub', depth } for `$(`, 'dq' for "...", 'brace' for `${`.
+  const stack = [];
+  let pending = [];
+  let i = 0;
+  const skipBacktick = start => {
+    let j = start + 1;
+    while (j < text.length && text[j] !== '`') j += text[j] === '\\' ? 2 : 1;
+    return j + 1;
+  };
+  while (i < text.length) {
+    const context = stack[stack.length - 1];
+    const char = text[i];
+    if (char === '$') {
+      let run = 0;
+      while (text[i + run] === '$') run++;
+      const next = text[i + run];
+      if (run % 2 === 1 && (next === '(' || next === '{')) {
+        // In a double-quoted `${ }` an apostrophe is text (`"${x:-it's}"`).
+        stack.push(next === '(' ? { kind: 'sub', depth: 0 } : { kind: 'brace', literalApostrophe: context?.kind === 'dq' || context?.literalApostrophe });
+        i += run + 1;
+      } else if (run % 2 === 1 && next === "'" && context?.kind !== 'dq') {
+        i += run + 1;
+        while (i < text.length && text[i] !== "'") i += text[i] === '\\' ? 2 : 1;
+        i++;
+      } else {
+        i += run;
+      }
+      continue;
+    }
+    if (char === '\\') {
+      i += 2;
+    } else if (char === '`') {
+      i = skipBacktick(i);
+    } else if (context?.kind === 'dq') {
+      if (char === '"') stack.pop();
+      i++;
+    } else if (char === '"') {
+      stack.push({ kind: 'dq' });
+      i++;
+    } else if (char === "'" && !context?.literalApostrophe) {
+      const close = text.indexOf("'", i + 1);
+      i = close === -1 ? text.length : close + 1;
+    } else if (context?.kind === 'brace') {
+      if (char === '}') stack.pop();
+      i++;
+    } else if (char === '#' && (i === 0 || COMMENT_START_AFTER.includes(text[i - 1]))) {
+      const newline = text.indexOf('\n', i);
+      i = newline === -1 ? text.length : newline;
+    } else if (char === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+      const dash = text[i + 2] === '-';
+      const heredoc = readHeredocDelimiter(text, i + (dash ? 3 : 2), dash);
+      if (heredoc.word) pending.push(heredoc);
+      i = Math.max(heredoc.end, i + 2);
+    } else if (char === '<' && text[i + 1] === '<') {
+      i += 3;
+    } else if (char === '\n' && pending.length) {
+      const delimiters = pending;
+      pending = [];
+      i = skipHeredocBodies(text, i + 1, delimiters, undefined, { substitution: context?.kind === 'sub' });
+    } else if (char === '(') {
+      if (!context) parens.add(i);
+      else context.depth++;
+      i++;
+    } else if (char === ')' && context?.kind === 'sub') {
+      if (context.depth) context.depth--;
+      else stack.pop();
+      i++;
+    } else {
+      i++;
+    }
+  }
+  return parens;
+}
+
+/**
+ * The command lines a sub-command hands to another shell, wherever the
+ * executor sits behind wrappers or assignments: `sh -c BODY` (any option
+ * cluster with `c`, `bash -lc`), `eval WORDS`, `pwsh -Command WORDS`,
+ * `cmd /c WORDS`, and the code of zsh `e` glob qualifiers. Words are read
+ * with the outer shell's quoting removed, as the inner shell receives them.
+ * @param {string} subCommand
+ * @param {string} dialect
+ * @returns {Array<{body: string, dialect: string}>}
+ */
+function executorBodies(subCommand, dialect) {
+  const bodies = [];
+  const powershell = dialect === SHELL_DIALECT_POWERSHELL;
+  if (!powershell && subCommand.includes('(') && subCommand.includes('e')) {
+    const codeParens = unquotedCodeParens(subCommand);
+    ZSH_EVAL_QUALIFIER.lastIndex = 0;
+    let match;
+    while ((match = ZSH_EVAL_QUALIFIER.exec(subCommand))) {
+      // zsh reads no qualifier in quoted text or a heredoc body
+      // (`git commit -m "fix (see: dist/x)"`); a substitution inside quotes
+      // is read as a command line of its own (collectCommandLines).
+      if (!codeParens.has(match.index)) {
+        ZSH_EVAL_QUALIFIER.lastIndex = match.index + 1;
+        continue;
+      }
+      const open = match[1];
+      const close = PAIRED_DELIMITERS[open] || open;
+      const start = match.index + match[0].length;
+      let end;
+      let code;
+      if (subCommand[start] === "'") {
+        const quote = subCommand.indexOf("'", start + 1);
+        end = quote === -1 ? -1 : subCommand.indexOf(close, quote + 1);
+        code = subCommand.slice(start + 1, quote === -1 ? subCommand.length : quote);
+      } else {
+        end = subCommand.indexOf(close, start);
+        code = subCommand.slice(start, end === -1 ? subCommand.length : end);
+      }
+      bodies.push({ body: code, dialect: SHELL_DIALECT_POSIX });
+      if (end === -1) break;
+      ZSH_EVAL_QUALIFIER.lastIndex = end + 1;
+    }
+  }
+  if (!/sh|eval|pwsh|powershell|cmd|iex|invoke-expression/i.test(subCommand)) return bodies;
+  const { tokens } = tokenizeShell(subCommand, powershell);
+  const words = [];
+  // A subshell runs its command like any other: `(sh -c '...')`.
+  let first = 0;
+  if (!powershell) while (tokens[first]?.type === 'op' && tokens[first].text === '(') first++;
+  for (const token of tokens.slice(first)) {
+    if (token.type !== 'word') break;
+    words.push(token.text);
+  }
+  wordExecutorBodies(words, powershell, bodies, 0);
+  // A process substitution runs its command too: `diff <(sh -c '...') a`.
+  if (!powershell) {
+    for (let k = first + 1; k + 1 < tokens.length; k++) {
+      if (tokens[k].type !== 'op' || tokens[k].text !== '(' || !['<', '>'].includes(tokens[k - 1].text)) continue;
+      const inner = [];
+      for (let j = k + 1; j < tokens.length && tokens[j].type === 'word'; j++) inner.push(tokens[j].text);
+      wordExecutorBodies(inner, powershell, bodies, 0);
+    }
+  }
+  return bodies;
+}
+
+/**
+ * The bodies a command, given as its words, hands to another shell (see
+ * executorBodies). `find -exec CMD ... ;` runs CMD, which is read the same way.
+ * @param {string[]} words
+ * @param {boolean} powershell
+ * @param {Array<{body: string, dialect: string}>} bodies - Appended to
+ * @param {number} depth - `find -exec` levels already read
+ */
+function wordExecutorBodies(words, powershell, bodies, depth) {
+  const index = powershell ? 0 : commandWordIndex(words, (envWords, envIndex) => parseEnvOptions(envWords, envIndex));
+  if (index >= words.length) return;
+  let name = powershell ? words[index] : unescapeShellWord(words[index]);
+  name = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '');
+  const lower = name.toLowerCase();
+  const rest = words.slice(index + 1);
+  if (!powershell && name === 'find' && depth < MAX_EXECUTOR_UNWRAP_DEPTH) {
+    for (let j = 0; j < rest.length; j++) {
+      if (/^-(?:exec|execdir|ok|okdir)$/.test(rest[j])) {
+        const end = rest.findIndex((word, k) => k > j && (word === ';' || word === '\\;' || word === '+'));
+        wordExecutorBodies(rest.slice(j + 1, end === -1 ? rest.length : end), powershell, bodies, depth + 1);
+      }
+    }
+    return;
+  }
+  if (POSIX_SHELL_NAME.test(name)) {
+    let commandString = false;
+    for (let j = 0; j < rest.length; j++) {
+      const word = rest[j];
+      if (word === '--' || word === '-') {
+        if (commandString && j + 1 < rest.length) bodies.push({ body: rest[j + 1], dialect: SHELL_DIALECT_POSIX });
+        break;
+      }
+      if (!/^[-+][A-Za-z]/.test(word) || word.startsWith('--')) {
+        if (word.startsWith('--')) continue;
+        if (commandString) bodies.push({ body: word, dialect: SHELL_DIALECT_POSIX });
+        break;
+      }
+      if (/^[-+][oO]$/.test(word)) j++;
+      if (word.slice(1).includes('c')) commandString = true;
+    }
+  } else if (!powershell && name === 'eval' && rest.length) {
+    bodies.push({ body: rest.join(' '), dialect: SHELL_DIALECT_POSIX });
+  } else if (powershell && (lower === 'iex' || lower === 'invoke-expression') && rest.length) {
+    bodies.push({ body: rest.filter(word => !/^-command$/i.test(word)).join(' '), dialect: SHELL_DIALECT_POWERSHELL });
+  } else if (isPowerShellHost(name)) {
+    const at = rest.findIndex(word => /^[-–—―]c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i.test(word));
+    if (at !== -1 && at + 1 < rest.length) bodies.push({ body: rest.slice(at + 1).join(' '), dialect: SHELL_DIALECT_POWERSHELL });
+  } else if (lower === 'cmd') {
+    const at = rest.findIndex(word => /^\/{1,2}[ckCK]$/.test(word));
+    if (at !== -1 && at + 1 < rest.length) {
+      const body = rest.slice(at + 1).join(' ');
+      bodies.push({ body, dialect: SHELL_DIALECT_POWERSHELL });
+      for (const segment of cmdBodySegments(body)) bodies.push({ body: segment, dialect: SHELL_DIALECT_POWERSHELL });
+    }
+  }
+}
+
+/**
+ * The commands of a `cmd /c` body as cmd.exe splits them: outside double
+ * quotes, `&`, `&&`, `|` and `||` separate commands and `^` escapes the next
+ * character; an apostrophe is plain text, so it is dropped here rather than
+ * read as a PowerShell quote. Bodies without an apostrophe read the same in
+ * both syntaxes and give nothing.
+ * @param {string} body
+ * @returns {string[]}
+ */
+function cmdBodySegments(body) {
+  if (!body.includes("'")) return [];
+  const segments = [];
+  let current = '';
+  let quoted = false;
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i];
+    if (char === '"') {
+      quoted = !quoted;
+      current += char;
+    } else if (!quoted && char === '^' && i + 1 < body.length) {
+      current += body[++i];
+    } else if (!quoted && (char === '&' || char === '|')) {
+      if (current.trim()) segments.push(current);
+      current = '';
+      if (body[i + 1] === char) i++;
+    } else if (char !== "'") {
+      current += char;
+    }
+  }
+  if (current.trim()) segments.push(current);
+  return segments;
 }
 
 /**
@@ -1991,7 +2518,9 @@ function collectEnvSplitLines(subCommands, dialect, lines, depth, budget) {
  */
 function isVenvExecutable(command) {
   if (!command || typeof command !== 'string') return false;
-  return VENV_EXECUTABLE_PATTERN.test(command);
+  // Only the program itself: an argument under `.venv/bin/` allowlists nothing.
+  const blank = command.search(/[ \t]/);
+  return VENV_EXECUTABLE_PATTERN.test(blank === -1 ? command : command.slice(0, blank));
 }
 
 /**
@@ -2166,15 +2695,27 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
         };
     }
     for (const line of commandLines) {
-      const nonAllowed = line.subCommands.filter(cmd => !isAllowedCommand(cmd, line.dialect));
+      const nonAllowed = [];
+      // The allowlist covers the build command, not the commands its
+      // substitutions run first (`npm run build $(cat node_modules/x)`):
+      // each of those is checked as a command of its own.
+      const substitutions = [];
+      for (const cmd of line.subCommands) {
+        if (isAllowedCommand(cmd, line.dialect)) {
+          for (const inner of allowedCommandSubstitutions(cmd, line.dialect)) substitutions.push(inner);
+        } else {
+          nonAllowed.push(cmd);
+        }
+      }
       // Only extract paths from non-allowed sub-commands. A newline joins them
       // because it separates commands in both dialects and, unlike ` ; `,
       // leaves the closing line of a heredoc body exactly as the shell needs it.
       line.checked = nonAllowed.length === line.subCommands.length
         ? line.command
         : nonAllowed.join('\n');
+      line.checkedSubstitutions = substitutions;
     }
-    if (commandLines.every(line => !line.checked)) {
+    if (commandLines.every(line => !line.checked && line.checkedSubstitutions.length === 0)) {
       return { blocked: false, isAllowedCommand: true };
     }
   }
@@ -2217,7 +2758,11 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
   // allow-on-error catch and let the whole command through.
   // A test, [ or [[ redefined anywhere in the command (an earlier line may
   // define the function a later line calls) keeps their operands checked.
+  // PowerShell lines (the PowerShell tool, `pwsh -c`, `iex`) also keep their
+  // Test-Path operands checked when the command may replace Test-Path.
   const testCommandsRedefined = definesTestCommand(toolInput.command);
+  const testPathRedefined = definesTestCommand(toolInput.command, true);
+  const redefinedFor = dialect => (dialect === SHELL_DIALECT_POWERSHELL ? testPathRedefined : testCommandsRedefined);
   // Skipped test operands of every line, checked again at the end when an
   // expansion on any line may have replaced the test command.
   const testState = createTestOperandState();
@@ -2225,15 +2770,18 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
   try {
     extractedPaths = extractFromToolInput(
       commandLines ? { ...toolInput, command: undefined } : toolInput,
-      { dialect: shellDialect(toolName), testCommandsRedefined, testState }
+      { dialect: shellDialect(toolName), testCommandsRedefined: redefinedFor(shellDialect(toolName)), testState }
     );
     // Lines collected later first: an `env -S` string is collected after the
     // line holding it, so a block names the path inside the string rather than
     // the whole quoted string around it.
-    for (const line of [...(commandLines || [])].reverse()) {
-      if (line.checked) {
+    // An executor's outer line last, so a block names the path its body reads.
+    const ordered = [...(commandLines || [])].reverse();
+    for (const line of [...ordered.filter(entry => !entry.outer), ...ordered.filter(entry => entry.outer)]) {
+      for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
+        if (!checked) continue;
         // Appended one by one: spreading a huge array into push() overflows the stack.
-        for (const extracted of extractFromToolInput({ command: line.checked }, { dialect: line.dialect, testCommandsRedefined, testState })) {
+        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), testState })) {
           extractedPaths.push(extracted);
         }
       }
