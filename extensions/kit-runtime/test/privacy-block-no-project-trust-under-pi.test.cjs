@@ -74,6 +74,28 @@ test('PI_KIT_UNATTENDED=1 skips the file without asking and leaves no grant for 
   }
 });
 
+for (const unattended of [{ PI_KIT_UNATTENDED: '1' }, { CI: 'true' }]) {
+  test(`${Object.keys(unattended)[0]} skips an APPROVED: retry even when an attended question left a grant`, () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-')));
+    const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-home-'));
+    try {
+      execFileSync('git', ['init', '-q', root]);
+      fs.writeFileSync(path.join(root, DOTENV), 'KEY=placeholder\n');
+
+      assert.equal(runRead(root, kitHome, DOTENV).status, 2, 'the attended question records a pending grant');
+
+      const retry = runRead(root, kitHome, `APPROVED:${DOTENV}`, unattended);
+      assert.equal(retry.status, 2, 'the pending grant is no approval in an unattended run');
+      assert.match(retry.stderr, /skipped in an unattended run/);
+
+      assert.equal(runRead(root, kitHome, `APPROVED:${DOTENV}`).status, 0, 'the unattended retry did not consume the grant');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(kitHome, { recursive: true, force: true });
+    }
+  });
+}
+
 test('user-level [privacy] rules in $PI_KIT_HOME/.pikitignore open the file without any approval', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-')));
   const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-home-'));

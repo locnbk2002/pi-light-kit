@@ -477,6 +477,16 @@ async function main() {
 
   const target = path.basename(result.filePath || '');
 
+  // Unattended runs neither ask nor take an approval: a grant left pending by
+  // an earlier attended question is no answer from anyone watching this run,
+  // so an APPROVED: retry is skipped like the first access.
+  const unattended = result.blocked || result.approved ? unattendedReason(hookData) : null;
+  if (unattended) {
+    const exitCode = blockToolUse(formatUnattendedMessage({ result, reason: unattended }), { runtime });
+    timer.end({ ...akignoreLog(), tool: toolName, status: 'block', exit: exitCode, target, note: 'unattended-skip' });
+    process.exit(exitCode);
+  }
+
   if (result.approved) {
     const approvedPaths = result.accesses.map(access => access.filePath);
     const updatedInput = stripApprovalMarkers(toolInput, approvedPaths);
@@ -561,13 +571,6 @@ async function main() {
       { runtime }
     );
     timer.end({ ...akignoreLog(), tool: toolName, status: 'block', exit: exitCode, note: 'uninspectable-command' });
-    process.exit(exitCode);
-  }
-
-  const unattended = result.blocked ? unattendedReason(hookData) : null;
-  if (result.blocked && unattended) {
-    const exitCode = blockToolUse(formatUnattendedMessage({ result, reason: unattended }), { runtime });
-    timer.end({ ...akignoreLog(), tool: toolName, status: 'block', exit: exitCode, target, note: 'unattended-skip' });
     process.exit(exitCode);
   }
 
