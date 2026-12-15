@@ -46,6 +46,32 @@ test('falls back to single review when diff is below gate (lines and files)', ()
   assert.deepEqual(plan.shards, []);
 });
 
+test('counts only + and - lines, not the context lines in hunk headers', () => {
+  const context = fillerLines(3, 'const ctx');
+  const withContext = [
+    'diff --git a/src/a.ts b/src/a.ts',
+    'index 1111111..2222222 100644',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -1,7 +1,8 @@',
+    ...context.map((l) => ` ${l}`),
+    '-const old = 1;',
+    '+const neu = 1;',
+    '+const extra = 2;',
+    ...context.map((l) => ` ${l}`),
+    '',
+  ].join('\n');
+  const noContext = makeFileDiff('src/a.ts', ['const neu = 1;', 'const extra = 2;'], ['const old = 1;']);
+
+  for (const diff of [withContext, noContext]) {
+    const [file] = parseUnifiedDiff(diff);
+    assert.equal(file.added, 2);
+    assert.equal(file.deleted, 1);
+    assert.equal(file.changedLines, 3);
+    assert.equal(planDiffShards(diff).totals.lines, 3);
+  }
+});
+
 test('falls back to single review when diff has >=300 lines in only one file', () => {
   const diff = makeFileDiff('src/monolith.ts', fillerLines(350));
   const plan = planDiffShards(diff);

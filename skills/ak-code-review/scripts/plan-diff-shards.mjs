@@ -107,10 +107,12 @@ export function parseUnifiedDiff(diffText) {
       switch (line[0]) {
         case '+':
           current.addedLines.push(line.slice(1));
+          current.added++;
           hunk.added--;
           break;
         case '-':
           current.removedLines.push(line.slice(1));
+          current.deleted++;
           hunk.removed--;
           break;
         case ' ':
@@ -167,8 +169,8 @@ export function parseUnifiedDiff(diffText) {
       if (!Number.isSafeInteger(removed) || !Number.isSafeInteger(added)) {
         throw new Error('Invalid Git diff hunk counts.');
       }
-      current.added += added;
-      current.deleted += removed;
+      // The header counts include context lines; only the body's `+` and `-`
+      // lines are changes, so the header is used to check completeness only.
       if (removed || added) hunk = { added, removed };
     }
   }
