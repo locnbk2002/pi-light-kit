@@ -15,11 +15,11 @@ const HOOK = path.join(__dirname, '..', 'hooks', 'privacy-block.cjs');
 // Built at runtime so the source never names a dotenv file literally.
 const DOTENV = ['', 'env'].join('.');
 
-function runRead(root, kitHome, filePath) {
+function runRead(root, kitHome, filePath, extraEnv = {}) {
   const payload = { hook_event_name: 'PreToolUse', session_id: 's1', cwd: root, tool_name: 'Read', tool_input: { file_path: filePath } };
   return spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify(payload),
-    env: { PATH: '/usr/bin:/bin', HOME: kitHome, PI_KIT_HOME: kitHome },
+    env: { PATH: '/usr/bin:/bin', HOME: kitHome, PI_KIT_HOME: kitHome, ...extraEnv },
     encoding: 'utf8',
   });
 }
@@ -47,6 +47,27 @@ test('a model-authored retry under Pi cannot make a project [privacy] section tr
     assert.equal(later.status, 2, 'an unmarked read after the retry is still blocked');
     const trust = listFiles(path.join(kitHome, 'state')).filter((f) => /trust/i.test(f));
     assert.deepEqual(trust, [], 'no project trust record was written');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(kitHome, { recursive: true, force: true });
+  }
+});
+
+test('PI_KIT_UNATTENDED=1 skips the file without asking and leaves no grant for a retry', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-')));
+  const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-home-'));
+  try {
+    execFileSync('git', ['init', '-q', root]);
+    fs.writeFileSync(path.join(root, DOTENV), 'KEY=placeholder\n');
+    const unattended = { PI_KIT_UNATTENDED: '1' };
+
+    const first = runRead(root, kitHome, DOTENV, unattended);
+    assert.equal(first.status, 2);
+    assert.match(first.stderr, /skipped in an unattended run \(PI_KIT_UNATTENDED is set\)/);
+    assert.match(first.stderr, /\.pikitignore/);
+    assert.doesNotMatch(first.stderr, /AGENTKIT|\.akignore|ak config/, 'the denial names only pi-light-kit settings');
+
+    assert.equal(runRead(root, kitHome, `APPROVED:${DOTENV}`, unattended).status, 2, 'no grant was recorded, so the retry is denied');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(kitHome, { recursive: true, force: true });

@@ -14,6 +14,16 @@
  *    returns the call with the marker removed (updatedInput), so the tool sees
  *    the real path. A second retry, or a marker without a grant, is denied.
  *
+ * An approved plain read (a read tool, or a command that only reads its plain
+ * operands) is remembered for the rest of the session when the question said
+ * so: its content is already in context. Writes, edits, globs and any other
+ * shell command stay allow-once.
+ *
+ * Unattended runs (PI_KIT_UNATTENDED=1, CI, or a permission mode in which
+ * nobody answers prompts) are never asked: the access is denied with no grant
+ * and the agent is told to continue without the file and report it, so a
+ * question cannot stall a run nobody is watching.
+ *
  * `.pikitignore` (lib/akignore.cjs) lists paths the guard skips. User-scope rules
  * in PI_KIT_HOME apply directly. Project rules arrive with a clone, so until
  * the user trusts their exact content the access stays denied and the approval
@@ -42,6 +52,10 @@ const { agentkitHome, loadAkignore, recordProjectTrust } = require('./lib/akigno
 // Allow-once grants expire if the retry never arrives (user declined, turn
 // ended, model moved on).
 const GRANT_TTL_MS = 15 * 60 * 1000;
+// An approved read stays approved for the session, bounded so a session id
+// that is reused much later does not inherit it.
+const SESSION_READ_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_READ_OPERATION = 'read:session';
 const GRANT_SCHEMA_VERSION = 1;
 const MAX_GRANT_BYTES = 4096;
 
@@ -90,6 +104,45 @@ function runtimeProfile(runtime) {
 function displayPath(value) {
   return String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 }
+
+// Permission modes in which nobody answers a prompt: Claude Code's
+// bypassPermissions (--dangerously-skip-permissions) and dontAsk.
+const UNATTENDED_PERMISSION_MODES = new Set(['bypassPermissions', 'dontAsk']);
+
+/**
+ * Why this run cannot ask the user, or null when it can. PI_KIT_UNATTENDED
+ * comes from the operator's own environment, never from a repository file; 0
+ * or false forces the question back on.
+ */
+function unattendedReason(hookData, environment = process.env) {
+  const flag = String(environment.PI_KIT_UNATTENDED ?? '').trim().toLowerCase();
+  if (flag === '0' || flag === 'false') return null;
+  if (flag === '1' || flag === 'true') return 'PI_KIT_UNATTENDED is set';
+  const mode = hookData?.permission_mode;
+  if (typeof mode === 'string' && UNATTENDED_PERMISSION_MODES.has(mode)) {
+    return `the session runs in ${mode} mode`;
+  }
+  const ci = String(environment.CI ?? '').trim().toLowerCase();
+  if (ci === '1' || ci === 'true') return 'this is a CI run';
+  return null;
+}
+
+// How to stop being asked, named in every denial so users do not have to
+// discover the escape hatches by word of mouth.
+const AKIGNORE_FIX = '  - add the path under [privacy] in ~/.pi/agent/pi-light-kit/.pikitignore (or $PI_KIT_HOME/.pikitignore),\n    gitignore syntax;';
+const TOGGLE_FIX = '  - or turn the guard off: set "privacyBlock": false in ~/.pi/agent/pi-light-kit/.pikit.json';
+const ATTENDED_FIXES = [
+  '  To stop this question for good, tell the user they can:',
+  AKIGNORE_FIX,
+  '  - export PI_KIT_UNATTENDED=1 before an unattended run, so sensitive files are skipped',
+  '    and listed instead of asked about;',
+  TOGGLE_FIX,
+];
+const UNATTENDED_FIXES = [
+  '  To let unattended runs use this file, tell the user they can:',
+  AKIGNORE_FIX,
+  TOGGLE_FIX,
+];
 
 // ─── Allow-once grant store ─────────────────────────────────────────────────
 
@@ -173,13 +226,13 @@ function pruneExpiredGrants(directory, now) {
  * stored; the caller still denies, so a storage failure only removes the
  * retry, never the block.
  */
-function recordGrant(directory, grant, now = Date.now()) {
+function recordGrant(directory, grant, now = Date.now(), ttl = GRANT_TTL_MS) {
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     pruneExpiredGrants(directory, now);
     const target = grantFilePath(directory, grant);
     const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    const value = { schemaVersion: GRANT_SCHEMA_VERSION, ...grant, createdAt: now, expiresAt: now + GRANT_TTL_MS };
+    const value = { schemaVersion: GRANT_SCHEMA_VERSION, ...grant, createdAt: now, expiresAt: now + ttl };
     fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, target);
     return true;
@@ -242,6 +295,10 @@ function formatBlockMessage({ result, runtime, retryAvailable }) {
       '  protected path above is prefixed with APPROVED: . pi-light-kit removes the prefix before',
       `  the tool runs. The approval covers one ${operation} of these paths in this session`,
       `  and expires in ${Math.round(GRANT_TTL_MS / 60000)} minutes.`,
+      ...(result.sessionRead
+        ? ['  After that retry, plain reads of the same paths pass for the rest of this session',
+          '  without asking again; writes, edits and other commands still ask.']
+        : []),
     ]
     : [
       '  Approval retry is unavailable here (no session identity or pi-light-kit state could not',
@@ -264,8 +321,35 @@ function formatBlockMessage({ result, runtime, retryAvailable }) {
     '',
     `  Ask the user: ${runtimeProfile(runtime).askUser}`,
     ...retry,
+    '  Ask late: if other parts of the task do not need this file, finish them first and ask',
+    '  once at the end, so the question does not hold up unrelated work.',
     '  If the user declines, or no answer is possible (for example a non-interactive run):',
     '  continue without this file. Do not reach it through another tool or command.',
+    '',
+    ...ATTENDED_FIXES,
+    '',
+  ].join('\n');
+}
+
+/**
+ * The denial for an unattended run: no question, no grant. The agent keeps
+ * working and reports the skipped file, so the run never waits on an answer.
+ */
+function formatUnattendedMessage({ result, reason }) {
+  const files = result.accesses.map(access => `  File: ${displayPath(access.filePath)} (${access.operation})`);
+  return [
+    '',
+    'NOTE: This is not an error - this block protects sensitive data.',
+    '',
+    `PRIVACY BLOCK: Sensitive file ${result.operation} skipped in an unattended run (${reason})`,
+    '',
+    ...files,
+    '',
+    '  Do not ask the user and do not wait for an answer: nobody is watching this run.',
+    '  Continue the task without this file, and do not reach it through another tool or command.',
+    '  In your final report, list it under "Skipped sensitive files" with what it was needed for.',
+    '',
+    ...UNATTENDED_FIXES,
     '',
   ].join('\n');
 }
@@ -299,9 +383,12 @@ function projectSkipNotice(result) {
 
 module.exports = {
   GRANT_TTL_MS,
+  SESSION_READ_TTL_MS,
   buildApprovedOutput,
   consumeGrant,
   formatBlockMessage,
+  formatUnattendedMessage,
+  unattendedReason,
   grantsDirectory,
   hasGrant,
   recordGrant,
@@ -367,8 +454,12 @@ async function main() {
   });
   // The log is the only trace of an unloadable .pikitignore on Codex.
   const akignoreLog = () => (akignoreUnloadable ? { akignore: 'unloadable' } : {});
+  const isRemembered = access => Boolean(sessionId)
+    && hasGrant(directory, { ...grantFor(access), operation: SESSION_READ_OPERATION });
   // Trust in project rules is offered and recorded only where a known runtime
   // asks the user through its own ask-user tool.
+  // pi-light-kit: the same holds for remembering an approved read. Under Pi
+  // the APPROVED: retry is model-authored, so it opens one read and no more.
   const canTrust = runtimeProfile(runtime) !== DEFAULT_RUNTIME_PROFILE;
   const result = checkPrivacy({
     toolName,
@@ -377,8 +468,10 @@ async function main() {
       cwd,
       akignore,
       offerTrust: canTrust,
+      rememberReads: canTrust,
       // No session identity means no grant can be bound: fail closed.
       isGranted: access => Boolean(sessionId) && hasGrant(directory, grantFor(access)),
+      isRemembered,
     },
   });
 
@@ -395,7 +488,7 @@ async function main() {
     // PowerShell backtick before it then escapes the next quote), so the
     // stripped input is checked again and may name only approved accesses.
     const approvedAccesses = new Set(result.accesses.map(access => `${access.operation}\0${access.filePath}`));
-    const recheck = checkPrivacy({ toolName, toolInput: updatedInput, options: { cwd, akignore, offerTrust: false, analysis: stripped } });
+    const recheck = checkPrivacy({ toolName, toolInput: updatedInput, options: { cwd, akignore, offerTrust: false, rememberReads: canTrust, analysis: stripped, isRemembered } });
     const markerSurvives = stripped.uninspectable.length > 0
       || (recheck.accesses || []).some(access => !approvedAccesses.has(`${access.operation}\0${access.filePath}`))
       || stripped.paths
@@ -421,7 +514,16 @@ async function main() {
       if (trustUnrecorded) {
         note('WARN: Could not record trust in the project .pikitignore; it will be asked again.');
       }
-      const reason = `Privacy: one-time ${result.operation} of ${displayPath(path.basename(result.filePath))} approved in chat`;
+      // Remember approved reads for the session; a failure only means the
+      // next read asks again.
+      // Only where the question the user answered said the read is kept, so
+      // a retry cannot widen an approval that was asked as one-time.
+      for (const [index, access] of result.accesses.entries()) {
+        if (!access.sessionRememberable || !grants[index].sessionRead) continue;
+        recordGrant(directory, { ...grantFor(access), operation: SESSION_READ_OPERATION }, Date.now(), SESSION_READ_TTL_MS);
+      }
+      const remembers = result.accesses.some((access, index) => access.sessionRememberable && grants[index].sessionRead);
+      const reason = `Privacy: ${remembers ? '' : 'one-time '}${result.operation} of ${displayPath(path.basename(result.filePath))} approved in chat`;
       if (result.suspicious) {
         note(`WARN: Approved path is outside the project: ${displayPath(result.filePath)}`);
       }
@@ -462,12 +564,23 @@ async function main() {
     process.exit(exitCode);
   }
 
+  const unattended = result.blocked ? unattendedReason(hookData) : null;
+  if (result.blocked && unattended) {
+    const exitCode = blockToolUse(formatUnattendedMessage({ result, reason: unattended }), { runtime });
+    timer.end({ ...akignoreLog(), tool: toolName, status: 'block', exit: exitCode, target, note: 'unattended-skip' });
+    process.exit(exitCode);
+  }
+
   if (result.blocked) {
     const projectIgnoreTrust = result.projectIgnoreTrust
       ? { projectRoot: result.projectIgnoreTrust.projectRoot, digest: result.projectIgnoreTrust.digest }
       : undefined;
     const retryAvailable = Boolean(sessionId)
-      && result.accesses.every(access => recordGrant(directory, { ...grantFor(access), projectIgnoreTrust }));
+      && result.accesses.every(access => recordGrant(directory, {
+        ...grantFor(access),
+        projectIgnoreTrust,
+        ...(result.sessionRead ? { sessionRead: true } : {}),
+      }));
     const exitCode = blockToolUse(formatBlockMessage({ result, runtime, retryAvailable }), { runtime });
     timer.end({ ...akignoreLog(),
       tool: toolName,
@@ -487,7 +600,7 @@ async function main() {
     process.exit(0);
   }
 
-  timer.end({ ...akignoreLog(), tool: toolName, status: 'ok', exit: 0 });
+  timer.end({ ...akignoreLog(), tool: toolName, status: 'ok', exit: 0, ...(result.remembered ? { note: 'session-approved-read' } : {}) });
   process.exit(0); // Allow
 }
 

@@ -87,8 +87,10 @@ const PRIVACY_PATTERNS = [
 // file lists (`grep -r`, `rg -g`, `diff`) are left out for the same reason,
 // and so is any argument with a wildcard or a `..` segment: a filter such as
 // `gc ../* -Include .env` reads files the sensitive-path check never sees.
+// A pager option (`bat --pager`) or a startup command (`less +'!cmd'`) runs
+// another program, so either one also keeps the default.
 // Anything else keeps the guard's default.
-const SIMPLE_READ_COMMAND = /^\s*(?:cat|head|tail|less|more|wc|cut|bat|type|get-content|gc)(?:[ \t](?!(?:.*[\s\\/'":=])?\.\.(?:[\s\\/'"]|$))[^;&|<>()`$\r\n{},*?[\]]*)?$/i;
+const SIMPLE_READ_COMMAND = /^(?![^\r\n]*(?:--pager|[ \t]['"]?\+))\s*(?:cat|head|tail|less|more|wc|cut|bat|type|get-content|gc)(?:[ \t](?!(?:.*[\s\\/'":=])?\.\.(?:[\s\\/'"]|$))[^;&|<>()`$\r\n{},*?[\]]*)?$/i;
 
 // Names a dotenv glob is tested against: a glob that matches one of them
 // (`.e*`, `.en?`, `.[e]nv`) names those files once the shell expands it.
@@ -320,12 +322,58 @@ function matchesPrivacyPatterns(normalized, options) {
 // the word, or the next word when none is left), and the letters that end
 // the options (`python3 -m mod`). Any other letter is read as a flag, so an
 // unknown letter cannot hide a code letter after it. `py` is the Windows
-// Python launcher (`py -3.12 -c CODE`).
+// Python launcher (`py -3.12 -c CODE`). `repeat` marks an evaluator that runs
+// every code option it is given (`osascript -e A -e B`, php's -B, -R and -E)
+// rather than ending its options at the first. `file` letters name a script
+// file (`php -f x.php`, `R -f x.R`), so the program is not read from stdin
+// unless that file names stdin (`php -f /dev/stdin`), and `attached` letters
+// take only the rest of their word (luajit's -O). `stdinAfterCode` marks an
+// evaluator that runs its inline code and then a script operand that names
+// stdin (`lua -e CODE -`); the others pass that operand to their code.
+// `long` names the long options that hold code, name a script file
+// (`php --run CODE`) or take the next word as their value; any other long
+// option of that evaluator is a flag. php reads its program from stdin after `--` even when
+// arguments follow it. R's long options take their value only after `=`,
+// `--args` ends its options, and a dotted name before `(` is a function call
+// (`new.env()`).
 const SCRIPT_EVALUATORS = [
   { name: /^(?:(?:python|pypy)[\d.]*|py)$/, code: 'c', value: 'WX', end: 'm' },
-  { name: /^ruby[\d.]*$/, code: 'e', value: 'rICEF', end: '' },
-  { name: /^perl[\d.]*$/, code: 'eE', value: 'IMm', end: '' },
+  { name: /^ruby[\d.]*$/, code: 'e', value: 'rICEF', end: '', repeat: true },
+  { name: /^perl[\d.]*$/, code: 'eE', value: 'IMm', end: '', repeat: true },
+  {
+    name: /^php[\d.]*$/, code: 'rBRE', value: 'cdzSt', file: 'fF', end: '', repeat: true, dashDashStdin: true,
+    long: {
+      code: ['run', 'process-begin', 'process-code', 'process-end'],
+      file: ['file', 'process-file'],
+      value: ['php-ini', 'define', 'zend-extension', 'rf', 'rc', 're', 'rz', 'ri'],
+    },
+  },
+  { name: /^osascript$/, code: 'e', value: 'ls', end: '', repeat: true },
+  { name: /^(?:Rscript|R)$/, code: 'e', value: 'dg', file: 'f', end: '', repeat: true, r: true },
+  { name: /^lua(?:jit)?[\d.]*$/, code: 'e', value: 'lj', attached: 'O', end: 'b', repeat: true, stdinAfterCode: true },
 ];
+// A script operand or script file option that names stdin, or another
+// descriptor (a process substitution is `/dev/fd/63`), runs a program the
+// rest of the command line supplies. Every spelling the kernel resolves to
+// the same file counts: repeated slashes, `.` and `..` steps and a trailing
+// slash (`//dev/stdin`, `/dev/./stdin`, `/proc/self/fd/0/`).
+const STDIN_SCRIPT = /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/(?:self|thread-self)\/fd\/\d+)$/;
+function isStdinPath(value) {
+  if (typeof value !== 'string' || !value.startsWith('/')) return false;
+  return STDIN_SCRIPT.test(path.posix.normalize(value).replace(/(.)\/+$/, '$1'));
+}
+function namesStdin(value) {
+  return value === '-' || isStdinPath(value);
+}
+// awk runs its first operand as its program unless a program file or gawk's
+// -e text is given; the operands after it are files it reads.
+const AWK_EVALUATOR = /^[gmn]?awk$/;
+// awk options, short and long, whose value is the rest of the word or the
+// next word. A long option may be abbreviated to any unambiguous prefix.
+// gawk's -d, -D, -L, -o and -p take an optional value attached to them.
+const AWK_SHORT_VALUES = 'FvfEileW';
+const AWK_SHORT_OPTIONAL_VALUES = 'dDLop';
+const AWK_LONG_VALUES = ['field-separator', 'assign', 'file', 'exec', 'include', 'load', 'source'];
 // Project and tool runners that run a command named by a later word, after
 // their own options and option values, before or after a subcommand (`uv
 // --directory x run python -c CODE`, `uvx python -c CODE`, `uv tool run`,
@@ -336,64 +384,279 @@ const PROJECT_RUNNERS = new Set(['uv', 'uvx', 'poetry', 'pipenv', 'pdm', 'hatch'
 // quadratic time.
 const MAX_RUNNER_EVALUATORS = 8;
 const TOO_MANY_RUNNER_EVALUATORS = Symbol('too many runner evaluators');
+// bun and deno options whose value is the next word, not a script operand.
+const RUNTIME_OPTIONS_WITH_VALUES = new Set([
+  ...DENO_EVAL_OPTIONS_WITH_VALUES, '-r', '--require', '--preload', '--cwd', '-d', '--define', '-l', '--loader',
+  '--tsconfig-override', '--main-fields', '--conditions', '--lock', '--env-file', '--port',
+]);
 // node options whose value is the next word, not a script operand.
 const NODE_OPTIONS_WITH_VALUES = new Set([
   '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--input-type', '--env-file',
+  '--title', '--inspect-port', '--debug-port', '--disable-warning', '--redirect-warnings',
 ]);
+
+// Options that take no value. Only these are known not to take the next
+// word as a value; every other unlisted option might, so the scan below
+// fails closed after one. deno reads an optional permission or check value
+// only when it is attached with `=`.
+const RUNTIME_BOOLEAN_OPTIONS = {
+  node: new Set(['--enable-source-maps', '--expose-gc', '--watch', '--trace-warnings', '--trace-deprecation',
+    '--trace-uncaught', '--pending-deprecation', '--throw-deprecation', '--preserve-symlinks',
+    '--experimental-strip-types', '--experimental-transform-types', '--experimental-vm-modules']),
+  bun: new Set(['--bun', '-b', '--smol', '--hot', '--watch', '--silent', '--prefer-offline', '--prefer-latest']),
+  deno: new Set(['-A', '--allow-all', '-q', '--quiet', '--watch', '--reload', '--check', '--frozen', '--cached-only']),
+};
+function isRuntimeBooleanOption(executable, option) {
+  if (option.startsWith('--no-')) return true;
+  if (executable === 'deno' && /^--(?:allow|deny|unstable)(?:-[a-z-]+)?$/.test(option)) return true;
+  return RUNTIME_BOOLEAN_OPTIONS[executable].has(option);
+}
 
 function commandBasename(word) {
   return path.basename((word || '').replace(/\\/g, '/')).replace(/\.exe$/i, '');
 }
 
+// node is installed under distribution and versioned names too (`nodejs`,
+// `node22`, `node18.20`), and a package runner takes a version after `@`
+// (`npx node@20`); each runs a program the same way. The TypeScript runners
+// tsx (and its alias esno) and ts-node (with its esm, cwd-mode and
+// transpile-only binaries) take node's code options (`-e`, `--eval`, `-p`,
+// `--print`) and, with no script, run the program on stdin, so they are read
+// as node too. ts-node-script and vite-node are not: neither takes inline
+// code or runs a program from stdin, so each runs only the script it names.
+const NODE_ALIAS = /^(?:node(?:js)?[\d.]*|tsx|esno|ts-node(?:-esm|-cwd|-transpile-only)?)$/;
+function evaluatorBasename(word) {
+  const name = commandBasename(word).replace(/(.)@[^@]*$/, '$1');
+  return NODE_ALIAS.test(name) ? 'node' : name;
+}
+
+// JavaScript package runners that run a command named by a later word:
+// npx, bunx and pnpx always; npm, pnpm and yarn through their exec-style
+// subcommands, and pnpm and yarn also when the command is itself an
+// evaluator (`yarn node`, `pnpm node`). Global options come first, and one
+// may take the next word as its value (`npm -w foo exec`, `pnpm --filter x
+// exec`, `pnpm -C dir exec`, `yarn --cwd x node`), so a word right after an
+// option is read as a possible value and the word after it is tried too.
+// `yarn workspace NAME` runs the command that follows the workspace name,
+// and `yarn workspaces foreach` the command after its own options.
+const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
+const PACKAGE_RUNNER_SUBCOMMANDS = {
+  npm: new Set(['exec', 'x']),
+  pnpm: new Set(['exec', 'dlx']),
+  yarn: new Set(['exec', 'dlx', 'run', 'node']),
+};
+function isPackageRunner(words, executableIndex, executable) {
+  if (PACKAGE_RUNNERS.has(executable)) return true;
+  const subcommands = PACKAGE_RUNNER_SUBCOMMANDS[executable];
+  if (!subcommands) return false;
+  let afterOption = false;
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const word = words[index].value;
+    if (word.startsWith('-')) {
+      afterOption = !word.includes('=');
+      continue;
+    }
+    if (subcommands.has(word) || (executable !== 'npm' && isEvaluatorName(evaluatorBasename(word)))) return true;
+    if (executable === 'yarn' && (word === 'workspace' || (word === 'workspaces' && words[index + 1]?.value === 'foreach'))) {
+      index++;
+      afterOption = false;
+      continue;
+    }
+    if (!afterOption) return false;
+    afterOption = false;
+  }
+  return false;
+}
+
 function isEvaluatorName(name) {
-  return name === 'node' || name === 'bun' || name === 'deno' || SCRIPT_EVALUATORS.some(script => script.name.test(name));
+  return name === 'node' || name === 'bun' || name === 'deno' || AWK_EVALUATOR.test(name)
+    || SCRIPT_EVALUATORS.some(script => script.name.test(name));
 }
 
 /**
- * The code a python, ruby or perl command line runs from its options, or
- * null when it runs a script file or module instead. A long option may take
- * the next word as its value (`--check-hash-based-pycs never`), so a word
- * after one that is not itself an option is skipped rather than ending the
- * scan; the first operand after that (a script file) ends the options. With
- * no operand, or `-`, the program is read from stdin (`{stdin: true}`).
+ * R program text with each dotted function name removed: a dotted R name
+ * before `(` is a call (`new.env()`), not a file. Other names stay, so a
+ * removed name never joins the text around it into a new word. One pass over
+ * the text.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripRCalls(text) {
+  const call = /\s*\(/y;
+  return text.replace(/[\w.]+/g, (name, offset) => {
+    if (!name.includes('.')) return name;
+    call.lastIndex = offset + name.length;
+    return call.test(text) ? ' ' : name;
+  });
+}
+
+/**
+ * The code a python, ruby, perl, php, osascript, R or lua command line runs
+ * from its options, or null when it runs a script file or module instead. A
+ * long option may take the next word as its value
+ * (`--check-hash-based-pycs never`), so a word after one that is not itself
+ * an option is skipped rather than ending the scan; the first operand after
+ * that (a script file, or the program's arguments after its code) ends the
+ * options. With no code and no operand, or `-`, the program is read from
+ * stdin (`{stdin: true}`), and so it is when a script file option names
+ * stdin (`php -f /dev/stdin`). lua runs its code and then a stdin operand
+ * (`lua -e CODE -`), so it returns both (`{code, stdin: true}`).
  * @param {Array<{value: string}>} words
  * @param {number} executableIndex
- * @param {{code: string, value: string, end: string}} script
- * @returns {{index: number, value: string}|{stdin: true}|null}
+ * @param {{code: string, value: string, end: string, file?: string, attached?: string, repeat?: boolean,
+ *   r?: boolean, dashDashStdin?: boolean, long?: {code: string[], file: string[]}}} script
+ * @returns {{code?: Array<{index: number, value: string}>, stdin?: true, rCalls?: true}|null}
  */
 function scriptEvaluatorSource(words, executableIndex, script) {
+  const code = [];
+  let fileGiven = false;
+  // A script file option or, for lua, a script operand after the code that
+  // names stdin.
+  let stdinScript = false;
+  const stdinSource = () => (script.r ? { stdin: true, rCalls: true } : { stdin: true });
+  const done = stdin => {
+    if (code.length > 0) return stdinScript ? { code, ...stdinSource() } : { code };
+    if (!stdinScript && (!stdin || fileGiven)) return null;
+    return stdinSource();
+  };
+  const scriptFile = value => {
+    if (value !== undefined && namesStdin(value)) stdinScript = true;
+    else fileGiven = true;
+  };
+  const operand = value => {
+    if (script.stdinAfterCode && value !== undefined && namesStdin(value)) stdinScript = true;
+  };
+  const addCode = (index, value) => code.push({ index, value: script.r ? stripRCalls(value) : value });
   for (let index = executableIndex + 1; index < words.length; index++) {
     const flag = words[index].value;
-    if (flag === '-') return { stdin: true };
-    if (flag === '--') return !words[index + 1] || words[index + 1].value === '-' ? { stdin: true } : null;
-    if (!flag.startsWith('-')) return null;
+    if (flag === '-') {
+      operand(flag);
+      return done(true);
+    }
+    if (flag === '--') {
+      operand(words[index + 1]?.value);
+      return done(script.dashDashStdin || !words[index + 1] || namesStdin(words[index + 1].value));
+    }
+    if (!flag.startsWith('-')) {
+      operand(flag);
+      return done(isStdinPath(flag));
+    }
     if (flag.startsWith('--')) {
-      if (!flag.includes('=') && words[index + 1] && !words[index + 1].value.startsWith('-')) index++;
+      if (script.r) {
+        if (flag === '--args') return done(true);
+        if (flag.startsWith('--file=')) scriptFile(flag.slice('--file='.length));
+        // `--expr CODE` and `--expr=CODE` are read as code like `-e CODE`.
+        if (flag === '--expr') {
+          if (words[index + 1]) addCode(++index, words[index].value);
+          if (!script.repeat) return done(false);
+        } else if (flag.startsWith('--expr=')) addCode(index, flag.slice('--expr='.length));
+        continue;
+      }
+      const [name, value] = flag.slice(2).split(/=(.*)/s);
+      if (script.long?.code.includes(name)) {
+        if (value !== undefined) addCode(index, value);
+        else if (words[index + 1]) addCode(++index, words[index].value);
+        continue;
+      }
+      if (script.long?.file.includes(name)) {
+        const next = words[index + 1]?.value;
+        // `--file -` leaves `-` for the loop, which reads it as stdin.
+        scriptFile(value !== undefined ? value : next !== undefined && !next.startsWith('-') ? next : '-');
+      }
+      const takesValue = script.long ? script.long.file.includes(name) || script.long.value.includes(name) : true;
+      if (takesValue && value === undefined && words[index + 1] && !words[index + 1].value.startsWith('-')) index++;
       continue;
     }
     for (let letter = 1; letter < flag.length; letter++) {
       const rest = flag.slice(letter + 1);
       if (script.code.includes(flag[letter])) {
-        if (rest) return { index, value: rest };
-        return words[index + 1] ? { index: index + 1, value: words[index + 1].value } : null;
+        if (rest) addCode(index, rest);
+        else if (words[index + 1]) addCode(++index, words[index].value);
+        if (!script.repeat) return done(false);
+        break;
       }
-      if (script.end.includes(flag[letter])) return null;
-      if (script.value.includes(flag[letter])) {
+      if (script.end.includes(flag[letter])) return done(false);
+      if (script.attached?.includes(flag[letter])) break;
+      if (script.file?.includes(flag[letter])) scriptFile(rest || words[index + 1]?.value);
+      if (script.value.includes(flag[letter]) || script.file?.includes(flag[letter])) {
         if (!rest) index++;
         break;
       }
     }
   }
-  return { stdin: true };
+  return done(true);
 }
 
 /**
- * Resolve only the exact source argument owned by a node/bun/deno, python,
- * ruby or perl evaluator. `{stdin: true}` means the evaluator reads its
- * program from stdin (`python3 -`, a bare `node`), so what earlier pipeline
- * segments print is its code.
+ * The program text an awk command line runs: its first operand, or the text
+ * of gawk's -e and --source options. A program file (`-f prog.awk`) is not
+ * read, the same as another evaluator's script file, and the operands after
+ * the program are data files, checked as paths. macOS awk reads only the
+ * first letter of an option, ignores options it does not know and runs the
+ * next word as its program (`awk -bf PROG`, `awk -l PROG`), so the value of
+ * any option but -F, -v and a leading -f is read as code too, and only a
+ * leading -f keeps the first operand from being read as the program.
+ * @param {Array<{value: string}>} words
+ * @param {number} executableIndex
+ * @returns {{code?: Array<{index: number, value: string}>, stdin?: true}|null}
+ */
+function awkProgramSource(words, executableIndex) {
+  const code = [];
+  let programFile = false;
+  let stdin = false;
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const word = words[index].value;
+    if (word === '--' || !word.startsWith('-') || word === '-') {
+      const operand = word === '--' ? index + 1 : index;
+      if (!programFile && words[operand]) code.push({ index: operand, value: words[operand].value });
+      break;
+    }
+    if (word.startsWith('--')) {
+      const [name, value] = word.slice(2).split(/=(.*)/s);
+      if (!name || !AWK_LONG_VALUES.some(long => long.startsWith(name))) continue;
+      if (value !== undefined) code.push({ index, value });
+      else if (words[index + 1]) {
+        code.push({ index: ++index, value: words[index].value });
+        // Both awks run `--source PROG` (macOS awk ignores the option), so
+        // the operands after it are data files.
+        if ('source'.startsWith(name)) programFile = true;
+      }
+      continue;
+    }
+    for (let letter = 1; letter < word.length; letter++) {
+      const option = word[letter];
+      if (AWK_SHORT_OPTIONAL_VALUES.includes(option)) break;
+      if (!AWK_SHORT_VALUES.includes(option)) continue;
+      const rest = word.slice(letter + 1);
+      const valueIndex = rest ? index : index + 1;
+      const text = rest || words[index + 1]?.value;
+      if (!rest) index++;
+      if (text === undefined) break;
+      if (option === 'f' && letter === 1) {
+        programFile = true;
+        if (namesStdin(text)) stdin = true;
+      } else if (letter > 1 || !'Fv'.includes(option)) {
+        code.push({ index: valueIndex, value: text });
+        // A separate `-e PROG` or `-W source=PROG` is the program to both
+        // awks, so the operands after it are data files.
+        const source = option === 'e' || (option === 'W' && /^s(?:o(?:u(?:r(?:c(?:e)?)?)?)?)?=/.test(text));
+        if (source && !rest) programFile = true;
+      }
+      break;
+    }
+  }
+  if (code.length === 0) return stdin ? { stdin: true } : null;
+  return stdin ? { code, stdin: true } : { code };
+}
+
+/**
+ * Resolve only the exact source arguments owned by a node/bun/deno, python,
+ * ruby, perl, php, osascript, R, lua or awk evaluator: `code` lists each
+ * word that holds program text and the text in it. `{stdin: true}` means the
+ * evaluator reads its program from stdin (`python3 -`, a bare `node`), so
+ * what earlier pipeline segments print is its code.
  * @param {Array<{value: string}>} words - Lexed command words
- * @returns {{index: number, value: string}|{stdin: true}|null|symbol}
+ * @returns {{code: Array<{index: number, value: string}>}|{stdin: true}|null|symbol}
  *   TOO_MANY_RUNNER_EVALUATORS when a runner names too many evaluators to read
  */
 function findEvaluatorSource(words) {
@@ -408,22 +671,24 @@ function findEvaluatorSource(words) {
     if (parsed.splitString) splitString = parsed.splitString;
     return parsed;
   });
-  if (splitString) return { index: splitString.index, value: '`' };
+  if (splitString) return { code: [{ index: splitString.index, value: '`' }] };
 
-  const executable = commandBasename(words[executableIndex]?.value);
-  if (!PROJECT_RUNNERS.has(executable)) return evaluatorSourceAt(words, executableIndex, executable);
+  const executable = evaluatorBasename(words[executableIndex]?.value);
+  if (!PROJECT_RUNNERS.has(executable) && !isPackageRunner(words, executableIndex, executable)) {
+    return evaluatorSourceAt(words, executableIndex, executable);
+  }
   // The runner's own options and their values come first, and an option
   // value may itself name an evaluator (`uv run --with python node -e
   // CODE`), so each later word that names one is tried until one runs code.
   let tried = 0;
   let stdin = null;
   for (let index = executableIndex + 1; index < words.length; index++) {
-    const name = commandBasename(words[index].value);
+    const name = evaluatorBasename(words[index].value);
     if (!isEvaluatorName(name)) continue;
     if (++tried > MAX_RUNNER_EVALUATORS) return TOO_MANY_RUNNER_EVALUATORS;
     const source = evaluatorSourceAt(words, index, name);
+    if (source?.code) return source;
     if (source?.stdin) stdin = source;
-    else if (source) return source;
   }
   return stdin;
 }
@@ -433,20 +698,31 @@ function findEvaluatorSource(words) {
  * @param {Array<{value: string}>} words
  * @param {number} executableIndex
  * @param {string} executable - Its basename
- * @returns {{index: number, value: string}|{stdin: true}|null}
+ * @returns {{code: Array<{index: number, value: string}>}|{stdin: true}|null}
  */
 function evaluatorSourceAt(words, executableIndex, executable) {
   const source = evaluatorOwnSource(words, executableIndex, executable);
   // `node --version` and `python3 -h` print and exit without reading stdin
-  // (python's `-v` is verbose and still reads it).
-  const exits = executable === 'node' || /^perl/.test(executable) ? /^(?:--version|--help|-[hvV])$/ : /^(?:--version|--help|-[hV])$/;
-  if (source?.stdin && words.slice(executableIndex + 1).some(word => exits.test(word.value))) return null;
+  // (python's `-v` is verbose and still reads it), and so do php's -i, -m and
+  // --ini.
+  // php's -S runs a web server instead. Only the evaluator's own options
+  // count, not the program's arguments after `-`, `--` or R's `--args`.
+  const exits = /^php/.test(executable) ? /^(?:--version|--help|--ini|--info|--modules|-[hvVim]|-S.*)$/
+    : /^(?:node|perl|lua)/.test(executable) ? /^(?:--version|--help|-[hvV])$/ : /^(?:--version|--help|-[hV])$/;
+  if (!source?.stdin || source.code) return source;
+  // `lua -v -` prints its version and still runs stdin.
+  if (/^lua/.test(executable) && words.slice(executableIndex + 1).some(word => word.value === '-')) return source;
+  for (const { value } of words.slice(executableIndex + 1)) {
+    if (value === '-' || value === '--' || value === '--args') break;
+    if (exits.test(value)) return null;
+  }
   return source;
 }
 
 function evaluatorOwnSource(words, executableIndex, executable) {
   const script = SCRIPT_EVALUATORS.find(({ name }) => name.test(executable));
   if (script) return scriptEvaluatorSource(words, executableIndex, script);
+  if (AWK_EVALUATOR.test(executable)) return awkProgramSource(words, executableIndex);
   if (executable !== 'node' && executable !== 'bun' && executable !== 'deno') return null;
   if (executable === 'deno' && words[executableIndex + 1]?.value === 'eval') {
     let sourceIndex = executableIndex + 2;
@@ -458,24 +734,70 @@ function evaluatorOwnSource(words, executableIndex, executable) {
       }
       sourceIndex += DENO_EVAL_OPTIONS_WITH_VALUES.has(option) ? 2 : 1;
     }
-    return words[sourceIndex] ? { index: sourceIndex, value: words[sourceIndex].value } : null;
+    return words[sourceIndex] ? { code: [{ index: sourceIndex, value: words[sourceIndex].value }] } : null;
   }
 
-  // node with no script operand, or `-`, runs its program from stdin.
+  // node with no script operand, or `-`, runs its program from stdin. node,
+  // bun and deno also run it when the script operand names stdin (`node
+  // /dev/stdin`, `bun -`, `bun run -`, `deno run -`), after bun's or deno's
+  // `run` subcommand; another subcommand (`deno fmt -`, `bun test`) does not
+  // run a program, and with no script bun and deno do not read one. An
+  // option value that names stdin (`node -r /dev/stdin`, which preloads the
+  // program on stdin) counts as well. These lists can never name every
+  // option that takes a value, so the word after an option they do not know
+  // may be its value rather than the script: the word after that one is then
+  // checked for stdin too, and the check fails closed.
+  const runtimeValues = executable === 'node' ? NODE_OPTIONS_WITH_VALUES : RUNTIME_OPTIONS_WITH_VALUES;
   let scriptOperand = false;
+  let subcommand = executable === 'node';
+  let stdinScript = false;
+  let afterUnknownOption = false;
   for (let index = executableIndex + 1; index < words.length; index++) {
     const flag = words[index].value;
+    const mayBeOptionValue = afterUnknownOption;
+    afterUnknownOption = false;
     const inline = flag.match(/^--(?:eval|print)=(.*)$/s);
-    if (inline) return { index, value: inline[1] };
+    if (inline) return { code: [{ index, value: inline[1] }] };
     // `-e CODE`, `-pe CODE`, and the code attached: `-eCODE`.
     if (/^(?:-[ep]+|--(?:eval|print))$/.test(flag)) {
-      return words[index + 1] ? { index: index + 1, value: words[index + 1].value } : null;
+      return words[index + 1] ? { code: [{ index: index + 1, value: words[index + 1].value }] } : null;
     }
     const attached = flag.match(/^-[ep](.+)$/s);
-    if (attached) return { index, value: attached[1] };
-    if (NODE_OPTIONS_WITH_VALUES.has(flag)) index++;
-    else if (flag !== '-' && !flag.startsWith('-')) scriptOperand = true;
+    if (attached) return { code: [{ index, value: attached[1] }] };
+    if (scriptOperand) continue;
+    const longValue = flag.match(/^--[^=]+=(.*)$/s);
+    if (longValue) {
+      if (namesStdin(longValue[1])) stdinScript = true;
+      continue;
+    }
+    if (runtimeValues.has(flag)) {
+      if (words[index + 1] && namesStdin(words[++index].value)) stdinScript = true;
+      continue;
+    }
+    // After `--` the next word is the script.
+    const operand = flag === '--' ? words[++index]?.value : flag;
+    if (operand === undefined) break;
+    if (operand === '-') {
+      if (executable !== 'node' || flag === '--') stdinScript = true;
+      continue;
+    }
+    if (flag !== '--' && flag.startsWith('-')) {
+      afterUnknownOption = !isRuntimeBooleanOption(executable, flag);
+      continue;
+    }
+    if (!subcommand) {
+      subcommand = true;
+      if (operand === 'run') continue;
+    }
+    scriptOperand = true;
+    if (isStdinPath(operand)) stdinScript = true;
+    if (mayBeOptionValue) {
+      let next = index + 1;
+      if (executable !== 'node' && words[next]?.value === 'run') next++;
+      if (words[next] && namesStdin(words[next].value)) stdinScript = true;
+    }
   }
+  if (stdinScript) return { stdin: true };
   return executable === 'node' && !scriptOperand ? { stdin: true } : null;
 }
 
@@ -484,14 +806,56 @@ function isRuntimeEnvironmentReference(value) {
 }
 
 /**
- * Common evaluator quoting is inspected, but legacy backticks are deliberately
- * opaque: partially parsing them alternates between false blocks and missed
- * nested shell reads.
+ * Split evaluator code into the words a file read could name. A backtick is a
+ * separator like a quote: in perl, ruby and php code it runs a shell command
+ * and in JavaScript it opens a template literal, so the text between
+ * backticks is read like the rest of the code rather than skipped.
  */
+const EVALUATOR_TOKEN = /[^\s"'`|;&<>(){}\[\],]+/g;
+// The same split keeping brackets inside a word, so a bracket class in a glob
+// (`.en[v]`, `.[e]nv`) stays whole. Only a word that is then read as a code
+// glob is kept from it, so an array subscript such as `a[0]` is not a path.
+const EVALUATOR_GLOB_TOKEN = /[^\s"'`|;&<>(){},]+/g;
+function addEvaluatorTokens(tokens, text) {
+  for (const value of text.match(EVALUATOR_TOKEN) || []) tokens.add(value);
+  if (!text.includes('[')) return;
+  for (const value of text.match(EVALUATOR_GLOB_TOKEN) || []) {
+    if (value.includes('[') && isCodeGlob(value)) tokens.add(value);
+  }
+}
 function extractEvaluatorTokens(source) {
-  if (source.includes('`')) return [];
-  return (source.match(/[^\s"'`|;&<>(){}\[\],]+/g) || [])
-    .filter(value => !isRuntimeEnvironmentReference(value));
+  const tokens = new Set();
+  addEvaluatorTokens(tokens, source);
+  // A shell that runs a command from the code joins the parts of a word
+  // around its quotes (`cat .e""nv` and `cat .e"n"v` read .env) and drops a
+  // backslash before a letter (`cat .e\nv`), and python and ruby join
+  // adjacent string literals, with or without whitespace between them
+  // (`".e""nv"`, `".e" "nv"`), so the code with those quotes and backslashes
+  // removed is read too. This only adds words, so regex text such as `\.env`
+  // keeps its first reading.
+  if (/["'\\]/.test(source)) {
+    const joined = source
+      .replace(/(["'])(?:\s|\\\n)+(["'])/g, '$1$2')
+      .replace(/\\?["']/g, '')
+      .replace(/(?<!\\)\\+(?=[A-Za-z0-9])/g, '');
+    addEvaluatorTokens(tokens, joined);
+  }
+  return [...tokens].filter(value => !isRuntimeEnvironmentReference(value));
+}
+
+/**
+ * Whether a word of evaluator code is read as a glob. Code that runs a shell
+ * command (`cat .en*`) or calls a glob function (`glob.glob(".en*")`) can
+ * name a dotenv file by a dot-leading glob, but code is full of regex text
+ * such as `s/.+//`, so only a dot-leading glob with a letter outside its
+ * bracket classes is read as one: `.en*` and `.e?v`, not a bare dot-star or
+ * `.[a-z]*`.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isCodeGlob(value) {
+  const basename = path.basename(value.replace(/\\/g, '/'));
+  return basename.startsWith('.') && /[*?[]/.test(basename) && /[A-Za-z]/.test(basename.replace(/\[[^\][]*\]/g, ''));
 }
 /**
  * Extract balanced command-substitution bodies while respecting shell quotes.
@@ -1661,6 +2025,159 @@ function searchPatternIndex(segment, words) {
  * @param {{paths: Array<Object>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}} result - Collector
  * @param {number} depth - Executor nesting depth of `command`
  */
+/**
+ * A POSIX command line with each process substitution (`<(cmd)`, `>(cmd)`)
+ * replaced by the descriptor path bash passes in its place, and the bodies
+ * that run. Quotes and escapes are followed; a substitution that never closes
+ * runs to the end of the line.
+ * @param {string} text
+ * @returns {{text: string, bodies: string[]}|null} null when there is none
+ */
+function processSubstitutionParts(text) {
+  if (!/[<>]\(/.test(text)) return null;
+  const bodies = [];
+  let outer = '';
+  let from = 0;
+  // Index after the quoted text or escape that starts at `at`, or `at`.
+  const skipQuoted = at => {
+    const char = text[at];
+    if (char === '\\') return at + 2;
+    if (char === "'") {
+      const close = text.indexOf("'", at + 1);
+      return close === -1 ? text.length : close + 1;
+    }
+    if (char === '"') {
+      let index = at + 1;
+      while (index < text.length && text[index] !== '"') index += text[index] === '\\' ? 2 : 1;
+      return index + 1;
+    }
+    return at;
+  };
+  for (let index = 0; index < text.length;) {
+    const after = skipQuoted(index);
+    if (after !== index) {
+      index = after;
+      continue;
+    }
+    if ((text[index] !== '<' && text[index] !== '>') || text[index + 1] !== '(') {
+      index++;
+      continue;
+    }
+    let depth = 1;
+    let end = index + 2;
+    while (end < text.length) {
+      const skipped = skipQuoted(end);
+      if (skipped !== end) {
+        end = skipped;
+        continue;
+      }
+      if (text[end] === '(') depth++;
+      else if (text[end] === ')' && --depth === 0) break;
+      end++;
+    }
+    outer += `${text.slice(from, index)} /dev/fd/63 `;
+    bodies.push(text.slice(index + 2, Math.min(end, text.length)));
+    from = end + 1;
+    index = end + 1;
+  }
+  if (bodies.length === 0) return null;
+  return { text: outer + text.slice(Math.min(from, text.length)), bodies };
+}
+
+/**
+ * Command lines with their process substitutions read as command lines of
+ * their own. The outer line names the descriptor in each one's place, so an
+ * evaluator reads it as a program it is given (`node <(echo CODE)`), and the
+ * body, which bash runs, is checked like any other command line.
+ * @param {string[]} lines
+ * @param {{uninspectable: string[]}} result
+ * @param {{chars: number, seen: Set<string>, scan: {scanned: number}}} budget
+ * @returns {string[]}
+ */
+function separateProcessSubstitutions(lines, result, budget) {
+  const separated = [];
+  const queue = lines.map(line => ({ line, depth: 0 }));
+  for (let index = 0; index < queue.length && result.uninspectable.length === 0; index++) {
+    const { line, depth } = queue[index];
+    const parts = processSubstitutionParts(line);
+    if (!parts) {
+      separated.push(line);
+      continue;
+    }
+    if (depth >= MAX_ENV_SPLIT_DEPTH) {
+      result.uninspectable.push('the command nests process substitutions too deeply to inspect');
+      break;
+    }
+    separated.push(parts.text);
+    for (const body of parts.bodies) {
+      for (const segment of splitPrivacyCommandSegments(body, SHELL_DIALECT_POSIX, result, depth + 1, [], budget, SUBSTITUTION_CONTEXT)) {
+        queue.push({ line: segment, depth: depth + 1 });
+      }
+    }
+  }
+  return separated;
+}
+
+/**
+ * The words a here-string (`<<< WORD`) feeds to the command's stdin, or null
+ * when there is none. `strings` holds each here-string word; `skip` holds
+ * those and the descriptor word of a prefixed here-string (`0<<< WORD`,
+ * `3<<< WORD`), which the lexer reads as a word of its own but the shell
+ * reads as part of the redirection, so it is never the evaluator's script
+ * operand.
+ * @param {string} segment
+ * @param {Array<{start: number, end: number, value: string}>} words
+ * @returns {{strings: Set<number>, skip: Set<number>}|null}
+ */
+function hereStringIndexes(segment, words) {
+  if (!segment.includes('<<<')) return null;
+  const strings = new Set();
+  const skip = new Set();
+  for (let index = 0; index < words.length; index++) {
+    let at = words[index].start;
+    while (at > 0 && /\s/.test(segment[at - 1])) at--;
+    if (at < 3 || segment.slice(at - 3, at) !== '<<<') continue;
+    strings.add(index);
+    skip.add(index);
+    const previous = words[index - 1];
+    if (
+      previous && previous.end === at - 3 && /^\d+$/.test(previous.value)
+      && segment.slice(previous.start, previous.end) === previous.value
+      && (previous.start === 0 || /\s/.test(segment[previous.start - 1]))
+    ) skip.add(index - 1);
+  }
+  return strings.size > 0 ? { strings, skip } : null;
+}
+
+/**
+ * The evaluator source of a command line. A here-string is stdin, not an
+ * operand, so it is left out when the evaluator's operands are read, and it
+ * is the program when the evaluator reads its program from stdin
+ * (`python3 - <<< CODE`).
+ * @param {string} segment
+ * @param {Array<{value: string, start: number, end: number}>} words
+ */
+function segmentEvaluatorSource(segment, words) {
+  const hereStrings = hereStringIndexes(segment, words);
+  if (!hereStrings) return findEvaluatorSource(words);
+  const kept = [];
+  const keptIndexes = [];
+  for (const [index, word] of words.entries()) {
+    if (hereStrings.skip.has(index)) continue;
+    kept.push(word);
+    keptIndexes.push(index);
+  }
+  const source = findEvaluatorSource(kept);
+  if (!source || source === TOO_MANY_RUNNER_EVALUATORS) return source;
+  const code = (source.code || []).map(entry => ({ ...entry, index: keptIndexes[entry.index] }));
+  if (source.stdin) {
+    for (const index of hereStrings.strings) {
+      code.push({ index, value: source.rCalls ? stripRCalls(words[index].value) : words[index].value });
+    }
+  }
+  return code.length > 0 ? { ...source, code } : source;
+}
+
 function scanShellCommand(command, dialect, result, depth) {
   // An uninspectable command is blocked whatever paths it names, so reading
   // the rest of it only spends time.
@@ -1705,7 +2222,8 @@ function scanShellCommand(command, dialect, result, depth) {
     result.uninspectable.push(error.message);
     return;
   }
-  const lines = splitPrivacyCommandSegments(normalized, dialect, result, 0, [], budget);
+  let lines = splitPrivacyCommandSegments(normalized, dialect, result, 0, [], budget);
+  if (!powershell) lines = separateProcessSubstitutions(lines, result, budget);
   // The env -S strings and substitutions read past the command's own text
   // count toward the same cap, or nesting them in many arguments multiplies
   // the work just the same.
@@ -1722,7 +2240,7 @@ function scanShellCommand(command, dialect, result, depth) {
   const stdinDialect = stdinExecutors.find(Boolean)?.dialect;
   const stdinCmd = stdinExecutors.some(executor => executor?.cmd);
 
-  const evaluatorSources = segments.map(({ words }) => findEvaluatorSource(words));
+  const evaluatorSources = segments.map(({ segment, words }) => segmentEvaluatorSource(segment, words));
   if (evaluatorSources.includes(TOO_MANY_RUNNER_EVALUATORS)) {
     result.uninspectable.push('the command names too many evaluators after a runner to inspect');
     return;
@@ -1730,10 +2248,14 @@ function scanShellCommand(command, dialect, result, depth) {
   // An evaluator that reads its program from stdin (`echo CODE | python3 -`)
   // runs what the other segments print, so their words are read as code too.
   const stdinProgram = evaluatorSources.some(source => source?.stdin);
+  // Only R reads every stdin program here, so R's function calls are not files.
+  const stdinRCalls = stdinProgram && evaluatorSources.every(source => !source?.stdin || source.rCalls);
 
   for (const [segmentIndex, { segment, words }] of segments.entries()) {
     if (result.uninspectable.length > 0) return;
     const evaluatorSource = evaluatorSources[segmentIndex];
+    // The words that hold program text, and the text each holds.
+    const codeWords = new Map((evaluatorSource?.code || []).map(({ index, value }) => [index, value]));
     const values = words.map(word => word.value);
     const executor = findShellExecutor(values);
     // The search pattern of grep or rg is text it matches, not a file it reads.
@@ -1744,7 +2266,7 @@ function scanShellCommand(command, dialect, result, depth) {
       // A message argument (`git commit -m`, `gh --body`) is text the
       // command sends, never a file it opens.
       if (
-        !powershell && result.commandsTrusted && evaluatorSource?.index !== index
+        !powershell && result.commandsTrusted && !codeWords.has(index)
         && isMessageValueWord(values, index) && !isRedirectOperand(segment, words[index].start)
       ) continue;
       // A command line an executor runs is checked word by word below, not
@@ -1756,8 +2278,8 @@ function scanShellCommand(command, dialect, result, depth) {
       // A POSIX shell expands unquoted braces before it opens a file
       // (`cat .e{n,x}v` reads .env), so each word they build is checked.
       let candidates;
-      if (evaluatorSource?.index === index) {
-        candidates = extractEvaluatorTokens(evaluatorSource.value).map(value => ({ value, unquotedGlob: false }));
+      if (codeWords.has(index)) {
+        candidates = extractEvaluatorTokens(codeWords.get(index)).map(value => ({ value, unquotedGlob: false, code: true }));
       } else {
         candidates = powershell ? null : braceExpansionWords(segment.slice(words[index].start, words[index].end));
         if (candidates === TOO_MANY_BRACE_WORDS) {
@@ -1766,11 +2288,12 @@ function scanShellCommand(command, dialect, result, depth) {
         }
         candidates ||= [words[index]];
         if (stdinProgram && !evaluatorSource?.stdin) {
-          candidates = candidates.concat(extractEvaluatorTokens(values[index]).map(value => ({ value, unquotedGlob: false })));
+          const program = stdinRCalls ? stripRCalls(values[index]) : values[index];
+          candidates = candidates.concat(extractEvaluatorTokens(program).map(value => ({ value, unquotedGlob: false, code: true })));
         }
       }
 
-      for (const { value: rawWord, unquotedGlob } of candidates) {
+      for (const { value: rawWord, unquotedGlob, code } of candidates) {
         const colonParameter = powershell ? rawWord.match(/^[-–-―][A-Za-z][\w-]*:(.+)$/) : null;
         const rawValue = colonParameter ? colonParameter[1] : rawWord;
         const assignment = rawValue.match(assignmentPattern);
@@ -1788,7 +2311,7 @@ function scanShellCommand(command, dialect, result, depth) {
         // shell running on Windows, such as Git Bash.
         const glob = powershell
           ? !POWERSHELL_PATTERN_OPERATOR.test(values[index - 1] || '')
-          : evaluatorSource?.index !== index && unquotedGlob;
+          : code ? isCodeGlob(value) : !codeWords.has(index) && unquotedGlob;
         const matchOptions = { ignoreCase: powershell, glob, shortName: powershell || process.platform === 'win32' };
         const isDotenvCandidate = ((powershell ? value.toLowerCase() : value).includes('.env') || isDotenvAlias(value, matchOptions))
           && (isPrivacySensitive(value, matchOptions) || isSafeFile(value));
@@ -1796,7 +2319,7 @@ function scanShellCommand(command, dialect, result, depth) {
           const entry = { value, field: 'command' };
           if (powershell) entry.ignoreCase = true;
           if (glob) entry.glob = true;
-          if (evaluatorSource?.index !== index && isRedirectTarget(segment, words[index])) {
+          if (!codeWords.has(index) && isRedirectTarget(segment, words[index])) {
             entry.operation = 'write';
           }
           result.paths.push(entry);
@@ -2315,9 +2838,11 @@ function isPrivacyBlockDisabled(options) {
  * @param {{files: string[], patterns: string[]}} [projectIgnore] - Untrusted
  *   project `.pikitignore` rules that would skip this path; the question then
  *   shows them and also asks to trust them.
+ * @param {boolean} [sessionRead] - The approval is remembered for reads of
+ *   this path for the rest of the session; the question says so.
  * @returns {Object} Prompt data object
  */
-function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
+function buildPromptData(filePath, operation = 'read', cwd, projectIgnore, sessionRead = false) {
   const basename = path.basename(filePath);
   const resolvedPath = cwd ? path.resolve(cwd, filePath) : filePath;
   const trustOffer = Boolean(projectIgnore?.files?.length);
@@ -2326,7 +2851,9 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
       + `This project's .pikitignore (${projectIgnore.files.join(', ')}) allows it, but those rules come with the repository and are not trusted yet. `
       + `Approving also trusts these rules, which skip the privacy check for every project path they match until the files change: ${formatIgnoreRules(projectIgnore.patterns)}. `
       + 'Do you approve this access and trust these rules?'
-    : `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve this one time?`;
+    : operation === 'read' && sessionRead
+      ? `I need to read "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve reading it in this session?`
+      : `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve this one time?`;
   return {
     type: 'PRIVACY_PROMPT',
     file: filePath,
@@ -2338,8 +2865,10 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
       text,
       options: [
         trustOffer
-          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename} and apply this project's .pikitignore rules until they change` }
-          : { label: 'Yes, approve once', description: `Allow one ${operation} of ${basename}` },
+          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename}${operation === 'read' && sessionRead ? ' (remembered for this session)' : ''} and apply this project's .pikitignore rules until they change` }
+          : operation === 'read' && sessionRead
+            ? { label: 'Yes, approve', description: `Allow reading ${basename} for the rest of this session` }
+            : { label: 'Yes, approve once', description: `Allow one ${operation} of ${basename}` },
         { label: 'No, skip this file', description: 'Continue without accessing this file' }
       ]
     }
@@ -2418,6 +2947,9 @@ function collectSensitiveAccesses(toolName, paths) {
  *   `projectSkipped` so the caller can surface it.
  * @param {boolean} [params.options.offerTrust=true] - Whether an approval
  *   can record trust in project rules; when false the question never offers it.
+ * @param {(access: {filePath: string, operation: string}) => boolean} [params.options.isRemembered]
+ *   Reports whether the user already approved reading this path in this
+ *   session. A remembered unmarked read is dropped; writes and edits never are.
  * @param {ReturnType<typeof analyzeToolInput>} [params.options.analysis] - The
  *   result of analyzeToolInput for this same toolInput and toolName, when the
  *   caller already has it.
@@ -2437,11 +2969,13 @@ function collectSensitiveAccesses(toolName, paths) {
  *   suspicious?: boolean,
  *   promptData?: Object,
  *   projectIgnoreTrust?: {projectRoot: string, digest: string, files: string[]},
- *   projectSkipped?: Array<{filePath: string, operation: string}>
+ *   projectSkipped?: Array<{filePath: string, operation: string}>,
+ *   remembered?: Array<{filePath: string, operation: string}>,
+ *   sessionRead?: boolean
  * }}
  */
 function checkPrivacy({ toolName, toolInput, options = {} }) {
-  const { disabled, cwd, isGranted = () => false, akignore, offerTrust = true, analysis } = options;
+  const { disabled, cwd, isGranted = () => false, isRemembered = () => false, akignore, offerTrust = true, rememberReads = true, analysis } = options;
 
   // Check if disabled via options or config
   if (disabled || isPrivacyBlockDisabled({ cwd })) {
@@ -2460,13 +2994,26 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
     };
   }
 
-  const { accesses, projectSkipped } = applyAkignore(
+  const commandSkippable = typeof toolInput?.command !== 'string' || SIMPLE_READ_COMMAND.test(toolInput.command);
+  const { accesses: guarded, projectSkipped } = applyAkignore(
     collectSensitiveAccesses(toolName, paths),
     akignore,
-    typeof toolInput?.command !== 'string' || SIMPLE_READ_COMMAND.test(toolInput.command),
+    commandSkippable,
   );
+  // A read the user already approved in this session exposes nothing new: its
+  // content is in context. A marked path keeps the grant flow, so the marker
+  // never reaches the tool. pi-light-kit: `rememberReads: false` keeps every
+  // approval one-time where no trusted ask-user channel answers the question.
+  const unremembered = guarded.map(access => (
+    rememberReads && isSessionRememberable(access, commandSkippable) ? { ...access, sessionRememberable: true } : access));
+  const remembered = unremembered.filter(access =>
+    access.sessionRememberable && !access.approvalClaimed && isRemembered(access));
+  const accesses = unremembered.filter(access => !remembered.includes(access));
   if (accesses.length === 0) {
-    return projectSkipped.length > 0 ? { blocked: false, projectSkipped } : { blocked: false };
+    const allowed = { blocked: false };
+    if (projectSkipped.length > 0) allowed.projectSkipped = projectSkipped;
+    if (remembered.length > 0) allowed.remembered = remembered;
+    return allowed;
   }
 
   const pending = accesses.filter(access => !(access.approvalClaimed && isGranted(access)));
@@ -2489,7 +3036,10 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
   const offered = offerTrust && rulesFitQuestion(akignore?.projectPatterns)
     ? pending.find(access => access.projectIgnorePending)
     : undefined;
-  const first = offered || pending[0];
+  // Ask about the strongest operation in the call, so a read question never
+  // stands in for a write the same approval covers.
+  const first = offered || pending.find(access => access.operation !== 'read') || pending[0];
+  const sessionRead = pending.every(access => access.sessionRememberable);
   const projectIgnoreTrust = offered
     ? {
       projectRoot: akignore.projectRoot,
@@ -2504,10 +3054,23 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
     operation: first.operation,
     accesses: pending,
     reason: `Sensitive file ${first.operation} requires user approval`,
-    promptData: buildPromptData(first.filePath, first.operation, cwd, projectIgnoreTrust)
+    sessionRead,
+    promptData: buildPromptData(first.filePath, first.operation, cwd, projectIgnoreTrust, sessionRead)
   };
   if (projectIgnoreTrust) result.projectIgnoreTrust = projectIgnoreTrust;
   return result;
+}
+
+// A session can remember only a read that cannot change the file: a direct
+// read-tool path, or a command that is one program which only reads its plain
+// operands. A shell command that names the path for anything else (rm, sed -i,
+// cp over it) is labelled a read by the analyzer and must keep asking. A glob
+// is never remembered, because it can match a file created later.
+const GLOB_CHARACTERS = /[*?[\]{}]/;
+function isSessionRememberable(access, commandSkippable) {
+  return access.operation === 'read'
+    && (!access.fromCommand || Boolean(commandSkippable))
+    && !GLOB_CHARACTERS.test(access.filePath);
 }
 
 /**
