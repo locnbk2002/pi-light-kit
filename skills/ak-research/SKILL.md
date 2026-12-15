@@ -73,6 +73,13 @@ You will analyze gathered information by:
 
 For broad deliverables, use `references/report-template.md` selectively. A narrow question needs the answer, supporting sources, scope/version and uncertainty:
 
+For a traceable presentation or workbook, hand off a local evidence table.
+Keep stable claim IDs across slides, series and cells. Record location, source
+URL or supplied file alias and locator, retrieval date, reporting period, units,
+original inputs, transformations, assumptions and rounding. Label estimates
+separately. Flag missing or conflicting evidence and withhold unsupported facts.
+Export only reviewed fields without private paths, credentials or raw notes.
+
 ## Quality Standards
 
 You will ensure all research meets these criteria:
