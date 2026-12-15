@@ -1327,7 +1327,15 @@ const COMMAND_REDEFINITION = new RegExp([
  * @param {{commandsTrusted: boolean}} result
  */
 function noteCommandRedefinition(code, result) {
-  if (result.commandsTrusted && COMMAND_REDEFINITION.test(code)) result.commandsTrusted = false;
+  if (!result.commandsTrusted) return;
+  // The shell joins quoted and escaped pieces of a word (`sour''ce`, `\.`,
+  // `"eval"`), so the pattern is matched on the text with quotes and
+  // backslashes removed as well. An ANSI-C string with an escape
+  // (`$'\x73ource'`) can spell any name, so it counts by itself.
+  const joined = code.replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '');
+  if (COMMAND_REDEFINITION.test(code) || COMMAND_REDEFINITION.test(joined) || /\$'[^']*\\/.test(code)) {
+    result.commandsTrusted = false;
+  }
 }
 
 // git subcommands whose -m / --message value is the message text.
