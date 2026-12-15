@@ -96,6 +96,28 @@ for (const unattended of [{ PI_KIT_UNATTENDED: '1' }, { CI: 'true' }]) {
   });
 }
 
+test('an uninspectable command in an unattended run keeps its own reason and guidance', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-')));
+  const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-home-'));
+  try {
+    let command = 'echo x';
+    for (let i = 0; i < 40; i++) command = `echo $(${command})`;
+    const payload = { hook_event_name: 'PreToolUse', session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command } };
+    const run = spawnSync(process.execPath, [HOOK], {
+      input: JSON.stringify(payload),
+      env: { PATH: '/usr/bin:/bin', HOME: kitHome, PI_KIT_HOME: kitHome, PI_KIT_UNATTENDED: '1' },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /cannot be checked for sensitive file access/);
+    assert.match(run.stderr, /plain, readable form/);
+    assert.doesNotMatch(run.stderr, /undefined/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(kitHome, { recursive: true, force: true });
+  }
+});
+
 test('user-level [privacy] rules in $PI_KIT_HOME/.pikitignore open the file without any approval', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-')));
   const kitHome = fs.mkdtempSync(path.join(os.tmpdir(), 'privacy-pi-home-'));

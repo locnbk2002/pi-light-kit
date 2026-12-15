@@ -480,7 +480,7 @@ async function main() {
   // Unattended runs neither ask nor take an approval: a grant left pending by
   // an earlier attended question is no answer from anyone watching this run,
   // so an APPROVED: retry is skipped like the first access.
-  const unattended = result.blocked || result.approved ? unattendedReason(hookData) : null;
+  const unattended = (result.blocked && !result.uninspectable) || result.approved ? unattendedReason(hookData) : null;
   if (unattended) {
     const exitCode = blockToolUse(formatUnattendedMessage({ result, reason: unattended }), { runtime });
     timer.end({ ...akignoreLog(), tool: toolName, status: 'block', exit: exitCode, target, note: 'unattended-skip' });
