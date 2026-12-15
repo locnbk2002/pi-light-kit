@@ -10,6 +10,17 @@
 
 const path = require('path');
 const { resolvePrefs } = require('./ak-prefs-client.cjs');
+const { commandWordIndex: wrappedCommandIndex } = require('./command-wrappers.cjs');
+const {
+  createExpansionTracker,
+  quotedSubscriptSubstitutions,
+  readBacktickBody,
+  readHeredocDelimiter,
+  skipHeredocBodies,
+  substitutionReadingOn,
+  startsPosixComment,
+  tokenizeShell,
+} = require('../scout-block/path-extractor.cjs');
 const {
   SHELL_DIALECT_POSIX,
   SHELL_DIALECT_POWERSHELL,
@@ -18,7 +29,6 @@ const {
   MAX_COLLECTED_COMMAND_CHARS,
   MAX_ENV_SPLIT_DEPTH,
   findPowerShellEncodedCommand,
-  isEnvCommandWord,
   isPowerShellHost,
   lexShellWords,
   normalizeShellCommand,
@@ -77,8 +87,10 @@ const PRIVACY_PATTERNS = [
 // file lists (`grep -r`, `rg -g`, `diff`) are left out for the same reason,
 // and so is any argument with a wildcard or a `..` segment: a filter such as
 // `gc ../* -Include .env` reads files the sensitive-path check never sees.
+// A pager option (`bat --pager`) or a startup command (`less +'!cmd'`) runs
+// another program, so either one also keeps the default.
 // Anything else keeps the guard's default.
-const SIMPLE_READ_COMMAND = /^\s*(?:cat|head|tail|less|more|wc|cut|bat|type|get-content|gc)(?:[ \t](?!(?:.*[\s\\/'":=])?\.\.(?:[\s\\/'"]|$))[^;&|<>()`$\r\n{},*?[\]]*)?$/i;
+const SIMPLE_READ_COMMAND = /^(?![^\r\n]*(?:--pager|[ \t]['"]?\+))\s*(?:cat|head|tail|less|more|wc|cut|bat|type|get-content|gc)(?:[ \t](?!(?:.*[\s\\/'":=])?\.\.(?:[\s\\/'"]|$))[^;&|<>()`$\r\n{},*?[\]]*)?$/i;
 
 // Names a dotenv glob is tested against: a glob that matches one of them
 // (`.e*`, `.en?`, `.[e]nv`) names those files once the shell expands it.
@@ -303,27 +315,414 @@ function matchesPrivacyPatterns(normalized, options) {
   return false;
 }
 
+// Interpreters that run code given to a short option, as the next word
+// (`python3 -c CODE`) or attached (`python3 -cCODE`, `ruby -e'CODE'`), alone
+// or ending a cluster of flags (`python3 -Ic CODE`, `perl -ne CODE`). Each
+// entry names the code letters, the letters that take a value (the rest of
+// the word, or the next word when none is left), and the letters that end
+// the options (`python3 -m mod`). Any other letter is read as a flag, so an
+// unknown letter cannot hide a code letter after it. `py` is the Windows
+// Python launcher (`py -3.12 -c CODE`). `repeat` marks an evaluator that runs
+// every code option it is given (`osascript -e A -e B`, php's -B, -R and -E)
+// rather than ending its options at the first. `file` letters name a script
+// file (`php -f x.php`, `R -f x.R`), so the program is not read from stdin
+// unless that file names stdin (`php -f /dev/stdin`), and `attached` letters
+// take only the rest of their word (luajit's -O). `stdinAfterCode` marks an
+// evaluator that runs its inline code and then a script operand that names
+// stdin (`lua -e CODE -`); the others pass that operand to their code.
+// `long` names the long options that hold code, name a script file
+// (`php --run CODE`) or take the next word as their value; any other long
+// option of that evaluator is a flag. php reads its program from stdin after `--` even when
+// arguments follow it. R's long options take their value only after `=`,
+// `--args` ends its options, and a dotted name before `(` is a function call
+// (`new.env()`).
+const SCRIPT_EVALUATORS = [
+  { name: /^(?:(?:python|pypy)[\d.]*|py)$/, code: 'c', value: 'WX', end: 'm' },
+  { name: /^ruby[\d.]*$/, code: 'e', value: 'rICEF', end: '', repeat: true },
+  { name: /^perl[\d.]*$/, code: 'eE', value: 'IMm', end: '', repeat: true },
+  {
+    name: /^php[\d.]*$/, code: 'rBRE', value: 'cdzSt', file: 'fF', end: '', repeat: true, dashDashStdin: true,
+    long: {
+      code: ['run', 'process-begin', 'process-code', 'process-end'],
+      file: ['file', 'process-file'],
+      value: ['php-ini', 'define', 'zend-extension', 'rf', 'rc', 're', 'rz', 'ri'],
+    },
+  },
+  { name: /^osascript$/, code: 'e', value: 'ls', end: '', repeat: true },
+  { name: /^(?:Rscript|R)$/, code: 'e', value: 'dg', file: 'f', end: '', repeat: true, r: true },
+  { name: /^lua(?:jit)?[\d.]*$/, code: 'e', value: 'lj', attached: 'O', end: 'b', repeat: true, stdinAfterCode: true },
+];
+// A script operand or script file option that names stdin, or another
+// descriptor (a process substitution is `/dev/fd/63`), runs a program the
+// rest of the command line supplies. Every spelling the kernel resolves to
+// the same file counts: repeated slashes, `.` and `..` steps and a trailing
+// slash (`//dev/stdin`, `/dev/./stdin`, `/proc/self/fd/0/`).
+const STDIN_SCRIPT = /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/(?:self|thread-self)\/fd\/\d+)$/;
+function isStdinPath(value) {
+  if (typeof value !== 'string' || !value.startsWith('/')) return false;
+  return STDIN_SCRIPT.test(path.posix.normalize(value).replace(/(.)\/+$/, '$1'));
+}
+function namesStdin(value) {
+  return value === '-' || isStdinPath(value);
+}
+// awk runs its first operand as its program unless a program file or gawk's
+// -e text is given; the operands after it are files it reads.
+const AWK_EVALUATOR = /^[gmn]?awk$/;
+// awk options, short and long, whose value is the rest of the word or the
+// next word. A long option may be abbreviated to any unambiguous prefix.
+// gawk's -d, -D, -L, -o and -p take an optional value attached to them.
+const AWK_SHORT_VALUES = 'FvfEileW';
+const AWK_SHORT_OPTIONAL_VALUES = 'dDLop';
+const AWK_LONG_VALUES = ['field-separator', 'assign', 'file', 'exec', 'include', 'load', 'source'];
+// Project and tool runners that run a command named by a later word, after
+// their own options and option values, before or after a subcommand (`uv
+// --directory x run python -c CODE`, `uvx python -c CODE`, `uv tool run`,
+// `pipx run --spec x python`, `conda run -n base python`).
+const PROJECT_RUNNERS = new Set(['uv', 'uvx', 'poetry', 'pipenv', 'pdm', 'hatch', 'rye', 'pipx', 'conda', 'mamba', 'micromamba']);
+// A runner's later words are each tried as the evaluator; past this many
+// evaluator names the command is uninspectable rather than read in
+// quadratic time.
+const MAX_RUNNER_EVALUATORS = 8;
+const TOO_MANY_RUNNER_EVALUATORS = Symbol('too many runner evaluators');
+// bun and deno options whose value is the next word, not a script operand.
+const RUNTIME_OPTIONS_WITH_VALUES = new Set([
+  ...DENO_EVAL_OPTIONS_WITH_VALUES, '-r', '--require', '--preload', '--cwd', '-d', '--define', '-l', '--loader',
+  '--tsconfig-override', '--main-fields', '--conditions', '--lock', '--env-file', '--port',
+]);
+// node options whose value is the next word, not a script operand.
+const NODE_OPTIONS_WITH_VALUES = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--input-type', '--env-file',
+  '--title', '--inspect-port', '--debug-port', '--disable-warning', '--redirect-warnings',
+]);
+
+// Options that take no value. Only these are known not to take the next
+// word as a value; every other unlisted option might, so the scan below
+// fails closed after one. deno reads an optional permission or check value
+// only when it is attached with `=`.
+const RUNTIME_BOOLEAN_OPTIONS = {
+  node: new Set(['--enable-source-maps', '--expose-gc', '--watch', '--trace-warnings', '--trace-deprecation',
+    '--trace-uncaught', '--pending-deprecation', '--throw-deprecation', '--preserve-symlinks',
+    '--experimental-strip-types', '--experimental-transform-types', '--experimental-vm-modules']),
+  bun: new Set(['--bun', '-b', '--smol', '--hot', '--watch', '--silent', '--prefer-offline', '--prefer-latest']),
+  deno: new Set(['-A', '--allow-all', '-q', '--quiet', '--watch', '--reload', '--check', '--frozen', '--cached-only']),
+};
+function isRuntimeBooleanOption(executable, option) {
+  if (option.startsWith('--no-')) return true;
+  if (executable === 'deno' && /^--(?:allow|deny|unstable)(?:-[a-z-]+)?$/.test(option)) return true;
+  return RUNTIME_BOOLEAN_OPTIONS[executable].has(option);
+}
+
+function commandBasename(word) {
+  return path.basename((word || '').replace(/\\/g, '/')).replace(/\.exe$/i, '');
+}
+
+// node is installed under distribution and versioned names too (`nodejs`,
+// `node22`, `node18.20`), and a package runner takes a version after `@`
+// (`npx node@20`); each runs a program the same way. The TypeScript runners
+// tsx (and its alias esno) and ts-node (with its esm, cwd-mode and
+// transpile-only binaries) take node's code options (`-e`, `--eval`, `-p`,
+// `--print`) and, with no script, run the program on stdin, so they are read
+// as node too. ts-node-script and vite-node are not: neither takes inline
+// code or runs a program from stdin, so each runs only the script it names.
+const NODE_ALIAS = /^(?:node(?:js)?[\d.]*|tsx|esno|ts-node(?:-esm|-cwd|-transpile-only)?)$/;
+function evaluatorBasename(word) {
+  const name = commandBasename(word).replace(/(.)@[^@]*$/, '$1');
+  return NODE_ALIAS.test(name) ? 'node' : name;
+}
+
+// JavaScript package runners that run a command named by a later word:
+// npx, bunx and pnpx always; npm, pnpm and yarn through their exec-style
+// subcommands, and pnpm and yarn also when the command is itself an
+// evaluator (`yarn node`, `pnpm node`). Global options come first, and one
+// may take the next word as its value (`npm -w foo exec`, `pnpm --filter x
+// exec`, `pnpm -C dir exec`, `yarn --cwd x node`), so a word right after an
+// option is read as a possible value and the word after it is tried too.
+// `yarn workspace NAME` runs the command that follows the workspace name,
+// and `yarn workspaces foreach` the command after its own options.
+const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
+const PACKAGE_RUNNER_SUBCOMMANDS = {
+  npm: new Set(['exec', 'x']),
+  pnpm: new Set(['exec', 'dlx']),
+  yarn: new Set(['exec', 'dlx', 'run', 'node']),
+};
+function isPackageRunner(words, executableIndex, executable) {
+  if (PACKAGE_RUNNERS.has(executable)) return true;
+  const subcommands = PACKAGE_RUNNER_SUBCOMMANDS[executable];
+  if (!subcommands) return false;
+  let afterOption = false;
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const word = words[index].value;
+    if (word.startsWith('-')) {
+      afterOption = !word.includes('=');
+      continue;
+    }
+    if (subcommands.has(word) || (executable !== 'npm' && isEvaluatorName(evaluatorBasename(word)))) return true;
+    if (executable === 'yarn' && (word === 'workspace' || (word === 'workspaces' && words[index + 1]?.value === 'foreach'))) {
+      index++;
+      afterOption = false;
+      continue;
+    }
+    if (!afterOption) return false;
+    afterOption = false;
+  }
+  return false;
+}
+
+function isEvaluatorName(name) {
+  return name === 'node' || name === 'bun' || name === 'deno' || AWK_EVALUATOR.test(name)
+    || SCRIPT_EVALUATORS.some(script => script.name.test(name));
+}
+
 /**
- * Resolve only the exact source argument owned by a node/bun/deno evaluator.
+ * R program text with each dotted function name removed: a dotted R name
+ * before `(` is a call (`new.env()`), not a file. Other names stay, so a
+ * removed name never joins the text around it into a new word. One pass over
+ * the text.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripRCalls(text) {
+  const call = /\s*\(/y;
+  return text.replace(/[\w.]+/g, (name, offset) => {
+    if (!name.includes('.')) return name;
+    call.lastIndex = offset + name.length;
+    return call.test(text) ? ' ' : name;
+  });
+}
+
+/**
+ * The code a python, ruby, perl, php, osascript, R or lua command line runs
+ * from its options, or null when it runs a script file or module instead. A
+ * long option may take the next word as its value
+ * (`--check-hash-based-pycs never`), so a word after one that is not itself
+ * an option is skipped rather than ending the scan; the first operand after
+ * that (a script file, or the program's arguments after its code) ends the
+ * options. With no code and no operand, or `-`, the program is read from
+ * stdin (`{stdin: true}`), and so it is when a script file option names
+ * stdin (`php -f /dev/stdin`). lua runs its code and then a stdin operand
+ * (`lua -e CODE -`), so it returns both (`{code, stdin: true}`).
+ * @param {Array<{value: string}>} words
+ * @param {number} executableIndex
+ * @param {{code: string, value: string, end: string, file?: string, attached?: string, repeat?: boolean,
+ *   r?: boolean, dashDashStdin?: boolean, long?: {code: string[], file: string[]}}} script
+ * @returns {{code?: Array<{index: number, value: string}>, stdin?: true, rCalls?: true}|null}
+ */
+function scriptEvaluatorSource(words, executableIndex, script) {
+  const code = [];
+  let fileGiven = false;
+  // A script file option or, for lua, a script operand after the code that
+  // names stdin.
+  let stdinScript = false;
+  const stdinSource = () => (script.r ? { stdin: true, rCalls: true } : { stdin: true });
+  const done = stdin => {
+    if (code.length > 0) return stdinScript ? { code, ...stdinSource() } : { code };
+    if (!stdinScript && (!stdin || fileGiven)) return null;
+    return stdinSource();
+  };
+  const scriptFile = value => {
+    if (value !== undefined && namesStdin(value)) stdinScript = true;
+    else fileGiven = true;
+  };
+  const operand = value => {
+    if (script.stdinAfterCode && value !== undefined && namesStdin(value)) stdinScript = true;
+  };
+  const addCode = (index, value) => code.push({ index, value: script.r ? stripRCalls(value) : value });
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const flag = words[index].value;
+    if (flag === '-') {
+      operand(flag);
+      return done(true);
+    }
+    if (flag === '--') {
+      operand(words[index + 1]?.value);
+      return done(script.dashDashStdin || !words[index + 1] || namesStdin(words[index + 1].value));
+    }
+    if (!flag.startsWith('-')) {
+      operand(flag);
+      return done(isStdinPath(flag));
+    }
+    if (flag.startsWith('--')) {
+      if (script.r) {
+        if (flag === '--args') return done(true);
+        if (flag.startsWith('--file=')) scriptFile(flag.slice('--file='.length));
+        // `--expr CODE` and `--expr=CODE` are read as code like `-e CODE`.
+        if (flag === '--expr') {
+          if (words[index + 1]) addCode(++index, words[index].value);
+          if (!script.repeat) return done(false);
+        } else if (flag.startsWith('--expr=')) addCode(index, flag.slice('--expr='.length));
+        continue;
+      }
+      const [name, value] = flag.slice(2).split(/=(.*)/s);
+      if (script.long?.code.includes(name)) {
+        if (value !== undefined) addCode(index, value);
+        else if (words[index + 1]) addCode(++index, words[index].value);
+        continue;
+      }
+      if (script.long?.file.includes(name)) {
+        const next = words[index + 1]?.value;
+        // `--file -` leaves `-` for the loop, which reads it as stdin.
+        scriptFile(value !== undefined ? value : next !== undefined && !next.startsWith('-') ? next : '-');
+      }
+      const takesValue = script.long ? script.long.file.includes(name) || script.long.value.includes(name) : true;
+      if (takesValue && value === undefined && words[index + 1] && !words[index + 1].value.startsWith('-')) index++;
+      continue;
+    }
+    for (let letter = 1; letter < flag.length; letter++) {
+      const rest = flag.slice(letter + 1);
+      if (script.code.includes(flag[letter])) {
+        if (rest) addCode(index, rest);
+        else if (words[index + 1]) addCode(++index, words[index].value);
+        if (!script.repeat) return done(false);
+        break;
+      }
+      if (script.end.includes(flag[letter])) return done(false);
+      if (script.attached?.includes(flag[letter])) break;
+      if (script.file?.includes(flag[letter])) scriptFile(rest || words[index + 1]?.value);
+      if (script.value.includes(flag[letter]) || script.file?.includes(flag[letter])) {
+        if (!rest) index++;
+        break;
+      }
+    }
+  }
+  return done(true);
+}
+
+/**
+ * The program text an awk command line runs: its first operand, or the text
+ * of gawk's -e and --source options. A program file (`-f prog.awk`) is not
+ * read, the same as another evaluator's script file, and the operands after
+ * the program are data files, checked as paths. macOS awk reads only the
+ * first letter of an option, ignores options it does not know and runs the
+ * next word as its program (`awk -bf PROG`, `awk -l PROG`), so the value of
+ * any option but -F, -v and a leading -f is read as code too, and only a
+ * leading -f keeps the first operand from being read as the program.
+ * @param {Array<{value: string}>} words
+ * @param {number} executableIndex
+ * @returns {{code?: Array<{index: number, value: string}>, stdin?: true}|null}
+ */
+function awkProgramSource(words, executableIndex) {
+  const code = [];
+  let programFile = false;
+  let stdin = false;
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const word = words[index].value;
+    if (word === '--' || !word.startsWith('-') || word === '-') {
+      const operand = word === '--' ? index + 1 : index;
+      if (!programFile && words[operand]) code.push({ index: operand, value: words[operand].value });
+      break;
+    }
+    if (word.startsWith('--')) {
+      const [name, value] = word.slice(2).split(/=(.*)/s);
+      if (!name || !AWK_LONG_VALUES.some(long => long.startsWith(name))) continue;
+      if (value !== undefined) code.push({ index, value });
+      else if (words[index + 1]) {
+        code.push({ index: ++index, value: words[index].value });
+        // Both awks run `--source PROG` (macOS awk ignores the option), so
+        // the operands after it are data files.
+        if ('source'.startsWith(name)) programFile = true;
+      }
+      continue;
+    }
+    for (let letter = 1; letter < word.length; letter++) {
+      const option = word[letter];
+      if (AWK_SHORT_OPTIONAL_VALUES.includes(option)) break;
+      if (!AWK_SHORT_VALUES.includes(option)) continue;
+      const rest = word.slice(letter + 1);
+      const valueIndex = rest ? index : index + 1;
+      const text = rest || words[index + 1]?.value;
+      if (!rest) index++;
+      if (text === undefined) break;
+      if (option === 'f' && letter === 1) {
+        programFile = true;
+        if (namesStdin(text)) stdin = true;
+      } else if (letter > 1 || !'Fv'.includes(option)) {
+        code.push({ index: valueIndex, value: text });
+        // A separate `-e PROG` or `-W source=PROG` is the program to both
+        // awks, so the operands after it are data files.
+        const source = option === 'e' || (option === 'W' && /^s(?:o(?:u(?:r(?:c(?:e)?)?)?)?)?=/.test(text));
+        if (source && !rest) programFile = true;
+      }
+      break;
+    }
+  }
+  if (code.length === 0) return stdin ? { stdin: true } : null;
+  return stdin ? { code, stdin: true } : { code };
+}
+
+/**
+ * Resolve only the exact source arguments owned by a node/bun/deno, python,
+ * ruby, perl, php, osascript, R, lua or awk evaluator: `code` lists each
+ * word that holds program text and the text in it. `{stdin: true}` means the
+ * evaluator reads its program from stdin (`python3 -`, a bare `node`), so
+ * what earlier pipeline segments print is its code.
  * @param {Array<{value: string}>} words - Lexed command words
- * @returns {{index: number, value: string}|null}
+ * @returns {{code: Array<{index: number, value: string}>}|{stdin: true}|null|symbol}
+ *   TOO_MANY_RUNNER_EVALUATORS when a runner names too many evaluators to read
  */
 function findEvaluatorSource(words) {
-  let executableIndex = 0;
-  while (words[executableIndex] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[executableIndex].value)) {
-    executableIndex++;
-  }
-  // Only an env in command position runs the evaluator, and an env may run
-  // another env (`env -i env node -e ...`). An -S string is scanned as a
-  // segment of its own (splitPrivacyCommandSegments), so here it is opaque.
-  while (words[executableIndex] && isEnvCommandWord(words[executableIndex].value)) {
-    const parsed = parseEnvOptions(words, executableIndex);
-    if (parsed.splitString) return { index: parsed.splitString.index, value: '`' };
-    executableIndex = parsed.commandIndex;
-  }
+  // The evaluator is the command after assignments and the same command
+  // wrappers the shell-executor lookup steps over (`sudo`, `nohup`,
+  // `timeout 5`, `env -i env`), with their options. An env -S string is
+  // scanned as a segment of its own (splitPrivacyCommandSegments), so here
+  // it is opaque.
+  let splitString = null;
+  let executableIndex = wrappedCommandIndex(words.map(word => word.value), (envWords, index) => {
+    const parsed = parseEnvOptions(envWords, index);
+    if (parsed.splitString) splitString = parsed.splitString;
+    return parsed;
+  });
+  if (splitString) return { code: [{ index: splitString.index, value: '`' }] };
 
-  const executable = path.basename((words[executableIndex]?.value || '').replace(/\\/g, '/'))
-    .replace(/\.exe$/i, '');
+  const executable = evaluatorBasename(words[executableIndex]?.value);
+  if (!PROJECT_RUNNERS.has(executable) && !isPackageRunner(words, executableIndex, executable)) {
+    return evaluatorSourceAt(words, executableIndex, executable);
+  }
+  // The runner's own options and their values come first, and an option
+  // value may itself name an evaluator (`uv run --with python node -e
+  // CODE`), so each later word that names one is tried until one runs code.
+  let tried = 0;
+  let stdin = null;
+  for (let index = executableIndex + 1; index < words.length; index++) {
+    const name = evaluatorBasename(words[index].value);
+    if (!isEvaluatorName(name)) continue;
+    if (++tried > MAX_RUNNER_EVALUATORS) return TOO_MANY_RUNNER_EVALUATORS;
+    const source = evaluatorSourceAt(words, index, name);
+    if (source?.code) return source;
+    if (source?.stdin) stdin = source;
+  }
+  return stdin;
+}
+
+/**
+ * The source of the evaluator named `executable` at `executableIndex`.
+ * @param {Array<{value: string}>} words
+ * @param {number} executableIndex
+ * @param {string} executable - Its basename
+ * @returns {{code: Array<{index: number, value: string}>}|{stdin: true}|null}
+ */
+function evaluatorSourceAt(words, executableIndex, executable) {
+  const source = evaluatorOwnSource(words, executableIndex, executable);
+  // `node --version` and `python3 -h` print and exit without reading stdin
+  // (python's `-v` is verbose and still reads it), and so do php's -i, -m and
+  // --ini.
+  // php's -S runs a web server instead. Only the evaluator's own options
+  // count, not the program's arguments after `-`, `--` or R's `--args`.
+  const exits = /^php/.test(executable) ? /^(?:--version|--help|--ini|--info|--modules|-[hvVim]|-S.*)$/
+    : /^(?:node|perl|lua)/.test(executable) ? /^(?:--version|--help|-[hvV])$/ : /^(?:--version|--help|-[hV])$/;
+  if (!source?.stdin || source.code) return source;
+  // `lua -v -` prints its version and still runs stdin.
+  if (/^lua/.test(executable) && words.slice(executableIndex + 1).some(word => word.value === '-')) return source;
+  for (const { value } of words.slice(executableIndex + 1)) {
+    if (value === '-' || value === '--' || value === '--args') break;
+    if (exits.test(value)) return null;
+  }
+  return source;
+}
+
+function evaluatorOwnSource(words, executableIndex, executable) {
+  const script = SCRIPT_EVALUATORS.find(({ name }) => name.test(executable));
+  if (script) return scriptEvaluatorSource(words, executableIndex, script);
+  if (AWK_EVALUATOR.test(executable)) return awkProgramSource(words, executableIndex);
   if (executable !== 'node' && executable !== 'bun' && executable !== 'deno') return null;
   if (executable === 'deno' && words[executableIndex + 1]?.value === 'eval') {
     let sourceIndex = executableIndex + 2;
@@ -335,18 +734,71 @@ function findEvaluatorSource(words) {
       }
       sourceIndex += DENO_EVAL_OPTIONS_WITH_VALUES.has(option) ? 2 : 1;
     }
-    return words[sourceIndex] ? { index: sourceIndex, value: words[sourceIndex].value } : null;
+    return words[sourceIndex] ? { code: [{ index: sourceIndex, value: words[sourceIndex].value }] } : null;
   }
 
+  // node with no script operand, or `-`, runs its program from stdin. node,
+  // bun and deno also run it when the script operand names stdin (`node
+  // /dev/stdin`, `bun -`, `bun run -`, `deno run -`), after bun's or deno's
+  // `run` subcommand; another subcommand (`deno fmt -`, `bun test`) does not
+  // run a program, and with no script bun and deno do not read one. An
+  // option value that names stdin (`node -r /dev/stdin`, which preloads the
+  // program on stdin) counts as well. These lists can never name every
+  // option that takes a value, so the word after an option they do not know
+  // may be its value rather than the script: the word after that one is then
+  // checked for stdin too, and the check fails closed.
+  const runtimeValues = executable === 'node' ? NODE_OPTIONS_WITH_VALUES : RUNTIME_OPTIONS_WITH_VALUES;
+  let scriptOperand = false;
+  let subcommand = executable === 'node';
+  let stdinScript = false;
+  let afterUnknownOption = false;
   for (let index = executableIndex + 1; index < words.length; index++) {
     const flag = words[index].value;
-    const inline = flag.match(/^--(?:eval|print)=(.*)$/);
-    if (inline) return { index, value: inline[1] };
-    if (/^(?:-[ep]|--(?:eval|print))$/.test(flag) && words[index + 1]) {
-      return { index: index + 1, value: words[index + 1].value };
+    const mayBeOptionValue = afterUnknownOption;
+    afterUnknownOption = false;
+    const inline = flag.match(/^--(?:eval|print)=(.*)$/s);
+    if (inline) return { code: [{ index, value: inline[1] }] };
+    // `-e CODE`, `-pe CODE`, and the code attached: `-eCODE`.
+    if (/^(?:-[ep]+|--(?:eval|print))$/.test(flag)) {
+      return words[index + 1] ? { code: [{ index: index + 1, value: words[index + 1].value }] } : null;
+    }
+    const attached = flag.match(/^-[ep](.+)$/s);
+    if (attached) return { code: [{ index, value: attached[1] }] };
+    if (scriptOperand) continue;
+    const longValue = flag.match(/^--[^=]+=(.*)$/s);
+    if (longValue) {
+      if (namesStdin(longValue[1])) stdinScript = true;
+      continue;
+    }
+    if (runtimeValues.has(flag)) {
+      if (words[index + 1] && namesStdin(words[++index].value)) stdinScript = true;
+      continue;
+    }
+    // After `--` the next word is the script.
+    const operand = flag === '--' ? words[++index]?.value : flag;
+    if (operand === undefined) break;
+    if (operand === '-') {
+      if (executable !== 'node' || flag === '--') stdinScript = true;
+      continue;
+    }
+    if (flag !== '--' && flag.startsWith('-')) {
+      afterUnknownOption = !isRuntimeBooleanOption(executable, flag);
+      continue;
+    }
+    if (!subcommand) {
+      subcommand = true;
+      if (operand === 'run') continue;
+    }
+    scriptOperand = true;
+    if (isStdinPath(operand)) stdinScript = true;
+    if (mayBeOptionValue) {
+      let next = index + 1;
+      if (executable !== 'node' && words[next]?.value === 'run') next++;
+      if (words[next] && namesStdin(words[next].value)) stdinScript = true;
     }
   }
-  return null;
+  if (stdinScript) return { stdin: true };
+  return executable === 'node' && !scriptOperand ? { stdin: true } : null;
 }
 
 function isRuntimeEnvironmentReference(value) {
@@ -354,14 +806,56 @@ function isRuntimeEnvironmentReference(value) {
 }
 
 /**
- * Common evaluator quoting is inspected, but legacy backticks are deliberately
- * opaque: partially parsing them alternates between false blocks and missed
- * nested shell reads.
+ * Split evaluator code into the words a file read could name. A backtick is a
+ * separator like a quote: in perl, ruby and php code it runs a shell command
+ * and in JavaScript it opens a template literal, so the text between
+ * backticks is read like the rest of the code rather than skipped.
  */
+const EVALUATOR_TOKEN = /[^\s"'`|;&<>(){}\[\],]+/g;
+// The same split keeping brackets inside a word, so a bracket class in a glob
+// (`.en[v]`, `.[e]nv`) stays whole. Only a word that is then read as a code
+// glob is kept from it, so an array subscript such as `a[0]` is not a path.
+const EVALUATOR_GLOB_TOKEN = /[^\s"'`|;&<>(){},]+/g;
+function addEvaluatorTokens(tokens, text) {
+  for (const value of text.match(EVALUATOR_TOKEN) || []) tokens.add(value);
+  if (!text.includes('[')) return;
+  for (const value of text.match(EVALUATOR_GLOB_TOKEN) || []) {
+    if (value.includes('[') && isCodeGlob(value)) tokens.add(value);
+  }
+}
 function extractEvaluatorTokens(source) {
-  if (source.includes('`')) return [];
-  return (source.match(/[^\s"'`|;&<>(){}\[\],]+/g) || [])
-    .filter(value => !isRuntimeEnvironmentReference(value));
+  const tokens = new Set();
+  addEvaluatorTokens(tokens, source);
+  // A shell that runs a command from the code joins the parts of a word
+  // around its quotes (`cat .e""nv` and `cat .e"n"v` read .env) and drops a
+  // backslash before a letter (`cat .e\nv`), and python and ruby join
+  // adjacent string literals, with or without whitespace between them
+  // (`".e""nv"`, `".e" "nv"`), so the code with those quotes and backslashes
+  // removed is read too. This only adds words, so regex text such as `\.env`
+  // keeps its first reading.
+  if (/["'\\]/.test(source)) {
+    const joined = source
+      .replace(/(["'])(?:\s|\\\n)+(["'])/g, '$1$2')
+      .replace(/\\?["']/g, '')
+      .replace(/(?<!\\)\\+(?=[A-Za-z0-9])/g, '');
+    addEvaluatorTokens(tokens, joined);
+  }
+  return [...tokens].filter(value => !isRuntimeEnvironmentReference(value));
+}
+
+/**
+ * Whether a word of evaluator code is read as a glob. Code that runs a shell
+ * command (`cat .en*`) or calls a glob function (`glob.glob(".en*")`) can
+ * name a dotenv file by a dot-leading glob, but code is full of regex text
+ * such as `s/.+//`, so only a dot-leading glob with a letter outside its
+ * bracket classes is read as one: `.en*` and `.e?v`, not a bare dot-star or
+ * `.[a-z]*`.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isCodeGlob(value) {
+  const basename = path.basename(value.replace(/\\/g, '/'));
+  return basename.startsWith('.') && /[*?[]/.test(basename) && /[A-Za-z]/.test(basename.replace(/\[[^\][]*\]/g, ''));
 }
 /**
  * Extract balanced command-substitution bodies while respecting shell quotes.
@@ -419,11 +913,10 @@ function extractCommandSubstitutions(command, dialect, scan = { scanned: 0 }) {
 }
 
 /**
- * preserves newlines, while a shell treats an unquoted newline as a command
- * boundary. Balanced command substitutions are additional executable contexts.
- * The command lines `env -S` strings run are segments too. Past the nesting
- * or size cap a reason is added to `result.uninspectable`, so the command
- * fails closed.
+ * Split a command into the command lines it runs. A command line already read
+ * is read once: nested env -S strings repeat the same lines, and reading each
+ * again grows exponentially. Past the nesting or size cap a reason is added to
+ * `result.uninspectable`, so the command fails closed.
  * @param {string} command - Whole command string
  * @param {string} [dialect] - 'posix' (default) or 'powershell'
  * @param {{uninspectable: string[]}} result - Collector for uninspectable reasons
@@ -432,12 +925,14 @@ function extractCommandSubstitutions(command, dialect, scan = { scanned: 0 }) {
  * @param {{chars: number, seen: Set<string>, scan: {scanned: number}}} [budget] -
  *   Characters and command lines read so far; `scan` counts the characters the
  *   command-substitution scan reads and is shared by every executor argument
+ * @param {{substitution?: boolean, text?: boolean}} [context] - Where the
+ *   output of `command` goes: `substitution` when it is the body of a command
+ *   substitution, and `text` when that substitution is a message argument
+ *   (see isMessageValueWord) rather than a word the outer command may open
  * @returns {string[]}
  */
-function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segments = [], budget = { chars: 0, seen: new Set(), scan: { scanned: 0 } }) {
-  // A command line already read is read once: nested env -S strings repeat
-  // the same lines, and reading each again grows exponentially.
-  const key = `${dialect}\0${command}`;
+function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segments = [], budget = { chars: 0, seen: new Set(), scan: { scanned: 0 } }, context = TOP_LEVEL_CONTEXT) {
+  const key = `${dialect}\0${context.substitution ? (context.text ? 't' : 's') : ''}\0${command}`;
   if (budget.seen.has(key)) return segments;
   budget.seen.add(key);
   if (depth > MAX_ENV_SPLIT_DEPTH) {
@@ -449,6 +944,732 @@ function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segmen
     result.uninspectable.push('the command expands into too many env -S command lines to inspect');
     return segments;
   }
+  // Without a heredoc or a command substitution there is nothing to separate,
+  // and the legacy reading is the same.
+  if (dialect === SHELL_DIALECT_POWERSHELL || !/<<|\$\(|`/.test(command)) {
+    if (dialect !== SHELL_DIALECT_POWERSHELL) noteCommandRedefinition(command, result);
+    return splitLegacySegments(command, dialect, result, depth, segments, budget);
+  }
+  return splitPosixSegments(command, result, depth, segments, budget, context);
+}
+
+// Where a command's output goes: printed or written (top level), into a
+// command substitution whose text the outer command may use as a path, or
+// into a substitution that is a message argument.
+const TOP_LEVEL_CONTEXT = Object.freeze({ substitution: false, text: false });
+const SUBSTITUTION_CONTEXT = Object.freeze({ substitution: true, text: false });
+const TEXT_SUBSTITUTION_CONTEXT = Object.freeze({ substitution: true, text: true });
+
+// A command substitution is replaced in the separated text by a parameter
+// expansion that names it, so its text (quotes, heredocs, newlines) cannot
+// change how the outer command line splits; its body is read on its own.
+const SUBSTITUTION_PLACEHOLDER = /\$__agentkit_substitution_(\d+)__/g;
+// Shell operators, longest first, as the scout tokenizer reads them.
+const SHELL_OPERATOR = /<<<|<<-|<<|&>>|&>|>>|>&|>\||<&|&&|\|\||\|&|;;|[&|;()<>]/y;
+const SHELL_OPERATOR_CHARS = '&|;()<>';
+// Characters a POSIX backslash escapes outside quotes (as tokenizeShell).
+const POSIX_ESCAPABLE = ` \t'"\\$\`${SHELL_OPERATOR_CHARS}`;
+// Operators that end a pipeline: the commands after them do not read the
+// heredoc's output.
+const PIPELINE_ENDS = new Set([';', '&', '&&', '||', ';;']);
+// Operators after which a new simple command starts.
+const COMMAND_STARTS = new Set([';', '&', '&&', '||', ';;', '|', '|&', '(', ')']);
+// Command words that open or close a compound command. A heredoc inside one
+// may feed a pipeline that starts or ends on another line (`{ cat <<E; } | sh`),
+// so a command that has any keeps reading heredoc bodies as scripts.
+const COMPOUND_COMMAND_WORDS = new Set([
+  '{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'for', 'select', 'while', 'until', 'do', 'done',
+  'case', 'esac', 'function', 'coproc', 'time',
+]);
+
+/**
+ * Read a `$( ... )` body starting just after the `(`, the way the scout
+ * extractor's readParenBody reads it (that reader is not exported, and only it
+ * gives the end index needed here): nested parentheses, quotes, backticks,
+ * heredocs and `#` comments are followed. Every substitution read this way is
+ * compared with the scout tokenizer's own substitutions (see
+ * separatePosixCommand), so a difference from the reference reader makes the
+ * caller fall back instead of trusting this one.
+ * @param {string} source
+ * @param {number} start
+ * @returns {{inner: string, end: number, closed: boolean}} end is the index
+ *   after `)`, or the source length when no `)` closes the body
+ */
+function readSubstitutionBody(source, start) {
+  const aware = substitutionReadingOn();
+  let depth = 1;
+  let pendingHeredocs = [];
+  const splits = [];
+  let expansion = createExpansionTracker();
+  const levels = [];
+  let escaped = -1;
+  const inner = end => {
+    let text = '';
+    let from = start;
+    for (const split of splits) {
+      if (split >= end) break;
+      text += source.slice(from, split) + '\n';
+      from = split;
+    }
+    return text + source.slice(from, end);
+  };
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
+    if (char === '\\') {
+      escaped = ++i;
+      continue;
+    }
+    if (char === '\n' && pendingHeredocs.length) {
+      const bodyEnd = skipHeredocBodies(source, i + 1, pendingHeredocs, undefined, { substitution: aware });
+      if (source[bodyEnd - 1] !== '\n' && bodyEnd < source.length) splits.push(bodyEnd);
+      i = bodyEnd - 1;
+      pendingHeredocs = [];
+      continue;
+    }
+    expansion.step(source, i);
+    if (char === '`') {
+      const body = readBacktickBody(source, i + 1);
+      if (body.closed) i = body.end - 1;
+    } else if (expansion.depth === 0 && escaped !== i - 1 && startsPosixComment(source, i)) {
+      const newline = source.indexOf('\n', i);
+      i = (newline === -1 ? source.length : newline) - 1;
+    } else if (expansion.depth === 0 && char === '<' && source[i + 1] === '<' && source[i + 2] !== '<') {
+      const dash = source[i + 2] === '-';
+      const heredoc = readHeredocDelimiter(source, i + (dash ? 3 : 2), dash);
+      if (heredoc.word) pendingHeredocs.push(heredoc);
+      i = heredoc.end - 1;
+    } else if (char === "'") {
+      const close = source.indexOf("'", i + 1);
+      if (close !== -1) i = close;
+    } else if (char === '"') {
+      i++;
+      while (i < source.length && source[i] !== '"') {
+        if (source[i] === '`') {
+          const body = readBacktickBody(source, i + 1);
+          if (body.closed) i = body.end - 1;
+        } else if (source[i] === '\\') {
+          i++;
+        }
+        i++;
+      }
+    } else if (aware && char === '$' && source[i + 1] === '(' && source[i + 2] !== '(') {
+      depth++;
+      levels.push(expansion);
+      expansion = createExpansionTracker();
+      i++;
+    } else if ((!aware || expansion.dollarDepth === 0) && char === '(') {
+      depth++;
+      levels.push(null);
+    } else if ((!aware || expansion.dollarDepth === 0) && char === ')') {
+      if (--depth === 0) return { inner: inner(i), end: i + 1, closed: true };
+      expansion = levels.pop() || expansion;
+    }
+  }
+  return { inner: inner(source.length), end: source.length, closed: false };
+}
+
+/**
+ * Separate a POSIX command into the text of its command lines, the bodies of
+ * its command substitutions and the bodies of its heredocs, the way the scout
+ * tokenizer reads them: quotes, escapes, comments, arithmetic and parameter
+ * expansions are followed, `$(...)` and backticks are read with the
+ * extractor's readers, and a heredoc body ends at its exact delimiter line.
+ *
+ * In `text` each substitution is a placeholder parameter (see
+ * SUBSTITUTION_PLACEHOLDER), each heredoc operator and delimiter word is a
+ * plain `<`, and heredoc bodies are removed. Whether the bodies were found
+ * where the scout tokenizer finds them is checked by tokenizing the command
+ * with the bodies removed: the words and operators must be the same as the
+ * whole command's. When they are not, null is returned and the caller reads
+ * the command the old way.
+ * @param {string} command - A command normalized with heredoc-aware joining
+ * @param {{scanned: number}} scan - Substitution scan budget
+ * @returns {{text: string, substitutions: string[][], heredocs: Array<Object>, grouping: boolean}|{tooDeep: true}|{overBudget: true}|null}
+ */
+function separatePosixCommand(command, scan) {
+  // Both texts are built from runs of the command copied as written, with a
+  // replacement between runs; `plain` keeps the substitutions as written, for
+  // the tokenizer check.
+  const textParts = [];
+  const plainParts = [];
+  let textLength = 0;
+  let runStart = 0;
+  let i = 0;
+  const textOffset = () => textLength + (i - runStart);
+  const flush = () => {
+    if (i > runStart) {
+      const chunk = command.slice(runStart, i);
+      textParts.push(chunk);
+      plainParts.push(chunk);
+      textLength += chunk.length;
+    }
+  };
+  const replace = (end, textChunk, plainChunk) => {
+    flush();
+    textParts.push(textChunk);
+    plainParts.push(plainChunk);
+    textLength += textChunk.length;
+    i = end;
+    runStart = end;
+  };
+  const substitutions = [];
+  const heredocs = [];
+  let pending = [];
+  let arithmeticDepth = 0;
+  const expansion = createExpansionTracker();
+  let inComment = false;
+  let inWord = false;
+  let commandStart = 0;
+  // A subshell or group: its pipeline can continue past a `)`.
+  let grouping = false;
+  // Every substitution in the order the scout tokenizer collects it.
+  const order = [];
+  const substitute = (end, readings) => {
+    replace(end, `$__agentkit_substitution_${substitutions.length}__`, command.slice(i, end));
+    substitutions.push(readings);
+    for (const reading of readings) order.push(reading);
+  };
+  // A `$(` that never closes is a syntax error to bash; such a command is
+  // read the old way (see splitPosixSegments).
+  let unclosed = false;
+  const readDollarParen = (at) => {
+    const body = readSubstitutionBody(command, at + 2);
+    if (!body.closed) unclosed = true;
+    return body;
+  };
+
+  while (i < command.length) {
+    const char = command[i];
+    const next = command[i + 1];
+    if (char === '\n') {
+      if (!inComment) expansion.step(command, i);
+      i++;
+      inComment = false;
+      inWord = false;
+      if (pending.length) {
+        const lineEnd = textOffset() - 1;
+        for (const heredoc of pending) {
+          const bodySubstitutions = [];
+          const end = skipHeredocBodies(command, i, [heredoc], bodySubstitutions);
+          for (const substitution of bodySubstitutions) order.push(substitution);
+          heredocs.push({
+            quoted: heredoc.quoted,
+            body: command.slice(i, end),
+            substitutions: bodySubstitutions,
+            ownerStart: heredoc.ownerStart,
+            pipelineEnd: heredoc.pipelineEnd ?? lineEnd,
+          });
+          replace(end, '', '');
+        }
+        pending = [];
+      }
+      commandStart = textOffset();
+      continue;
+    }
+    if (char === ' ' || char === '\t') {
+      if (!inComment) expansion.step(command, i);
+      inWord = false;
+      i++;
+      continue;
+    }
+    if (!inComment && !inWord && arithmeticDepth === 0 && expansion.depth === 0 && startsPosixComment(command, i)) {
+      inComment = true;
+    }
+    if (inComment) {
+      i++;
+      continue;
+    }
+    expansion.step(command, i);
+    inWord = true;
+    if (char === "'") {
+      const close = command.indexOf("'", i + 1);
+      i = close === -1 ? command.length : close + 1;
+    } else if (char === '"') {
+      i++;
+      while (i < command.length && command[i] !== '"') {
+        const inner = command[i];
+        const after = command[i + 1];
+        if (inner === '\\' && after !== undefined && '"\\$`\n'.includes(after)) {
+          i += 2;
+        } else if (inner === '$' && after === '(') {
+          const body = readDollarParen(i);
+          substitute(body.end, [body.inner]);
+        } else if (inner === '`') {
+          // Bash removes the backslash of `\"` in a double-quoted backtick
+          // body but keeps it inside `"${...}"`; both readings are checked.
+          const body = readBacktickBody(command, i + 1, true);
+          const kept = readBacktickBody(command, i + 1).inner;
+          substitute(body.end, kept === body.inner ? [body.inner] : [body.inner, kept]);
+        } else {
+          i++;
+        }
+      }
+      if (i < command.length) i++;
+    } else if (char === '$' && next === '(') {
+      const body = readDollarParen(i);
+      substitute(body.end, [body.inner]);
+    } else if (char === '`') {
+      const body = readBacktickBody(command, i + 1);
+      substitute(body.end, [body.inner]);
+    } else if (char === '\\' && next !== undefined && POSIX_ESCAPABLE.includes(next)) {
+      i += 2;
+    } else if (SHELL_OPERATOR_CHARS.includes(char)) {
+      SHELL_OPERATOR.lastIndex = i;
+      const op = SHELL_OPERATOR.exec(command)[0];
+      const after = i + op.length;
+      inWord = false;
+      if (op === '(' || op === ')') grouping = true;
+      if (op === '(' && (arithmeticDepth > 0 || command[after] === '(')) {
+        arithmeticDepth++;
+      } else if (op === ')' && arithmeticDepth > 0) {
+        arithmeticDepth--;
+      } else if (arithmeticDepth === 0 && expansion.depth === 0 && (op === '<<' || op === '<<-')) {
+        const heredoc = readHeredocDelimiter(command, after, op === '<<-');
+        if (heredoc.word) pending.push({ ...heredoc, ownerStart: commandStart });
+        replace(heredoc.end, '<', '<');
+        continue;
+      }
+      if (PIPELINE_ENDS.has(op)) {
+        for (const heredoc of pending) heredoc.pipelineEnd ??= textOffset();
+      }
+      i = after;
+      if (COMMAND_STARTS.has(op)) commandStart = textOffset();
+    } else {
+      i++;
+    }
+  }
+  flush();
+  runStart = i;
+  if (unclosed) return null;
+  const text = textParts.join('');
+  const plain = plainParts.join('');
+
+  // The bodies were removed where the scout tokenizer skips them only when
+  // the command reads the same without them, and the substitutions were read
+  // as it reads them only when it collects the same ones.
+  scan.scanned += command.length + plain.length;
+  if (scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) return { overBudget: true };
+  const whole = tokenizeShell(command, false);
+  if (whole.tooDeep) return { tooDeep: true };
+  if (whole.substitutions.length !== order.length || whole.substitutions.some((value, index) => value !== order[index])) return null;
+  if (plain !== command) {
+    const stripped = tokenizeShell(plain, false);
+    if (stripped.tooDeep) return { tooDeep: true };
+    if (!sameShellTokens(whole.tokens, stripped.tokens)) return null;
+  }
+  return { text, substitutions, heredocs, grouping };
+}
+
+/**
+ * Whether two token lists read the same, with a heredoc operator read as `<`.
+ * @param {Array<{type: string, text: string}>} a
+ * @param {Array<{type: string, text: string}>} b
+ * @returns {boolean}
+ */
+function sameShellTokens(a, b) {
+  if (a.length !== b.length) return false;
+  const text = token => (token.type === 'op' && (token.text === '<<' || token.text === '<<-') ? '<' : token.text);
+  return a.every((token, index) => token.type === b[index].type && text(token) === text(b[index]));
+}
+
+/**
+ * Split separated POSIX text into its command segments: a newline outside
+ * quotes ends a command like `;`.
+ * @param {string} text
+ * @returns {string[]}
+ */
+function posixCommandSegments(text) {
+  let normalized = '';
+  let quote = null;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '\\' && quote !== "'" && index + 1 < text.length) {
+      normalized += char + text[++index];
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = quote === char ? null : (quote || char);
+      normalized += char;
+      continue;
+    }
+    normalized += char === '\n' && !quote ? ';' : char;
+  }
+  return splitCompoundCommand(normalized, SHELL_DIALECT_POSIX, { comments: false });
+}
+
+// Shell text that can make a command name run something else, or give it
+// options the command line does not show: a function or alias, a sourced
+// script, an evaluated string, or a changed variable. A command
+// that has any keeps reading message arguments and text-sink heredoc bodies
+// as possible paths and scripts (`cat() { sh; }; cat <<'E'` runs the body),
+// and skips no search pattern operand (`grep() { cat "$@"; }; grep .env`).
+// It is checked on the code of
+// each command level (see noteCommandRedefinition) and, once seen, stays.
+// A variable that changes the lookup or the options (`PATH`, `BASH_ENV`,
+// `ENV`, `RIPGREP_CONFIG_PATH`, `GREP_OPTIONS`) counts wherever its name appears as a word, not only in an
+// assignment, because `printf -v PATH`, `read PATH` and `mapfile PATH` set it
+// too; and the builtins that set a variable named by an expansion
+// (`read "$n"`, `printf -v "$n"`) count by themselves.
+const COMMAND_REDEFINITION = new RegExp([
+  /(?:^|[\s;&|(`{])(?:alias|unalias|hash|enable|disable|function|functions|autoload|source|eval|export|declare|typeset|read|mapfile|readarray|getopts)(?=[\s;&|)]|$)/.source,
+  /(?:^|[\s;&|(`{])printf\s+-v/.source,
+  /(?:^|[\s;&|(`{])\.(?=\s)|\(\s*\)|BASH_ALIASES|aliases\[/.source,
+  /(?:(?<![\w$])|(?:^|\s)-[A-Za-z]*?)(?:PATH|BASH_ENV|ENV|RIPGREP_CONFIG_PATH|GREP_OPTIONS)(?!\w)/.source,
+].join('|'));
+
+/**
+ * Mark the tool input untrusted when shell code it runs can redefine a
+ * command name. Heredoc bodies and substitution bodies are left out of
+ * `code` by the caller where they are read on their own, so prose in a
+ * commit message body does not count; a quoted string does, since `eval`
+ * or `bash -c` may run it.
+ * @param {string} code
+ * @param {{commandsTrusted: boolean}} result
+ */
+function noteCommandRedefinition(code, result) {
+  if (!result.commandsTrusted) return;
+  // The shell joins quoted and escaped pieces of a word (`sour''ce`, `\.`,
+  // `"eval"`), so the pattern is matched on the text with quotes and
+  // backslashes removed as well. An ANSI-C string with an escape
+  // (`$'\x73ource'`) can spell any name, so it counts by itself.
+  const joined = code.replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '');
+  if (COMMAND_REDEFINITION.test(code) || COMMAND_REDEFINITION.test(joined) || /\$'[^']*\\/.test(code)) {
+    result.commandsTrusted = false;
+  }
+}
+
+// git subcommands whose -m / --message value is the message text.
+const GIT_MESSAGE_SUBCOMMANDS = new Set(['commit', 'tag', 'merge', 'notes', 'stash']);
+// gh's built-in commands. An extension (`gh <name>`) is any program, so its
+// options are not known to be text.
+const GH_BUILTIN_COMMANDS = new Set([
+  'api', 'gist', 'issue', 'label', 'pr', 'project', 'release', 'repo', 'ruleset', 'discussion',
+]);
+// gh options whose value is text sent to GitHub, never a file gh opens.
+const GH_TEXT_OPTIONS = new Set(['--body', '-b', '--title', '-t', '--notes']);
+
+/**
+ * Whether a word is the text of a message argument: a `git commit -m` or
+ * `gh ... --body` value, or a `gh api -f key=value` field. git and gh send it
+ * as text and never open it as a file, so a dotenv name in it is not a read,
+ * while a command substitution in it still runs and is checked.
+ * @param {string[]} values - The words of one command segment
+ * @param {number} index
+ * @returns {boolean}
+ */
+function isMessageValueWord(values, index) {
+  if (index < 2) return false;
+  const word = values[index];
+  const previous = values[index - 1];
+  if (values[0] === 'git' && GIT_MESSAGE_SUBCOMMANDS.has(values[1])) {
+    return previous === '-m' || previous === '--message' || /^-[asnqv]+m$/.test(previous)
+      || word.startsWith('--message=') || (index > 2 && /^-m./s.test(word) && !values.slice(2, index).includes('--'));
+  }
+  if (values[0] === 'gh' && GH_BUILTIN_COMMANDS.has(values[1])) {
+    if (GH_TEXT_OPTIONS.has(previous) || /^--(?:body|title|notes)=/.test(word)) return true;
+    return values[1] === 'api' && (previous === '-f' || previous === '--raw-field') && /^[^=@]+=/.test(word);
+  }
+  return false;
+}
+
+/**
+ * Whether a command reads its standard input as text and only prints,
+ * writes or sends it: `cat`, `tee`, `git commit -F -`, and gh's
+ * `--body-file -` / `--input -`. A heredoc body fed to one is data, not a
+ * script and not a list of paths.
+ * @param {Array<{value: string}>} words
+ * @returns {boolean}
+ */
+function isHeredocTextSink(words) {
+  const values = words.map(word => word.value);
+  const readsStdin = options => values.some((value, index) =>
+    (options.includes(value) && values[index + 1] === '-')
+    || options.some(option => option.startsWith('--') && value === `${option}=-`));
+  if (values[0] === 'cat' || values[0] === 'tee') return true;
+  if (values[0] === 'git') return (values[1] === 'commit' || values[1] === 'tag') && readsStdin(['-F', '--file']);
+  if (values[0] === 'gh') return GH_BUILTIN_COMMANDS.has(values[1]) && readsStdin(['--body-file', '-F', '--input']);
+  return false;
+}
+
+// Commands that run no program and no file they are given, so a file a
+// text-sink heredoc writes stays data when only these run beside it (not
+// `rg`, whose --pre runs a program on each file).
+const INERT_COMMANDS = new Set([
+  'cat', 'tee', 'echo', 'printf', 'true', 'false', ':', 'mkdir', 'ls', 'pwd', 'touch', 'rm', 'rmdir',
+  'chmod', 'wc', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'test', '[',
+]);
+// git subcommands that run no program named on the command line (not
+// `rebase -x`, `bisect run`, `submodule foreach` or an alias). They are inert
+// only while no written file can be a hook or git configuration
+// (GIT_CONTROL_FILE), and only without global options such as `-c`.
+const GIT_INERT_SUBCOMMANDS = new Set([
+  'add', 'rm', 'mv', 'status', 'diff', 'log', 'show', 'restore', 'notes', 'tag', 'commit', 'push',
+]);
+// A file git may read as a hook, a config (which can name programs, such as
+// core.pager, core.fsmonitor, aliases and diff drivers) or attributes.
+// Matched in any letter case: the default macOS (APFS) and Windows (NTFS)
+// file systems open `.Husky/Pre-Commit` as `.husky/pre-commit`.
+const GIT_CONTROL_FILE = /(?:^|\/)(?:\.git|\.husky|hooks)\/|(?:^|\/)(?:config|\.gitconfig|\.gitattributes|\.gitmodules|pre-[\w-]+|post-[\w-]+|[\w-]*commit-msg|reference-transaction|fsmonitor-watchman|push-to-checkout|sendemail-validate)$/i;
+
+/**
+ * Whether a command segment runs no program beyond itself: an inert command,
+ * a built-in gh command, or a git subcommand that runs nothing it is given.
+ * A segment that starts with an assignment, `cd`, a wrapper or a git global
+ * option is not, since it may change what runs next.
+ * @param {Array<{value: string}>} words
+ * @param {boolean} gitHooksSafe - Whether no written file can be a git hook or config
+ * @returns {boolean}
+ */
+function isInertSegment(words, gitHooksSafe) {
+  const values = words.map(word => word.value);
+  if (values.length === 0) return true;
+  if (INERT_COMMANDS.has(values[0])) return true;
+  // gh runs git (and its hooks) for some commands, so it is held to the
+  // same condition as git.
+  if (!gitHooksSafe) return false;
+  if (values[0] === 'gh') return GH_BUILTIN_COMMANDS.has(values[1]);
+  // `git push --receive-pack=./p .` runs that program for a local remote.
+  return values[0] === 'git' && GIT_INERT_SUBCOMMANDS.has(values[1])
+    && !values.some(value => /^--(?:receive-pack|upload-pack|exec)(?:=|$)/.test(value));
+}
+
+/**
+ * The facts about one separated command that every heredoc in it needs,
+ * computed once so that many heredocs cost linear time: whether a compound
+ * command or grouping can carry a body's output elsewhere, and, on first
+ * use, whether everything else the command runs is inert.
+ * @param {{text: string, substitutions: string[][], heredocs: Array<Object>, grouping: boolean}} separated
+ * @param {string[]} segments - The command segments of `separated.text`
+ * @param {{scanned: number}} scan - Substitution scan budget
+ * @returns {Object}
+ */
+function heredocCommandFacts(separated, segments, scan) {
+  const segmentWords = segments.map(segment => lexShellWords(segment));
+  let inert = null;
+  return {
+    segmentWords,
+    compound: separated.grouping || segmentWords.some(words => COMPOUND_COMMAND_WORDS.has(words[0]?.value)),
+    // Whether nothing in the command can run a file a heredoc writes: every
+    // segment, and every segment of every substitution, is inert, with git
+    // and gh inert only while no write target anywhere in the command can be
+    // a git hook or config.
+    everythingInert() {
+      inert ??= commandIsInert(segments, segmentWords, separated, scan);
+      return inert;
+    },
+  };
+}
+
+// git subcommands among GIT_INERT_SUBCOMMANDS that write the working-tree
+// paths they are given: `git mv p .husky/pre-commit` moves a written file
+// into a hook, `git restore` writes a file from another tree.
+const GIT_PATH_WRITING_SUBCOMMANDS = new Set(['mv', 'restore']);
+
+/**
+ * The files a command segment writes by itself: its output redirection
+ * targets, the operands of `tee`, and every operand of `git mv` and `git
+ * restore` (fail closed: an option value counts too). Only inert segments
+ * matter (any other segment already makes the command non-inert), and none
+ * of them writes a file any other way.
+ * @param {string} segment
+ * @param {Array<{value: string, start: number}>} words - lexShellWords(segment)
+ * @returns {string[]}
+ */
+function segmentWriteTargets(segment, words) {
+  const targets = [];
+  const gitWrites = words[0]?.value === 'git' && GIT_PATH_WRITING_SUBCOMMANDS.has(words[1]?.value);
+  for (const [index, word] of words.entries()) {
+    if (index === 0) continue;
+    const redirect = redirectTargetName(segment, word);
+    if (redirect !== null) {
+      targets.push(redirect.replace(/\\/g, '/'));
+    } else if (words[0].value === 'tee' && !word.value.startsWith('-')) {
+      targets.push(word.value.replace(/\\/g, '/'));
+    } else if (gitWrites && index > 1) {
+      // `--pathspec-from-file` names the paths in a file, so they may be any.
+      if (/^--pathspec-from-file(?:=|$)/.test(word.value)) targets.push('$');
+      else if (!word.value.startsWith('-')) targets.push(word.value.replace(/\\/g, '/'));
+    }
+  }
+  return targets;
+}
+
+// A write target whose name the shell builds when it runs (a substitution,
+// a parameter expansion, a glob or a brace) may be any file.
+const EXPANDED_TARGET = /[$`*?[{]/;
+
+/**
+ * Whether a written file can be a git hook or configuration: its name says
+ * so (GIT_CONTROL_FILE), or the shell builds the name when it runs.
+ * @param {string} target
+ * @returns {boolean}
+ */
+function mayBeGitControlFile(target) {
+  return EXPANDED_TARGET.test(target) || GIT_CONTROL_FILE.test(target);
+}
+
+function commandIsInert(segments, segmentWords, separated, scan) {
+  const readings = [];
+  for (const reading of separated.substitutions.flat()) {
+    const inner = separatePosixCommand(reading, scan);
+    if (!inner || inner.tooDeep || inner.overBudget || inner.substitutions.length > 0) return false;
+    for (const segment of posixCommandSegments(inner.text)) readings.push([segment, lexShellWords(segment)]);
+  }
+  const all = segments.map((segment, index) => [segment, segmentWords[index]]).concat(readings);
+  const gitHooksSafe = !all.some(([segment, words]) => segmentWriteTargets(segment, words).some(mayBeGitControlFile));
+  return all.every(([, words]) => isInertSegment(words, gitHooksSafe));
+}
+
+/**
+ * Whether a heredoc body is data rather than commands. It is when every
+ * command of the pipeline that reads it is a text sink (isHeredocTextSink),
+ * no process substitution or compound command can feed its output to a
+ * shell, and, when the pipeline writes a file or redirects to a descriptor,
+ * everything else the command runs is inert (isInertSegment): a file it
+ * writes could otherwise be run by name, by a glob, by `git -c alias...`, as
+ * a hook, or implicitly (`make` reads a written Makefile). Inside a command
+ * substitution it is data only when that substitution is a message argument.
+ * Anything else (`bash <<E`, `cat <<E | sh`, `cat <<E | xargs cat`, `while
+ * read f; do ...; done <<E`) keeps the body's lines checked as commands.
+ * @param {Object} heredoc - An entry of separatePosixCommand's `heredocs`
+ * @param {{text: string}} separated
+ * @param {{substitution?: boolean, text?: boolean}} context
+ * @param {Object} facts - heredocCommandFacts of the command
+ * @returns {boolean}
+ */
+function heredocBodyIsText(heredoc, separated, context, facts) {
+  if (context.substitution && !context.text) return false;
+  if (facts.compound) return false;
+  const pipeline = separated.text.slice(heredoc.ownerStart, heredoc.pipelineEnd);
+  const stages = splitCompoundCommand(pipeline, SHELL_DIALECT_POSIX, { comments: false });
+  if (stages.length === 0) return false;
+  let writes = pipeline.includes('>');
+  for (const stage of stages) {
+    const words = lexShellWords(stage);
+    if (!isHeredocTextSink(words)) return false;
+    if (segmentWriteTargets(stage, words).length > 0) writes = true;
+  }
+  return !writes || facts.everythingInert();
+}
+
+/**
+ * Split a POSIX command into the command lines it runs, reading heredoc
+ * bodies and command substitutions the way bash does (see
+ * separatePosixCommand). A body fed to a text sink is data: only the
+ * substitutions an unquoted body runs are checked. Any other body is a script
+ * and its lines are checked as commands. Backtick and `$(...)` bodies are
+ * checked as commands of their own. When the command cannot be separated,
+ * it is read the old way, with the scout tokenizer's substitutions added.
+ */
+function splitPosixSegments(command, result, depth, segments, budget, context) {
+  const separated = separatePosixCommand(command, budget.scan);
+  if (separated?.overBudget) {
+    result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+    return segments;
+  }
+  noteCommandRedefinition(separated && !separated.tooDeep ? separated.text : command, result);
+  if (!separated || separated.tooDeep) {
+    // Read the old way; the scout tokenizer's substitutions add the backtick
+    // and heredoc-body substitutions that reading misses. A legacy reading
+    // that already failed closed needs no more.
+    splitLegacySegments(normalizeShellCommand(command, SHELL_DIALECT_POSIX), SHELL_DIALECT_POSIX, result, depth, segments, budget);
+    if (result.uninspectable.length > 0) return segments;
+    budget.scan.scanned += command.length;
+    if (budget.scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) {
+      result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+      return segments;
+    }
+    const { substitutions, tooDeep } = tokenizeShell(command, false);
+    if (tooDeep) result.uninspectable.push('the command nests command substitutions too deeply to inspect');
+    for (const substitution of substitutions) {
+      if (result.uninspectable.length > 0) break;
+      // The body of a `$(` that runs to the end without closing: bash rejects
+      // the line, and the legacy reading above already read its words.
+      if (command.endsWith(`$(${substitution}`)) continue;
+      splitPrivacyCommandSegments(substitution, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget, SUBSTITUTION_CONTEXT);
+    }
+    return segments;
+  }
+
+  const lineSegments = posixCommandSegments(separated.text);
+  for (const segment of lineSegments) segments.push(segment);
+  for (const segment of lineSegments) {
+    if (result.uninspectable.length > 0) return segments;
+    if (segment.includes('$__agentkit_substitution_')) {
+      const words = lexShellWords(segment);
+      const values = words.map(word => word.value);
+      for (const [index, word] of words.entries()) {
+        for (const match of word.value.matchAll(SUBSTITUTION_PLACEHOLDER)) {
+          const readings = separated.substitutions[Number(match[1])] || [];
+          const inner = result.commandsTrusted && isMessageValueWord(values, index) && !isRedirectOperand(segment, word.start)
+            ? TEXT_SUBSTITUTION_CONTEXT
+            : SUBSTITUTION_CONTEXT;
+          for (const reading of readings) {
+            splitPrivacyCommandSegments(reading, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget, inner);
+          }
+        }
+      }
+    }
+    // Arithmetic reads a quoted array subscript again and runs the
+    // substitution in it (`[[ 'a[$(cat .env)]' -eq 0 ]]`).
+    if (segment.includes('$(') || segment.includes('`')) {
+      budget.scan.scanned += segment.length;
+      if (budget.scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) {
+        result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+        return segments;
+      }
+      const quoted = quotedSubscriptSubstitutions(segment);
+      if (quoted === null) {
+        result.uninspectable.push('the command nests command substitutions too deeply to inspect');
+        return segments;
+      }
+      for (const inner of quoted) {
+        splitPrivacyCommandSegments(inner, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget, SUBSTITUTION_CONTEXT);
+      }
+    }
+    // `env -S` splits its string itself, with POSIX rules.
+    const split = envSplitCommandLines(segment, SHELL_DIALECT_POSIX);
+    if (split.tooDeep) {
+      result.uninspectable.push('the command nests env -S strings too deeply to inspect');
+      continue;
+    }
+    for (const splitLine of split.lines) {
+      splitPrivacyCommandSegments(splitLine, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget, context);
+    }
+  }
+
+  const facts = separated.heredocs.length > 0 ? heredocCommandFacts(separated, lineSegments, budget.scan) : null;
+  for (const heredoc of separated.heredocs) {
+    if (result.uninspectable.length > 0) return segments;
+    const text = result.commandsTrusted && heredocBodyIsText(heredoc, separated, context, facts);
+    if (!text) {
+      // The shell that runs the body joins its line continuations.
+      let script;
+      try {
+        script = normalizeShellCommand(heredoc.body, SHELL_DIALECT_POSIX, { heredocs: true });
+      } catch (error) {
+        result.uninspectable.push(error.message);
+        return segments;
+      }
+      splitPrivacyCommandSegments(script, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget, context);
+    }
+    for (const substitution of heredoc.substitutions) {
+      splitPrivacyCommandSegments(
+        substitution, SHELL_DIALECT_POSIX, result, depth + 1, segments, budget,
+        text ? TEXT_SUBSTITUTION_CONTEXT : SUBSTITUTION_CONTEXT,
+      );
+    }
+  }
+  return segments;
+}
+
+/**
+ * The legacy reading of a command: newlines outside quotes end commands,
+ * balanced command substitutions are additional executable contexts, and the
+ * command lines `env -S` strings run are segments too. PowerShell commands
+ * are read this way; a POSIX command only when it cannot be separated.
+ */
+function splitLegacySegments(command, dialect, result, depth, segments, budget) {
   const escape = shellEscapeChar(dialect);
   let normalized = '';
   let quote = null;
@@ -478,8 +1699,28 @@ function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segmen
       result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
       return segments;
     }
+    // Arithmetic reads a quoted array subscript again and runs the
+    // substitution in it (`[[ 'a[$(cat .env)]' -eq 0 ]]`).
+    if (dialect !== SHELL_DIALECT_POWERSHELL) {
+      // The tokenizer reads the whole segment, so it is charged to the same
+      // scan budget as the substitution scan above, and fails closed on it.
+      let quoted = [];
+      if (segment.includes('$(') || segment.includes('`')) {
+        budget.scan.scanned += segment.length;
+        if (budget.scan.scanned > MAX_SUBSTITUTION_SCAN_CHARS) {
+          result.uninspectable.push('the command needs too much command-substitution scanning to inspect');
+          return segments;
+        }
+        quoted = quotedSubscriptSubstitutions(segment);
+      }
+      if (quoted === null) {
+        result.uninspectable.push('the command nests command substitutions too deeply to inspect');
+        return segments;
+      }
+      for (const inner of quoted) substitutions.push(inner);
+    }
     for (const substitution of substitutions) {
-      splitPrivacyCommandSegments(substitution, dialect, result, depth + 1, segments, budget);
+      splitPrivacyCommandSegments(substitution, dialect, result, depth + 1, segments, budget, SUBSTITUTION_CONTEXT);
     }
     // `env -S` splits its string itself, with POSIX rules, whichever shell ran env.
     const split = envSplitCommandLines(segment, dialect);
@@ -502,7 +1743,12 @@ function splitPrivacyCommandSegments(command, dialect, result, depth = 0, segmen
 // command can carry a "*** Begin Patch" line, and that must not switch off the
 // shell scan.
 const PATCH_TOOL_NAME = 'apply_patch';
-const PATCH_HEADER_LINE = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$/;
+// The path is taken with trimEnd() rather than a lazy capture before `\s*$`,
+// which rescans the trailing blanks each time the capture grows and is
+// quadratic on a long inner run of blanks.
+const PATCH_HEADER_PREFIX = /^\*\*\* (Add File|Update File|Delete File|Move to): /;
+// The characters `.` does not match: a path never spans them.
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
 const PATCH_HEADER_OPERATIONS = {
   'Add File': 'write',
   'Delete File': 'write',
@@ -521,6 +1767,24 @@ function isPatchTool(toolName) {
 }
 
 /**
+ * Read a patch header line: its kind and the path after it, without trailing
+ * blanks. A path that is only blanks keeps its first one, and a line
+ * terminator inside the path is no header, as a lazy `(.+?)\s*$` capture reads
+ * them.
+ * @param {string} line
+ * @returns {{kind: string, path: string}|null}
+ */
+function matchPatchHeader(line) {
+  const prefix = PATCH_HEADER_PREFIX.exec(line);
+  if (!prefix) return null;
+  const rest = line.slice(prefix[0].length);
+  const trimmed = rest.trimEnd();
+  const value = trimmed || rest.slice(0, 1);
+  if (!value || LINE_TERMINATOR.test(value)) return null;
+  return { kind: prefix[1], path: value };
+}
+
+/**
  * Extract the file paths a patch envelope touches, with the operation each
  * header performs.
  * @param {string} patch - Patch text
@@ -529,22 +1793,63 @@ function isPatchTool(toolName) {
 function extractPatchPaths(patch) {
   const paths = [];
   for (const line of patch.split(/\r?\n/)) {
-    const header = line.match(PATCH_HEADER_LINE);
-    if (header) {
-      paths.push({ value: header[2], field: 'command', operation: PATCH_HEADER_OPERATIONS[header[1]] });
-    }
+    const header = matchPatchHeader(line);
+    if (header) paths.push({ value: header.path, field: 'command', operation: PATCH_HEADER_OPERATIONS[header.kind] });
   }
   return paths;
 }
 
 /**
- * Whether the word starting at `start` is the target of an output redirection.
+ * Whether the word starting at `start` follows a redirection operator, so the
+ * shell opens it as a file (`<.env`, `>.env`, `>| .env`, `>& .env`) whatever
+ * option precedes it: in `gh pr create --title <.env x` the title is `x` and
+ * .env is read.
  * @param {string} segment - Command segment the word was lexed from
  * @param {number} start - Word start offset within the segment
  * @returns {boolean}
  */
-function isRedirectTarget(segment, start) {
-  return segment.slice(0, start).trimEnd().endsWith('>');
+function isRedirectOperand(segment, start) {
+  return /(?:[<>]|>[|&])$/.test(segment.slice(0, start).trimEnd());
+}
+
+// `>&N`, `>&N-` and `>&-` duplicate or close a descriptor; they write no file.
+const DESCRIPTOR_DUPLICATION = /^(?:\d+-?|-)$/;
+
+/**
+ * The file an output redirection writes when the word is its target, or null.
+ * Bash writes the target of `>`, `>>`, `&>`, `N>`, `<>`, `>|` (which
+ * overrides noclobber) and `>& file` (stdout and stderr). The lexer keeps a
+ * `|` or `&` written right after `>` in the word (`>|x` is the word `|x`),
+ * so it is taken off the name here.
+ * @param {string} segment - Command segment the word was lexed from
+ * @param {{value: string, start: number}} word
+ * @returns {string|null}
+ */
+function redirectTargetName(segment, word) {
+  const prefix = segment.slice(0, word.start).trimEnd();
+  let name = word.value;
+  if (prefix.endsWith('>')) {
+    const operator = segment[word.start];
+    if ((operator === '|' || operator === '&') && name[0] === operator) {
+      name = name.slice(1);
+      if (operator === '&' && DESCRIPTOR_DUPLICATION.test(name)) return null;
+    }
+  } else if (prefix.endsWith('>&')) {
+    if (DESCRIPTOR_DUPLICATION.test(name)) return null;
+  } else if (!prefix.endsWith('>|')) {
+    return null;
+  }
+  return name || null;
+}
+
+/**
+ * Whether the word is the target of an output redirection that writes a file.
+ * @param {string} segment - Command segment the word was lexed from
+ * @param {{value: string, start: number}} word
+ * @returns {boolean}
+ */
+function isRedirectTarget(segment, word) {
+  return redirectTargetName(segment, word) !== null;
 }
 
 /**
@@ -564,12 +1869,12 @@ function extractPaths(toolInput, toolName) {
 
 // Executors that run their arguments as a command line, by the syntax the
 // inner command is written in. cmd keeps a backslash literal, so its inner
-// command is lexed with the PowerShell rules.
+// command is lexed with the PowerShell rules, and with cmd's own quoting too
+// (see scanCmdCommand).
 // `su -c` and `runuser -c` run their argument as a shell command line too.
 const POSIX_SHELL_EXECUTORS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'eval', 'su', 'runuser']);
 const POWERSHELL_EXPRESSION_EXECUTORS = new Set(['iex', 'invoke-expression']);
 const CMD_EXECUTORS = new Set(['cmd']);
-const { commandWordIndex: wrappedCommandIndex } = require('./command-wrappers.cjs');
 
 // PowerShell calls that turn their string argument into a script block.
 const POWERSHELL_SCRIPT_TEXT_EXECUTOR = /^(?:\[(?:system\.management\.automation\.)?scriptblock\]::create|.*\.invokecommand\.(?:invokescript|newscriptblock))$/i;
@@ -605,6 +1910,112 @@ function trimWindowsTrailing(value) {
   return /[^\\/.]$/.test(trimmed) ? trimmed : value;
 }
 
+// The search commands whose first operand is the pattern they search for,
+// not a file they read (`grep -rn '.env.local' scripts`). The pattern operand
+// is skipped only when every option in the command is one listed here, so an
+// option the guard does not know (an abbreviation such as `--rege=x`, or one
+// that supplies the pattern, such as `-e`, `-f` or `--files`) keeps every
+// operand checked. Short letters take no value unless listed as value letters.
+const SEARCH_OPTIONS = {
+  grep: {
+    flags: 'abcEFGHhIiLlnoPqRrsTUVvwxyZz0123456789',
+    valueLetters: 'ABCDdm',
+    longFlags: new Set([
+      'extended-regexp', 'fixed-strings', 'basic-regexp', 'perl-regexp', 'ignore-case', 'no-ignore-case',
+      'word-regexp', 'line-regexp', 'null-data', 'no-messages', 'invert-match', 'byte-offset', 'line-number',
+      'no-line-number', 'line-buffered', 'with-filename', 'no-filename', 'only-matching', 'quiet', 'silent',
+      'text', 'recursive', 'dereference-recursive', 'files-with-matches', 'files-without-match', 'count',
+      'initial-tab', 'null', 'no-group-separator', 'color', 'colour',
+    ]),
+    longValues: new Set([
+      // Not `context`: BSD grep (macOS) gives `--context` an optional value,
+      // so `grep --context x .env` searches for x in .env there.
+      'after-context', 'before-context', 'max-count', 'directories', 'devices', 'label', 'binary-files', 'include', 'exclude', 'exclude-dir', 'exclude-from', 'group-separator', 'color', 'colour',
+    ]),
+  },
+  rg: {
+    flags: 'abcFHhIiLlNnopqSsUuVvwxz0',
+    valueLetters: 'ABCdEgjMmrTt',
+    longFlags: new Set([
+      'ignore-case', 'smart-case', 'case-sensitive', 'word-regexp', 'line-regexp', 'invert-match', 'line-number',
+      'no-line-number', 'files-with-matches', 'files-without-match', 'count', 'count-matches', 'fixed-strings',
+      'multiline', 'multiline-dotall', 'pcre2', 'search-zip', 'text', 'follow', 'with-filename', 'no-filename',
+      'hidden', 'no-ignore', 'no-ignore-vcs', 'no-ignore-parent', 'no-ignore-dot', 'no-ignore-global',
+      'no-ignore-exclude', 'no-ignore-files', 'unrestricted', 'null', 'quiet', 'only-matching', 'vimgrep', 'json',
+      'no-json', 'heading', 'no-heading', 'trim', 'no-trim', 'stats', 'no-messages', 'column', 'no-column',
+      'byte-offset', 'passthru', 'crlf', 'null-data', 'one-file-system', 'no-config', 'binary', 'no-binary',
+      'no-require-git', 'glob-case-insensitive', 'line-buffered', 'block-buffered', 'pretty', 'no-unicode',
+      'sort-files', 'max-columns-preview', 'auto-hybrid-regex', 'no-follow', 'no-hidden',
+    ]),
+    longValues: new Set([
+      'after-context', 'before-context', 'context', 'max-count', 'glob', 'iglob', 'type', 'type-not', 'threads',
+      'max-columns', 'replace', 'encoding', 'sort', 'sortr', 'max-depth', 'max-filesize', 'context-separator',
+      'color', 'colors', 'path-separator', 'engine', 'type-add', 'type-clear', 'dfa-size-limit',
+      'regex-size-limit', 'ignore-file', 'field-match-separator', 'field-context-separator',
+    ]),
+  },
+};
+SEARCH_OPTIONS.egrep = SEARCH_OPTIONS.grep;
+SEARCH_OPTIONS.fgrep = SEARCH_OPTIONS.grep;
+
+
+/**
+ * The index of the word a `grep`, `egrep`, `fgrep` or `rg` segment searches
+ * for, when it is the first operand: the command word is the bare command
+ * name, every option is known, and no option supplies the pattern or turns
+ * the operands into a file list. Later operands, `-f` files and redirections
+ * stay checked as paths.
+ * @param {string} segment - The segment the words were lexed from
+ * @param {Array<{value: string, start: number, end: number, unquotedGlob: boolean}>} words
+ * @returns {number} The pattern word's index, or -1
+ */
+function searchPatternIndex(segment, words) {
+  const options = SEARCH_OPTIONS[words[0]?.value];
+  // A path or quoted spelling of the name can be any program.
+  if (!options || segment.slice(words[0].start, words[0].end) !== words[0].value) return -1;
+  let pattern = -1;
+  let operands = false;
+  for (let index = 1; index < words.length; index++) {
+    const { value, start, end } = words[index];
+    const before = segment.slice(0, start).trimEnd();
+    // A redirection target, or the descriptor number in front of one.
+    if (before.endsWith('<') || before.endsWith('>')) continue;
+    if (/^\d+$/.test(value) && /^[<>]/.test(segment.slice(end))) continue;
+    if (operands || value === '-' || !value.startsWith('-')) {
+      if (pattern === -1) pattern = index;
+      continue;
+    }
+    if (value === '--') {
+      operands = true;
+      continue;
+    }
+    const long = /^--([^=]+)(=?)/s.exec(value);
+    if (long) {
+      if (long[2] ? !options.longValues.has(long[1]) : !options.longFlags.has(long[1])) {
+        if (long[2] || !options.longValues.has(long[1])) return -1;
+        index++;
+      }
+      continue;
+    }
+    // A cluster of short letters: the first value letter takes the rest of
+    // the word, or the next word when it is last.
+    for (let letter = 1; letter < value.length; letter++) {
+      const char = value[letter];
+      if (options.valueLetters.includes(char)) {
+        if (letter === value.length - 1) index++;
+        break;
+      }
+      if (!options.flags.includes(char)) return -1;
+    }
+  }
+  if (pattern === -1) return -1;
+  // The pattern stays one word only when nothing in it expands: a glob, a
+  // brace expression or a substitution could turn it into several words.
+  const word = words[pattern];
+  if (word.unquotedGlob || /[{}$`]/.test(segment.slice(word.start, word.end)) || hasApprovalPrefix(word.value)) return -1;
+  return pattern;
+}
+
 /**
  * Collect the dotenv and approval-marked paths a shell command names, and the
  * reasons any part of it cannot be inspected.
@@ -622,6 +2033,159 @@ function trimWindowsTrailing(value) {
  * @param {{paths: Array<Object>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}} result - Collector
  * @param {number} depth - Executor nesting depth of `command`
  */
+/**
+ * A POSIX command line with each process substitution (`<(cmd)`, `>(cmd)`)
+ * replaced by the descriptor path bash passes in its place, and the bodies
+ * that run. Quotes and escapes are followed; a substitution that never closes
+ * runs to the end of the line.
+ * @param {string} text
+ * @returns {{text: string, bodies: string[]}|null} null when there is none
+ */
+function processSubstitutionParts(text) {
+  if (!/[<>]\(/.test(text)) return null;
+  const bodies = [];
+  let outer = '';
+  let from = 0;
+  // Index after the quoted text or escape that starts at `at`, or `at`.
+  const skipQuoted = at => {
+    const char = text[at];
+    if (char === '\\') return at + 2;
+    if (char === "'") {
+      const close = text.indexOf("'", at + 1);
+      return close === -1 ? text.length : close + 1;
+    }
+    if (char === '"') {
+      let index = at + 1;
+      while (index < text.length && text[index] !== '"') index += text[index] === '\\' ? 2 : 1;
+      return index + 1;
+    }
+    return at;
+  };
+  for (let index = 0; index < text.length;) {
+    const after = skipQuoted(index);
+    if (after !== index) {
+      index = after;
+      continue;
+    }
+    if ((text[index] !== '<' && text[index] !== '>') || text[index + 1] !== '(') {
+      index++;
+      continue;
+    }
+    let depth = 1;
+    let end = index + 2;
+    while (end < text.length) {
+      const skipped = skipQuoted(end);
+      if (skipped !== end) {
+        end = skipped;
+        continue;
+      }
+      if (text[end] === '(') depth++;
+      else if (text[end] === ')' && --depth === 0) break;
+      end++;
+    }
+    outer += `${text.slice(from, index)} /dev/fd/63 `;
+    bodies.push(text.slice(index + 2, Math.min(end, text.length)));
+    from = end + 1;
+    index = end + 1;
+  }
+  if (bodies.length === 0) return null;
+  return { text: outer + text.slice(Math.min(from, text.length)), bodies };
+}
+
+/**
+ * Command lines with their process substitutions read as command lines of
+ * their own. The outer line names the descriptor in each one's place, so an
+ * evaluator reads it as a program it is given (`node <(echo CODE)`), and the
+ * body, which bash runs, is checked like any other command line.
+ * @param {string[]} lines
+ * @param {{uninspectable: string[]}} result
+ * @param {{chars: number, seen: Set<string>, scan: {scanned: number}}} budget
+ * @returns {string[]}
+ */
+function separateProcessSubstitutions(lines, result, budget) {
+  const separated = [];
+  const queue = lines.map(line => ({ line, depth: 0 }));
+  for (let index = 0; index < queue.length && result.uninspectable.length === 0; index++) {
+    const { line, depth } = queue[index];
+    const parts = processSubstitutionParts(line);
+    if (!parts) {
+      separated.push(line);
+      continue;
+    }
+    if (depth >= MAX_ENV_SPLIT_DEPTH) {
+      result.uninspectable.push('the command nests process substitutions too deeply to inspect');
+      break;
+    }
+    separated.push(parts.text);
+    for (const body of parts.bodies) {
+      for (const segment of splitPrivacyCommandSegments(body, SHELL_DIALECT_POSIX, result, depth + 1, [], budget, SUBSTITUTION_CONTEXT)) {
+        queue.push({ line: segment, depth: depth + 1 });
+      }
+    }
+  }
+  return separated;
+}
+
+/**
+ * The words a here-string (`<<< WORD`) feeds to the command's stdin, or null
+ * when there is none. `strings` holds each here-string word; `skip` holds
+ * those and the descriptor word of a prefixed here-string (`0<<< WORD`,
+ * `3<<< WORD`), which the lexer reads as a word of its own but the shell
+ * reads as part of the redirection, so it is never the evaluator's script
+ * operand.
+ * @param {string} segment
+ * @param {Array<{start: number, end: number, value: string}>} words
+ * @returns {{strings: Set<number>, skip: Set<number>}|null}
+ */
+function hereStringIndexes(segment, words) {
+  if (!segment.includes('<<<')) return null;
+  const strings = new Set();
+  const skip = new Set();
+  for (let index = 0; index < words.length; index++) {
+    let at = words[index].start;
+    while (at > 0 && /\s/.test(segment[at - 1])) at--;
+    if (at < 3 || segment.slice(at - 3, at) !== '<<<') continue;
+    strings.add(index);
+    skip.add(index);
+    const previous = words[index - 1];
+    if (
+      previous && previous.end === at - 3 && /^\d+$/.test(previous.value)
+      && segment.slice(previous.start, previous.end) === previous.value
+      && (previous.start === 0 || /\s/.test(segment[previous.start - 1]))
+    ) skip.add(index - 1);
+  }
+  return strings.size > 0 ? { strings, skip } : null;
+}
+
+/**
+ * The evaluator source of a command line. A here-string is stdin, not an
+ * operand, so it is left out when the evaluator's operands are read, and it
+ * is the program when the evaluator reads its program from stdin
+ * (`python3 - <<< CODE`).
+ * @param {string} segment
+ * @param {Array<{value: string, start: number, end: number}>} words
+ */
+function segmentEvaluatorSource(segment, words) {
+  const hereStrings = hereStringIndexes(segment, words);
+  if (!hereStrings) return findEvaluatorSource(words);
+  const kept = [];
+  const keptIndexes = [];
+  for (const [index, word] of words.entries()) {
+    if (hereStrings.skip.has(index)) continue;
+    kept.push(word);
+    keptIndexes.push(index);
+  }
+  const source = findEvaluatorSource(kept);
+  if (!source || source === TOO_MANY_RUNNER_EVALUATORS) return source;
+  const code = (source.code || []).map(entry => ({ ...entry, index: keptIndexes[entry.index] }));
+  if (source.stdin) {
+    for (const index of hereStrings.strings) {
+      code.push({ index, value: source.rCalls ? stripRCalls(words[index].value) : words[index].value });
+    }
+  }
+  return code.length > 0 ? { ...source, code } : source;
+}
+
 function scanShellCommand(command, dialect, result, depth) {
   // An uninspectable command is blocked whatever paths it names, so reading
   // the rest of it only spends time.
@@ -657,7 +2221,17 @@ function scanShellCommand(command, dialect, result, depth) {
   // one budget per tool input; a fresh budget per argument would let many
   // arguments multiply the work past the hook timeout, which fails open.
   const budget = { chars: 0, seen: new Set(), scan: result.substitutionScan };
-  const lines = splitPrivacyCommandSegments(normalizeShellCommand(source, dialect), dialect, result, 0, [], budget);
+  let normalized;
+  try {
+    // A POSIX command keeps its heredoc bodies as bash reads them, so a body
+    // ends at the line bash ends it.
+    normalized = normalizeShellCommand(source, dialect, { heredocs: !powershell });
+  } catch (error) {
+    result.uninspectable.push(error.message);
+    return;
+  }
+  let lines = splitPrivacyCommandSegments(normalized, dialect, result, 0, [], budget);
+  if (!powershell) lines = separateProcessSubstitutions(lines, result, budget);
   // The env -S strings and substitutions read past the command's own text
   // count toward the same cap, or nesting them in many arguments multiplies
   // the work just the same.
@@ -672,25 +2246,62 @@ function scanShellCommand(command, dialect, result, depth) {
   // in that shell's syntax.
   const stdinExecutors = segments.map(({ words }) => findStdinExecutor(words.map(word => word.value)));
   const stdinDialect = stdinExecutors.find(Boolean)?.dialect;
+  const stdinCmd = stdinExecutors.some(executor => executor?.cmd);
+
+  const evaluatorSources = segments.map(({ segment, words }) => segmentEvaluatorSource(segment, words));
+  if (evaluatorSources.includes(TOO_MANY_RUNNER_EVALUATORS)) {
+    result.uninspectable.push('the command names too many evaluators after a runner to inspect');
+    return;
+  }
+  // An evaluator that reads its program from stdin (`echo CODE | python3 -`)
+  // runs what the other segments print, so their words are read as code too.
+  const stdinProgram = evaluatorSources.some(source => source?.stdin);
+  // Only R reads every stdin program here, so R's function calls are not files.
+  const stdinRCalls = stdinProgram && evaluatorSources.every(source => !source?.stdin || source.rCalls);
 
   for (const [segmentIndex, { segment, words }] of segments.entries()) {
     if (result.uninspectable.length > 0) return;
-    const evaluatorSource = findEvaluatorSource(words);
+    const evaluatorSource = evaluatorSources[segmentIndex];
+    // The words that hold program text, and the text each holds.
+    const codeWords = new Map((evaluatorSource?.code || []).map(({ index, value }) => [index, value]));
     const values = words.map(word => word.value);
     const executor = findShellExecutor(values);
+    // The search pattern of grep or rg is text it matches, not a file it reads.
+    const searchPattern = powershell || !result.commandsTrusted ? -1 : searchPatternIndex(segment, words);
 
     for (let index = 0; index < words.length; index++) {
+      if (index === searchPattern) continue;
+      // A message argument (`git commit -m`, `gh --body`) is text the
+      // command sends, never a file it opens.
+      if (
+        !powershell && result.commandsTrusted && !codeWords.has(index)
+        && isMessageValueWord(values, index) && !isRedirectOperand(segment, words[index].start)
+      ) continue;
       // A command line an executor runs is checked word by word below, not
       // as one path: `bash -c 'cat .env'` reads .env, not "cat .env".
       if (
         executor && index > executor.index && /\s/.test(values[index])
-        && !isRedirectTarget(segment, words[index].start)
+        && !isRedirectTarget(segment, words[index])
       ) continue;
-      const rawValues = evaluatorSource?.index === index
-        ? extractEvaluatorTokens(evaluatorSource.value)
-        : [words[index].value];
+      // A POSIX shell expands unquoted braces before it opens a file
+      // (`cat .e{n,x}v` reads .env), so each word they build is checked.
+      let candidates;
+      if (codeWords.has(index)) {
+        candidates = extractEvaluatorTokens(codeWords.get(index)).map(value => ({ value, unquotedGlob: false, code: true }));
+      } else {
+        candidates = powershell ? null : braceExpansionWords(segment.slice(words[index].start, words[index].end));
+        if (candidates === TOO_MANY_BRACE_WORDS) {
+          result.uninspectable.push('the command has brace expansions that build too many words to inspect');
+          return;
+        }
+        candidates ||= [words[index]];
+        if (stdinProgram && !evaluatorSource?.stdin) {
+          const program = stdinRCalls ? stripRCalls(values[index]) : values[index];
+          candidates = candidates.concat(extractEvaluatorTokens(program).map(value => ({ value, unquotedGlob: false, code: true })));
+        }
+      }
 
-      for (const rawWord of rawValues) {
+      for (const { value: rawWord, unquotedGlob, code } of candidates) {
         const colonParameter = powershell ? rawWord.match(/^[-–-―][A-Za-z][\w-]*:(.+)$/) : null;
         const rawValue = colonParameter ? colonParameter[1] : rawWord;
         const assignment = rawValue.match(assignmentPattern);
@@ -708,7 +2319,7 @@ function scanShellCommand(command, dialect, result, depth) {
         // shell running on Windows, such as Git Bash.
         const glob = powershell
           ? !POWERSHELL_PATTERN_OPERATOR.test(values[index - 1] || '')
-          : evaluatorSource?.index !== index && words[index].unquotedGlob;
+          : code ? isCodeGlob(value) : !codeWords.has(index) && unquotedGlob;
         const matchOptions = { ignoreCase: powershell, glob, shortName: powershell || process.platform === 'win32' };
         const isDotenvCandidate = ((powershell ? value.toLowerCase() : value).includes('.env') || isDotenvAlias(value, matchOptions))
           && (isPrivacySensitive(value, matchOptions) || isSafeFile(value));
@@ -716,7 +2327,7 @@ function scanShellCommand(command, dialect, result, depth) {
           const entry = { value, field: 'command' };
           if (powershell) entry.ignoreCase = true;
           if (glob) entry.glob = true;
-          if (evaluatorSource?.index !== index && isRedirectTarget(segment, words[index].start)) {
+          if (!codeWords.has(index) && isRedirectTarget(segment, words[index])) {
             entry.operation = 'write';
           }
           result.paths.push(entry);
@@ -727,7 +2338,9 @@ function scanShellCommand(command, dialect, result, depth) {
     if (executor) scanExecutorArguments(values.slice(executor.index + 1), executor, result, depth);
     if (stdinDialect && !stdinExecutors[segmentIndex]) {
       for (const value of values) {
-        if (/\s/.test(value)) scanShellCommand(value, stdinDialect, result, depth + 1);
+        if (!/\s/.test(value)) continue;
+        scanShellCommand(value, stdinDialect, result, depth + 1);
+        if (stdinCmd) scanCmdCommand(value, result, depth + 1);
       }
     }
     const scriptTextIndex = powershell ? values.findIndex(value => POWERSHELL_SCRIPT_TEXT_EXECUTOR.test(value)) : -1;
@@ -737,6 +2350,194 @@ function scanShellCommand(command, dialect, result, depth) {
       }
     }
   }
+}
+
+// Brace expansion multiplies words (`{a,b}{c,d}` is four); past this many
+// words, or this many characters, from one word the command is uninspectable
+// rather than slow.
+const MAX_BRACE_WORDS = 1024;
+const MAX_BRACE_CHARS = 1 << 20;
+const TOO_MANY_BRACE_WORDS = Symbol('too many brace words');
+const BRACE_SEQUENCE = /^(?:(-?\d+)\.\.(-?\d+)|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d+))?$/;
+
+/**
+ * The words a POSIX shell builds from one word by brace expansion: `{a,b}`
+ * alternatives and `{x..y}` sequences, nested and side by side, outside
+ * quotes, escapes and `${`. Each is lexed again, so its quotes are removed
+ * and its glob characters are known.
+ * @param {string} raw - The word as written in the command
+ * @returns {Array<{value: string, unquotedGlob: boolean}>|null|symbol} null
+ *   when the word has no brace expansion; TOO_MANY_BRACE_WORDS past the cap
+ */
+function braceExpansionWords(raw) {
+  if (!raw.includes('{') || !raw.includes('}')) return null;
+  const parts = parseBraceParts(raw);
+  if (parts === TOO_MANY_BRACE_WORDS) return parts;
+  if (parts.every(part => typeof part === 'string')) return null;
+  if (braceWordCount(parts) > MAX_BRACE_WORDS) return TOO_MANY_BRACE_WORDS;
+  const expanded = expandBraceParts(parts, { chars: 0 });
+  if (expanded === null) return TOO_MANY_BRACE_WORDS;
+  return expanded.flatMap(word => lexShellWords(word, SHELL_DIALECT_POSIX));
+}
+
+/**
+ * Parse a word into literal text and brace groups, as bash reads it. One
+ * pass pairs every brace outside quotes and escapes with a stack and files
+ * each comma under the innermost open brace, so an unclosed `{` costs
+ * nothing afterwards. A pair with no comma that is not a sequence is
+ * literal text, and the braces inside it are read on their own (`{a{b,c}}`).
+ * @param {string} word
+ * @returns {Array<string|Array<Array>>|symbol} Parts: a string is literal
+ *   text, an array is a group whose items are parts lists;
+ *   TOO_MANY_BRACE_WORDS when groups nest deeper than the word cap
+ */
+function parseBraceParts(word) {
+  const close = new Map();
+  const commas = new Map();
+  const open = [];
+  let quote = null;
+  for (let index = 0; index < word.length; index++) {
+    const char = word[index];
+    if (char === '\\' && quote !== "'") {
+      index++;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === '{') {
+      open.push(index);
+    } else if (char === '}' && open.length > 0) {
+      close.set(open.pop(), index);
+    } else if (char === ',' && open.length > 0) {
+      const top = open[open.length - 1];
+      if (!commas.has(top)) commas.set(top, []);
+      commas.get(top).push(index);
+    }
+  }
+  // Every nested group adds at least one word, so nesting deeper than the
+  // cap is over it; stopping there also bounds the recursion.
+  const readParts = (from, to, depth) => {
+    if (depth > MAX_BRACE_WORDS) return TOO_MANY_BRACE_WORDS;
+    const parts = [];
+    let text = from;
+    let quoted = null;
+    for (let index = from; index < to; index++) {
+      const char = word[index];
+      if (char === '\\' && quoted !== "'") {
+        index++;
+        continue;
+      }
+      if (quoted) {
+        if (char === quoted) quoted = null;
+        continue;
+      }
+      if (char === "'" || char === '"') {
+        quoted = char;
+        continue;
+      }
+      if (char !== '{' || word[index - 1] === '$' || !close.has(index)) continue;
+      const end = close.get(index);
+      let items = null;
+      if (commas.has(index)) {
+        items = [];
+        let start = index + 1;
+        for (const comma of [...commas.get(index), end]) {
+          const item = readParts(start, comma, depth + 1);
+          if (item === TOO_MANY_BRACE_WORDS) return item;
+          items.push(item);
+          start = comma + 1;
+        }
+      } else {
+        items = braceSequence(word.slice(index + 1, end))?.map(item => [item]) ?? null;
+      }
+      if (!items) continue;
+      if (index > text) parts.push(word.slice(text, index));
+      parts.push(items);
+      text = end + 1;
+      index = end;
+    }
+    if (to > text) parts.push(word.slice(text, to));
+    return parts;
+  };
+  return readParts(0, word.length, 0);
+}
+
+/**
+ * The number of words a parts list expands to, stopping just past the cap.
+ * @param {Array<string|Array<Array>>} parts
+ * @returns {number}
+ */
+function braceWordCount(parts) {
+  let count = 1;
+  for (const part of parts) {
+    if (typeof part === 'string') continue;
+    let items = 0;
+    for (const item of part) {
+      items += braceWordCount(item);
+      if (items > MAX_BRACE_WORDS) break;
+    }
+    count = Math.min(count * items, MAX_BRACE_WORDS + 1);
+  }
+  return count;
+}
+
+/**
+ * Build the words of a parts list in order.
+ * @param {Array<string|Array<Array>>} parts
+ * @param {{chars: number}} budget - Characters built so far
+ * @returns {string[]|null} null past MAX_BRACE_CHARS
+ */
+function expandBraceParts(parts, budget) {
+  let words = [''];
+  for (const part of parts) {
+    if (typeof part === 'string') {
+      words = words.map(word => word + part);
+      budget.chars += part.length * words.length;
+    } else {
+      const items = [];
+      for (const item of part) {
+        const expanded = expandBraceParts(item, budget);
+        if (expanded === null) return null;
+        items.push(...expanded);
+      }
+      const next = [];
+      for (const word of words) {
+        for (const item of items) {
+          next.push(word + item);
+          budget.chars += word.length + item.length;
+        }
+      }
+      words = next;
+    }
+    if (budget.chars > MAX_BRACE_CHARS) return null;
+  }
+  return words;
+}
+
+/**
+ * The items of a bash brace sequence body (`1..3`, `a..e`, `1..9..2`), or
+ * null when the body is not one. A sequence longer than the word cap stops
+ * at the cap; the caller then fails closed.
+ * @param {string} body
+ * @returns {string[]|null}
+ */
+function braceSequence(body) {
+  const match = BRACE_SEQUENCE.exec(body);
+  if (!match) return null;
+  const numeric = match[1] !== undefined;
+  const from = numeric ? Number(match[1]) : match[3].charCodeAt(0);
+  const to = numeric ? Number(match[2]) : match[4].charCodeAt(0);
+  const step = Math.abs(Number(match[5] || 1)) || 1;
+  const items = [];
+  for (let value = from; from <= to ? value <= to : value >= to; value += from <= to ? step : -step) {
+    items.push(numeric ? String(value) : String.fromCharCode(value));
+    if (items.length > MAX_BRACE_WORDS) break;
+  }
+  return items;
 }
 
 /**
@@ -776,7 +2577,7 @@ function commandWordIndex(words) {
  * The shell a segment runs with no command argument, reading its commands
  * from the pipeline instead (`sh`, `bash -s`, `iex`, `pwsh -Command -`).
  * @param {string[]} words
- * @returns {{dialect: string}|null}
+ * @returns {{dialect: string, cmd?: boolean}|null}
  */
 function findStdinExecutor(words) {
   const index = commandWordIndex(words);
@@ -785,7 +2586,7 @@ function findStdinExecutor(words) {
   if (!words.slice(index + 1).every(word => /^(?:[-–-―]|\/[A-Za-z]+$)/.test(word))) return null;
   if (POSIX_SHELL_EXECUTORS.has(name) && name !== 'eval') return { dialect: SHELL_DIALECT_POSIX };
   if (POWERSHELL_EXPRESSION_EXECUTORS.has(name) || CMD_EXECUTORS.has(name) || isPowerShellHost(name)) {
-    return { dialect: SHELL_DIALECT_POWERSHELL };
+    return { dialect: SHELL_DIALECT_POWERSHELL, cmd: CMD_EXECUTORS.has(name) };
   }
   return null;
 }
@@ -797,7 +2598,7 @@ function findStdinExecutor(words) {
  * operators) with their options; an argument that merely spells `eval`
  * (`deno eval ...`) is not an executor.
  * @param {string[]} words
- * @returns {{index: number, dialect: string, powerShellHost: boolean}|null}
+ * @returns {{index: number, dialect: string, powerShellHost: boolean, cmd?: boolean}|null}
  */
 function findShellExecutor(words) {
   const index = commandWordIndex(words);
@@ -807,7 +2608,7 @@ function findShellExecutor(words) {
     return { index, dialect: SHELL_DIALECT_POSIX, powerShellHost: false };
   }
   if (POWERSHELL_EXPRESSION_EXECUTORS.has(name) || CMD_EXECUTORS.has(name) || isPowerShellHost(name)) {
-    return { index, dialect: SHELL_DIALECT_POWERSHELL, powerShellHost: isPowerShellHost(name) };
+    return { index, dialect: SHELL_DIALECT_POWERSHELL, powerShellHost: isPowerShellHost(name), cmd: CMD_EXECUTORS.has(name) };
   }
   return null;
 }
@@ -819,7 +2620,7 @@ function findShellExecutor(words) {
  * host's own switches is decoded first; one that cannot be decoded, or the
  * `-EncodedCommand:value` spelling, makes the command uninspectable.
  * @param {string[]} args - The words after the executor
- * @param {{dialect: string, powerShellHost: boolean}} executor
+ * @param {{dialect: string, powerShellHost: boolean, cmd?: boolean}} executor
  * @param {{paths: Array<Object>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}} result
  * @param {number} depth
  */
@@ -844,7 +2645,74 @@ function scanExecutorArguments(args, executor, result, depth) {
     // Option names (`-c`, `-NoProfile`, `/c`) are not command lines.
     if (/^(?:[-–-―]|\/{1,2}[A-Za-z]$)/.test(arg) && !/\s/.test(arg)) continue;
     scanShellCommand(arg, innerDialect, result, depth + 1);
+    // cmd.exe has no single-quoted strings, so the PowerShell reading above
+    // can hide the commands after an apostrophe; cmd's own reading is added.
+    if (executor.cmd) scanCmdCommand(arg, result, depth + 1);
   }
+}
+
+/**
+ * Scan a command line the way cmd.exe reads it: `"` toggles quoting, `'` is
+ * a plain character, `^` escapes the next character outside quotes, and `&`,
+ * `&&`, `||`, `|` and a newline separate commands. Each command is rewritten
+ * with every word single-quoted for PowerShell, which reads such a word as
+ * the same text, and scanned in that dialect.
+ * @param {string} command
+ * @param {Object} result - Collector, as scanShellCommand
+ * @param {number} depth
+ */
+function scanCmdCommand(command, result, depth) {
+  for (const line of cmdCommandLines(command)) {
+    if (result.uninspectable.length > 0) return;
+    scanShellCommand(line, SHELL_DIALECT_POWERSHELL, result, depth);
+  }
+}
+
+/**
+ * Split a cmd.exe command line into its commands, each rewritten as
+ * PowerShell text whose words read as cmd's words (quotes removed, `^`
+ * escapes applied). `<`, `>`, `(` and `)` outside quotes stay operators;
+ * cmd's other argument delimiters (`,`, `;`, `=`) also end a word.
+ * @param {string} command
+ * @returns {string[]}
+ */
+function cmdCommandLines(command) {
+  const lines = [];
+  let parts = [];
+  let word = null;
+  let quoted = false;
+  const endWord = () => {
+    if (word !== null) parts.push(`'${word.replace(/'/g, "''")}'`);
+    word = null;
+  };
+  const endLine = () => {
+    endWord();
+    if (parts.length) lines.push(parts.join(' '));
+    parts = [];
+  };
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index];
+    if (char === '"') {
+      quoted = !quoted;
+      word ??= '';
+    } else if (quoted) {
+      word += char;
+    } else if (char === '^' && index + 1 < command.length) {
+      word = (word ?? '') + command[++index];
+    } else if (char === '&' || char === '|' || char === '\n' || char === '\r') {
+      if (command[index + 1] === char) index++;
+      endLine();
+    } else if ('<>()'.includes(char)) {
+      endWord();
+      parts.push(char);
+    } else if (' \t,;='.includes(char)) {
+      endWord();
+    } else {
+      word = (word ?? '') + char;
+    }
+  }
+  endLine();
+  return lines;
 }
 
 /**
@@ -855,7 +2723,7 @@ function scanExecutorArguments(args, executor, result, depth) {
  * @returns {{paths: Array<{value: string, field: string, operation?: string, ignoreCase?: boolean}>, uninspectable: string[], substitutionScan: {scanned: number}, scannedCommands: Set<string>, scannedChars: number}}
  */
 function analyzeToolInput(toolInput, toolName) {
-  const result = { paths: [], uninspectable: [], substitutionScan: { scanned: 0 }, scannedCommands: new Set(), scannedChars: 0 };
+  const result = { paths: [], uninspectable: [], substitutionScan: { scanned: 0 }, scannedCommands: new Set(), scannedChars: 0, commandsTrusted: true };
   if (!toolInput) return result;
 
   if (toolInput.file_path) result.paths.push({ value: toolInput.file_path, field: 'file_path' });
@@ -867,12 +2735,35 @@ function analyzeToolInput(toolInput, toolName) {
     // inside a shell command (for example an apply_patch heredoc).
     for (const patchPath of extractPatchPaths(toolInput.command)) result.paths.push(patchPath);
     if (!isPatchTool(toolName)) {
-      scanShellCommand(toolInput.command, shellDialect(toolName), result, 0);
+      try {
+        scanShellCommand(toolInput.command, shellDialect(toolName), result, 0);
+      } catch (error) {
+        // Fail closed: a reader error (a stack overflow on deep nesting, a
+        // budget it throws on) must not reach the hook's allow-on-error
+        // catch and let the whole command through.
+        result.uninspectable.push(`the command could not be read (${readerErrorDetail(error)})`);
+      }
     }
   }
 
   result.paths = result.paths.filter(p => p.value);
   return result;
+}
+
+/**
+ * One bounded line describing a reader error. Never throws, so the fail-closed
+ * catch above cannot itself reach the hook's allow-on-error path.
+ * @param {unknown} error
+ * @returns {string}
+ */
+function readerErrorDetail(error) {
+  let detail = 'unknown error';
+  try {
+    detail = String((error && error.message) || error || 'unknown error');
+  } catch (_) {
+    detail = 'unprintable error';
+  }
+  return detail.split(/\r?\n/, 1)[0].slice(0, 240);
 }
 
 /**
@@ -955,9 +2846,11 @@ function isPrivacyBlockDisabled(options) {
  * @param {{files: string[], patterns: string[]}} [projectIgnore] - Untrusted
  *   project `.pikitignore` rules that would skip this path; the question then
  *   shows them and also asks to trust them.
+ * @param {boolean} [sessionRead] - The approval is remembered for reads of
+ *   this path for the rest of the session; the question says so.
  * @returns {Object} Prompt data object
  */
-function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
+function buildPromptData(filePath, operation = 'read', cwd, projectIgnore, sessionRead = false) {
   const basename = path.basename(filePath);
   const resolvedPath = cwd ? path.resolve(cwd, filePath) : filePath;
   const trustOffer = Boolean(projectIgnore?.files?.length);
@@ -966,7 +2859,9 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
       + `This project's .pikitignore (${projectIgnore.files.join(', ')}) allows it, but those rules come with the repository and are not trusted yet. `
       + `Approving also trusts these rules, which skip the privacy check for every project path they match until the files change: ${formatIgnoreRules(projectIgnore.patterns)}. `
       + 'Do you approve this access and trust these rules?'
-    : `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve this one time?`;
+    : operation === 'read' && sessionRead
+      ? `I need to read "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve reading it in this session?`
+      : `I need to ${operation} "${basename}" (${resolvedPath}), which may contain sensitive data (API keys, passwords, tokens). Do you approve this one time?`;
   return {
     type: 'PRIVACY_PROMPT',
     file: filePath,
@@ -978,8 +2873,10 @@ function buildPromptData(filePath, operation = 'read', cwd, projectIgnore) {
       text,
       options: [
         trustOffer
-          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename} and apply this project's .pikitignore rules until they change` }
-          : { label: 'Yes, approve once', description: `Allow one ${operation} of ${basename}` },
+          ? { label: 'Yes, approve and trust', description: `Allow this ${operation} of ${basename}${operation === 'read' && sessionRead ? ' (remembered for this session)' : ''} and apply this project's .pikitignore rules until they change` }
+          : operation === 'read' && sessionRead
+            ? { label: 'Yes, approve', description: `Allow reading ${basename} for the rest of this session` }
+            : { label: 'Yes, approve once', description: `Allow one ${operation} of ${basename}` },
         { label: 'No, skip this file', description: 'Continue without accessing this file' }
       ]
     }
@@ -1058,6 +2955,9 @@ function collectSensitiveAccesses(toolName, paths) {
  *   `projectSkipped` so the caller can surface it.
  * @param {boolean} [params.options.offerTrust=true] - Whether an approval
  *   can record trust in project rules; when false the question never offers it.
+ * @param {(access: {filePath: string, operation: string}) => boolean} [params.options.isRemembered]
+ *   Reports whether the user already approved reading this path in this
+ *   session. A remembered unmarked read is dropped; writes and edits never are.
  * @param {ReturnType<typeof analyzeToolInput>} [params.options.analysis] - The
  *   result of analyzeToolInput for this same toolInput and toolName, when the
  *   caller already has it.
@@ -1077,11 +2977,13 @@ function collectSensitiveAccesses(toolName, paths) {
  *   suspicious?: boolean,
  *   promptData?: Object,
  *   projectIgnoreTrust?: {projectRoot: string, digest: string, files: string[]},
- *   projectSkipped?: Array<{filePath: string, operation: string}>
+ *   projectSkipped?: Array<{filePath: string, operation: string}>,
+ *   remembered?: Array<{filePath: string, operation: string}>,
+ *   sessionRead?: boolean
  * }}
  */
 function checkPrivacy({ toolName, toolInput, options = {} }) {
-  const { disabled, cwd, isGranted = () => false, akignore, offerTrust = true, analysis } = options;
+  const { disabled, cwd, isGranted = () => false, isRemembered = () => false, akignore, offerTrust = true, rememberReads = true, analysis } = options;
 
   // Check if disabled via options or config
   if (disabled || isPrivacyBlockDisabled({ cwd })) {
@@ -1100,13 +3002,26 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
     };
   }
 
-  const { accesses, projectSkipped } = applyAkignore(
+  const commandSkippable = typeof toolInput?.command !== 'string' || SIMPLE_READ_COMMAND.test(toolInput.command);
+  const { accesses: guarded, projectSkipped } = applyAkignore(
     collectSensitiveAccesses(toolName, paths),
     akignore,
-    typeof toolInput?.command !== 'string' || SIMPLE_READ_COMMAND.test(toolInput.command),
+    commandSkippable,
   );
+  // A read the user already approved in this session exposes nothing new: its
+  // content is in context. A marked path keeps the grant flow, so the marker
+  // never reaches the tool. pi-light-kit: `rememberReads: false` keeps every
+  // approval one-time where no trusted ask-user channel answers the question.
+  const unremembered = guarded.map(access => (
+    rememberReads && isSessionRememberable(access, commandSkippable) ? { ...access, sessionRememberable: true } : access));
+  const remembered = unremembered.filter(access =>
+    access.sessionRememberable && !access.approvalClaimed && isRemembered(access));
+  const accesses = unremembered.filter(access => !remembered.includes(access));
   if (accesses.length === 0) {
-    return projectSkipped.length > 0 ? { blocked: false, projectSkipped } : { blocked: false };
+    const allowed = { blocked: false };
+    if (projectSkipped.length > 0) allowed.projectSkipped = projectSkipped;
+    if (remembered.length > 0) allowed.remembered = remembered;
+    return allowed;
   }
 
   const pending = accesses.filter(access => !(access.approvalClaimed && isGranted(access)));
@@ -1129,7 +3044,10 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
   const offered = offerTrust && rulesFitQuestion(akignore?.projectPatterns)
     ? pending.find(access => access.projectIgnorePending)
     : undefined;
-  const first = offered || pending[0];
+  // Ask about the strongest operation in the call, so a read question never
+  // stands in for a write the same approval covers.
+  const first = offered || pending.find(access => access.operation !== 'read') || pending[0];
+  const sessionRead = pending.every(access => access.sessionRememberable);
   const projectIgnoreTrust = offered
     ? {
       projectRoot: akignore.projectRoot,
@@ -1144,10 +3062,23 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
     operation: first.operation,
     accesses: pending,
     reason: `Sensitive file ${first.operation} requires user approval`,
-    promptData: buildPromptData(first.filePath, first.operation, cwd, projectIgnoreTrust)
+    sessionRead,
+    promptData: buildPromptData(first.filePath, first.operation, cwd, projectIgnoreTrust, sessionRead)
   };
   if (projectIgnoreTrust) result.projectIgnoreTrust = projectIgnoreTrust;
   return result;
+}
+
+// A session can remember only a read that cannot change the file: a direct
+// read-tool path, or a command that is one program which only reads its plain
+// operands. A shell command that names the path for anything else (rm, sed -i,
+// cp over it) is labelled a read by the analyzer and must keep asking. A glob
+// is never remembered, because it can match a file created later.
+const GLOB_CHARACTERS = /[*?[\]{}]/;
+function isSessionRememberable(access, commandSkippable) {
+  return access.operation === 'read'
+    && (!access.fromCommand || Boolean(commandSkippable))
+    && !GLOB_CHARACTERS.test(access.filePath);
 }
 
 /**

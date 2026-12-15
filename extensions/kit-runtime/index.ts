@@ -320,6 +320,8 @@ function childEnvironment(handler, sessionId, projectTrusted = false) {
   copyEnv("PI_KIT_HOOK_LOG_DIR", env);
   // The user's session-start bypass for destructive-command-guard.cjs; only "1" counts.
   if (handler.id === "destructive-command-guard.cjs") copyEnv("PI_KIT_ALLOW_DESTRUCTIVE", env);
+  // Unattended runs skip sensitive files instead of asking (privacy-block.cjs).
+  if (handler.id === "privacy-block.cjs") for (const name of ["PI_KIT_UNATTENDED", "CI"]) copyEnv(name, env);
   if (handler.failureMode === "open") copyEnv("PATH", env);
   else env.PATH = minimalPath();
   env.PI_SESSION_ID = sessionId;

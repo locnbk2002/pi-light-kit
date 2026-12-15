@@ -10,7 +10,7 @@ conventions (path resolution, naming, and markdown body standards):
   the runtime provides one.
 - **Naming:** timestamped kebab-case per the naming convention, e.g.
   `{YYMMDD-HHmm}-brainstorm-{slug}.md`.
-- **Body:** the report template — frontmatter, summary, the contract fields, including Trade-offs and Better approaches when present,
+- **Body:** the report template — frontmatter, summary, the contract fields, including Trade-offs, Better approaches and Unverified when present,
   options considered with trade-offs, recommendation, and unresolved
   questions last.
 

@@ -7,6 +7,7 @@
  */
 
 const {
+  RESERVED_WORDS,
   unescapeShellWord,
   wrapperName,
   wrapperOptionTakesNext,
@@ -222,6 +223,108 @@ const TEXT_ARG_FLAGS = [
 // Commands whose quoted arguments are text to print, not files they open.
 const TEXT_ARG_COMMANDS = ['echo', 'printf'];
 
+// PowerShell keywords whose operand is a pipeline that runs.
+const POWERSHELL_PIPELINE_KEYWORDS = new Set(['return', 'throw']);
+
+// Shells that run a heredoc fed to them as a script.
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'busybox']);
+
+// POSIX test commands and the word that closes their operands (null: the end
+// of the command). They only ask whether a path exists or what kind it is and
+// never read or list it, so their operands are not accessed paths.
+const TEST_COMMAND_CLOSERS = new Map([['test', null], ['[', ']'], ['[[', ']]']]);
+// A command that may define or replace test, [ or [[ (a function, an alias,
+// eval, a builtin toggle, an alias array, a sourced file) runs something else in their place,
+// so their operands are then checked like any other. Matched on the text with
+// quotes and backslashes removed: a false match only adds checks.
+const TEST_COMMAND_REDEFINITION = new RegExp([
+  String.raw`(?:test|\[\[?)[ \t]*\([ \t]*\)`,
+  String.raw`(?:^|[^\w./-])(?:alias|eval|enable|disable|hash|functions|source|function|autoload)(?![\w./-])`,
+  // bash BASH_ALIASES[...] and zsh aliases[...] define aliases by assignment.
+  String.raw`BASH_ALIASES|(?:^|[^\w])aliases\[`,
+  // Spaces and tabs only: a newline is an anchor itself, and \s* there would
+  // rescan every later blank line from each one (quadratic time).
+  String.raw`(?:^|[;&|(){}\n]|\bthen|\bdo|\belse)[ \t]*\.(?=\s|$)`
+].join('|'));
+
+// PowerShell's Test-Path only reports whether a path exists, like test.
+// An alias or function takes precedence over the cmdlet, so a command that
+// may define one (Set-Alias, New-Alias, sal, nal, Import-Alias, function,
+// filter, a module, the alias: or function: drive through an item cmdlet,
+// a dot-sourced or other script, code run from a string or a script block,
+// or the call operator) keeps Test-Path operands checked. Matched lower-cased
+// with quotes removed: a false match only adds checks.
+const POWERSHELL_TEST_PATH_REDEFINITION = new RegExp([
+  // `node_modules` holds `module`: these start after a non-word character.
+  String.raw`(?:^|\W)(?:alias|function|filter|module)`,
+  String.raw`scriptblock|iex|invoke-|\.ps[md]?1`,
+  String.raw`(?:^|[^\w-])(?:sal|nal|ipal|ipmo|icm|ni|si|cpi|copy|cp|mi|move|mv|rni|ren|sc|ac|(?:new|set|copy|move|rename)-item|(?:set|add)-content)(?![\w-])`,
+  // `&` runs a command named by an expression; `&&` only chains.
+  String.raw`(?:^|[^&])&(?!&)`,
+  // `.` dot-sources a script or runs a script block in the current scope.
+  String.raw`(?:^|[\s;|(){}])\.(?=[\s('"$@{])`
+].join('|'));
+
+/**
+ * The value a PowerShell word passes: `-Path:x` passes `x`.
+ * @param {string} token
+ * @returns {string}
+ */
+function powerShellOperandValue(token) {
+  const colonParameter = token.match(POWERSHELL_COLON_PARAMETER);
+  return colonParameter ? colonParameter[2] : token;
+}
+
+/**
+ * Whether a command may run its own test, [ or [[ in place of the builtin,
+ * or, in PowerShell, its own Test-Path in place of the cmdlet.
+ * @param {string} command
+ * @param {boolean} [powershell]
+ * @returns {boolean}
+ */
+function definesTestCommand(command, powershell = false) {
+  if (typeof command !== 'string') return false;
+  // $'...' and $"..." decode or translate a word before it runs, and a
+  // backtick substitution may build one, so the literal match cannot see it.
+  // A PowerShell backtick escapes the next character (`Set-Al`ias`).
+  if (/\$['"]|`/.test(command) || TEST_COMMAND_REDEFINITION.test(command.replace(/["'\\]/g, ''))) return true;
+  return powershell && POWERSHELL_TEST_PATH_REDEFINITION.test(command.toLowerCase().replace(/["']/g, ''));
+}
+
+/**
+ * Shared state for test operands skipped across one command, its
+ * substitutions and its other lines. When any word outside a test or echo
+ * command holds an expansion, that word may run or build eval, alias or
+ * BASH_ALIASES, so every skipped operand is checked again (see
+ * testOperandPaths).
+ * @returns {{ expansion: boolean, skipped: string[], powershellSkipped: string[] }}
+ */
+function createTestOperandState() {
+  return { expansion: false, skipped: [], powershellSkipped: [] };
+}
+
+/**
+ * The skipped test operands to check, if any expansion made them unsafe.
+ * Test operands are checked like operands of any non-filesystem command;
+ * Test-Path operands like the operands of the filesystem cmdlet it is, so a
+ * bare blocked name counts too.
+ * @param {{ expansion: boolean, skipped: string[], powershellSkipped?: string[] }} state
+ * @returns {string[]}
+ */
+function testOperandPaths(state) {
+  const paths = [];
+  if (!state.expansion) return paths;
+  for (const operand of state.skipped) {
+    if (looksLikePath(operand)) for (const item of pathCandidates(operand, false)) paths.push(item);
+  }
+  for (const operand of state.powershellSkipped || []) {
+    if (isBlockedDirName(operand.trim()) || looksLikePath(operand)) {
+      for (const item of pathCandidates(operand, true)) paths.push(item);
+    }
+  }
+  return paths;
+}
+
 // Commands whose TEXT_ARG_FLAGS take free text. Elsewhere the same spelling
 // can be an ordinary switch (`ls -m`, `tar -m`) followed by a real path.
 const TEXT_FLAG_COMMANDS = ['git', 'gh', 'glab', 'ak', 'hg', 'svn', 'jj', 'node', 'deno', 'bun'];
@@ -264,6 +367,9 @@ function createExpansionTracker() {
   // Length of the run of stepped `$` that ends at `lastIndex`.
   let dollarRun = 0;
   let lastIndex = -2;
+  // The last stepped character: across a skipped continuation it is the
+  // character before the next one (`a\<newline>[` opens a subscript).
+  let lastChar = '';
   const push = (entry) => {
     stack.push(entry);
     if (entry === '{') braces++;
@@ -288,7 +394,7 @@ function createExpansionTracker() {
     },
     step(source, index) {
       const char = source[index];
-      const before = index > 0 ? source[index - 1] : '';
+      const before = lastIndex === index - 1 ? lastChar : (index > 0 ? source[index - 1] : '');
       // An opener needs an odd run of stepped `$` right before it: `$$` is
       // the shell's PID, so `$${` and `$$[` are text. The run is kept while
       // stepping, so a long run of `$` costs linear time. Escaped characters
@@ -298,6 +404,7 @@ function createExpansionTracker() {
       const opener = run % 2 === 1;
       dollarRun = char === '$' ? run + 1 : 0;
       lastIndex = index;
+      lastChar = char;
       if (char === '{' && opener) {
         push('{');
       } else if (char === '[' && opener) {
@@ -326,6 +433,83 @@ function createExpansionTracker() {
  */
 function startsPosixComment(source, index) {
   return source[index] === '#' && (index === 0 || COMMENT_START_AFTER.includes(source[index - 1]));
+}
+
+// The reserved words of a `case` command inside a substitution, as a whole
+// word, and the characters a word starts after (see readParenBody).
+const CASE_WORD = /(case|in|esac)(?=[ \t\n;&|()<>]|$)/y;
+const CASE_WORD_BEFORE = ' \t\n;&|(';
+
+/**
+ * Whether the `$` at `index` ends an odd run of unescaped `$`, so it opens
+ * an expansion or substitution: `$$` is the PID, and `$$(` is the PID
+ * followed by a parenthesis.
+ * @param {string} source
+ * @param {number} index
+ * @returns {boolean}
+ */
+function oddDollarRun(source, index) {
+  let run = 0;
+  while (index - run >= 0 && source[index - run] === '$') run++;
+  let backslashes = 0;
+  while (index - run - backslashes >= 0 && source[index - run - backslashes] === '\\') backslashes++;
+  // An escaped first `$` is text, so the run that opens starts one later.
+  return (backslashes % 2 === 0 ? run : run - 1) % 2 === 1;
+}
+
+/**
+ * Whether the `$((` whose body starts at `start` is arithmetic: bash reads
+ * it as arithmetic only when the parenthesis that closes it is followed
+ * right away by another (`$((1 + 2))`); otherwise it is a command
+ * substitution of a subshell (`$((cat <<'E' ... ) )`).
+ * @param {string} source
+ * @param {number} start - Index just after `$((`
+ * @returns {boolean}
+ */
+function closesArithmetic(source, start) {
+  const close = parenMatches(source)[start - 1];
+  // Unclosed: keep the arithmetic reading, as before.
+  return close === -1 || source[close + 1] === ')';
+}
+
+// The source parenMatches last read and its result, so a command with many
+// `$((` is matched once rather than rescanned for each.
+let parenMatchSource = null;
+let parenMatchResult = null;
+
+/**
+ * For each `(` in `source`, the index of the `)` that closes it, or -1;
+ * a backslash escapes the next character. One pass with a stack.
+ * @param {string} source
+ * @returns {Int32Array}
+ */
+function parenMatches(source) {
+  if (source === parenMatchSource) return parenMatchResult;
+  const matches = new Int32Array(source.length).fill(-1);
+  const stack = [];
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (char === '\\') i++;
+    else if (char === '(') stack.push(i);
+    else if (char === ')' && stack.length) matches[stack.pop()] = i;
+  }
+  parenMatchSource = source;
+  parenMatchResult = matches;
+  return matches;
+}
+
+/**
+ * Whether the word at `index` is in command position: only blanks stand
+ * between it and the start of `from` or a `;`, `&`, `|`, `(` or newline.
+ * @param {string} source
+ * @param {number} from
+ * @param {number} index
+ * @returns {boolean}
+ */
+function startsCommand(source, from, index) {
+  let i = index - 1;
+  while (i >= from && (source[i] === ' ' || source[i] === '\t')) i--;
+  return i < from || ';&|(\n'.includes(source[i]);
 }
 
 // Whether substitutions are read the way bash ends a heredoc inside them
@@ -365,9 +549,12 @@ function withBaseSubstitutionReading(fn) {
  * comment is text).
  * @param {string} source
  * @param {number} start
+ * @param {boolean} [powershell] - A backtick escapes the next character
+ *   and a backslash is plain text; in a POSIX shell a backtick starts a
+ *   substitution and a backslash escapes
  * @returns {{ inner: string, end: number }} end is the index after `)`
  */
-function readParenBody(source, start) {
+function readParenBody(source, start, powershell = false) {
   const aware = substitutionReading;
   let depth = 1;
   let pendingHeredocs = [];
@@ -381,11 +568,45 @@ function readParenBody(source, start) {
   // Index of the last escaped character: a `#` right after it is part of a
   // word (`\ #x`), not a comment.
   let escaped = -1;
+  // Open `case` commands: a `)` that ends a pattern (`case a in a) ...`)
+  // closes nothing, and neither does a `(` that starts one. Each entry holds
+  // the parenthesis depth it sits at and whether it reads the subject word,
+  // a pattern or a clause body.
+  const cases = [];
   for (let i = start; i < source.length; i++) {
     const char = source[i];
-    if (char === '\\') {
+    const openCase = cases.length && cases[cases.length - 1].depth === depth ? cases[cases.length - 1] : null;
+    if (!powershell && escaped !== i - 1 && /[a-z]/.test(char) && (i === start || CASE_WORD_BEFORE.includes(source[i - 1]))
+      && expansion.depth === 0 && (char !== 'c' || startsCommand(source, start, i))) {
+      CASE_WORD.lastIndex = i;
+      const keyword = CASE_WORD.exec(source);
+      if (keyword) {
+        const word = keyword[1];
+        if (word === 'case' && (!openCase || openCase.state !== 'word')) {
+          cases.push({ depth, state: 'word' });
+        } else if (word === 'in' && openCase && openCase.state === 'word') {
+          openCase.state = 'pattern';
+        } else if (word === 'esac' && openCase && openCase.state !== 'word') {
+          cases.pop();
+        }
+        i += word.length - 1;
+        continue;
+      }
+    }
+    if (openCase && !powershell) {
+      if (openCase.state === 'pattern' && (char === '(' || char === ')')) {
+        if (char === ')') openCase.state = 'body';
+        continue;
+      }
+      if (openCase.state === 'body' && char === ';' && (source[i + 1] === ';' || source[i + 1] === '&')) {
+        openCase.state = 'pattern';
+        i += source[i + 1] === ';' && source[i + 2] === '&' ? 2 : 1;
+        continue;
+      }
+    }
+    if (char === '\\' && !powershell) {
       // An escaped character is part of a word: `\#` starts no comment and
-      // `\)` closes nothing.
+      // `\)` closes nothing. A PowerShell backslash is a plain character.
       escaped = ++i;
       continue;
     }
@@ -400,10 +621,13 @@ function readParenBody(source, start) {
       continue;
     }
     expansion.step(source, i);
-    if (char === '`') {
+    if (char === '`' && powershell) {
+      // A PowerShell backtick escapes the next character.
+      i++;
+    } else if (char === '`') {
       // A backtick substitution's text, a `#` or `)` in it included, is its own.
-      const close = source.indexOf('`', i + 1);
-      if (close !== -1) i = close;
+      const body = readBacktickBody(source, i + 1);
+      if (body.closed) i = body.end - 1;
     } else if (expansion.depth === 0 && escaped !== i - 1 && startsPosixComment(source, i)) {
       const newline = source.indexOf('\n', i);
       // Stop before the newline so a heredoc opened earlier on the line
@@ -414,6 +638,10 @@ function readParenBody(source, start) {
       const heredoc = readHeredocDelimiter(source, i + (dash ? 3 : 2), dash);
       if (heredoc.word) pendingHeredocs.push(heredoc);
       i = heredoc.end - 1;
+    } else if (char === "'" && !powershell && opensAnsiCQuote(source, i)) {
+      // `$'...'`: a backslash escapes the next character, so `$'\''` is one quote.
+      const close = skipEscapedQuote(source, i, "'", '\\');
+      if (close !== -1) i = close - 1;
     } else if (char === "'") {
       // An unmatched quote is kept literal rather than swallowing the rest.
       const close = source.indexOf("'", i + 1);
@@ -421,10 +649,19 @@ function readParenBody(source, start) {
     } else if (char === '"') {
       i++;
       while (i < source.length && source[i] !== '"') {
-        if (source[i] === '\\' || source[i] === '`') i++;
+        if (source[i] === '`' && !powershell) {
+          // A POSIX backtick substitution runs to its closing backtick, past
+          // any `"` inside it (`"`echo "a"`"`), as bash reads it. Only the
+          // end is used, which `\"` never moves.
+          const body = readBacktickBody(source, i + 1);
+          if (body.closed) i = body.end - 1;
+        } else if ((source[i] === '\\' && !powershell) || source[i] === '`') {
+          i++;
+        }
         i++;
       }
-    } else if (aware && char === '$' && source[i + 1] === '(' && source[i + 2] !== '(') {
+    } else if (aware && char === '$' && source[i + 1] === '('
+      && (source[i + 2] !== '(' || !closesArithmetic(source, i + 3)) && oddDollarRun(source, i)) {
       depth++;
       levels.push(expansion);
       expansion = createExpansionTracker();
@@ -438,6 +675,38 @@ function readParenBody(source, start) {
     }
   }
   return { inner: splitInner(source, start, source.length, splits), end: source.length };
+}
+
+/**
+ * Read a backtick substitution's body starting just after the opening
+ * backtick, as bash does: the first unescaped backtick closes it, and a
+ * backslash before `$`, a backtick or another backslash is removed, so
+ * `` `echo \`ls dist\`` `` runs `echo `ls dist``. A backslash-newline is
+ * deleted. In a double-quoted string a backslash before `"` is removed too
+ * (`"`echo \"a\"`"` prints `a`), except inside `"${...}"`, where bash keeps
+ * it; callers that cannot tell check both readings.
+ * @param {string} source
+ * @param {number} start
+ * @param {boolean} [inDoubleQuote] - The substitution sits in a double-quoted string
+ * @returns {{ inner: string, end: number, closed: boolean }} end is the index
+ *   after the closing backtick, or the source length when it is unclosed
+ */
+function readBacktickBody(source, start, inDoubleQuote = false) {
+  const escapable = inDoubleQuote ? '$`\\\n"' : '$`\\\n';
+  let inner = '';
+  let from = start;
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
+    if (char === '`') return { inner: inner + source.slice(from, i), end: i + 1, closed: true };
+    if (char === '\\' && i + 1 < source.length) {
+      if (escapable.includes(source[i + 1])) {
+        inner += source.slice(from, i) + (source[i + 1] === '\n' ? '' : source[i + 1]);
+        from = i + 2;
+      }
+      i++;
+    }
+  }
+  return { inner: inner + source.slice(from), end: source.length, closed: false };
 }
 
 /**
@@ -462,26 +731,199 @@ function splitInner(source, start, end, splits) {
   return inner + source.slice(from, end);
 }
 
+const ANSI_C_ESCAPES = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+
+/**
+ * Read the text of a `$'...'` word from just after its opening quote, with
+ * its backslash escapes decoded as bash decodes them: `\cX` is the control
+ * character of X (`\c?` is 0x7f, `\c\\` the control character of a
+ * backslash), and `\u` / `\U` take up to 4 / 8 hex digits. Only escapes that
+ * give a plain ASCII character are decoded; for any other (a code point
+ * above 0x7f, `\c` before a non-ASCII character, a NUL, or a byte bash
+ * stores escaped, 0x01 or 0x7f) the text bash compares is not modelled, and
+ * `exact` is false. An unknown escape, and `\u`, `\U` or `\x` without a
+ * digit, keeps its backslash; so does a `\c` that ends the word.
+ * @param {string} source
+ * @param {number} start
+ * @returns {{text: string, end: number, exact: boolean}} end is the index after the closing quote
+ */
+function readAnsiCQuoted(source, start) {
+  let text = '';
+  let exact = true;
+  let i = start;
+  const plain = code => {
+    if (code < 0x02 || code > 0x7e) exact = false;
+    else text += String.fromCharCode(code);
+  };
+  const raw = char => {
+    const code = char.charCodeAt(0);
+    if (code === 0x01 || code === 0x7f) exact = false;
+    text += char;
+  };
+  while (i < source.length && source[i] !== "'") {
+    if (source[i] !== '\\' || i + 1 >= source.length) {
+      raw(source[i++]);
+      continue;
+    }
+    const kind = source[i + 1];
+    let digits;
+    if (Object.hasOwn(ANSI_C_ESCAPES, kind)) {
+      text += ANSI_C_ESCAPES[kind];
+      i += 2;
+    } else if ((digits = /^[0-7]{1,3}/.exec(source.slice(i + 1, i + 4)))) {
+      plain(parseInt(digits[0], 8));
+      i += 1 + digits[0].length;
+    } else if (kind === 'x' && (digits = /^[0-9a-fA-F]{1,2}/.exec(source.slice(i + 2, i + 4)))) {
+      plain(parseInt(digits[0], 16));
+      i += 2 + digits[0].length;
+    } else if ((kind === 'u' || kind === 'U')
+      && (digits = (kind === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(source.slice(i + 2, i + 10)))) {
+      plain(parseInt(digits[0], 16));
+      i += 2 + digits[0].length;
+    } else if (kind === 'c') {
+      const target = source[i + 2];
+      if (target === undefined || target === "'") {
+        // Nothing to control: bash keeps `\c` as written.
+        text += '\\c';
+        i += 2;
+      } else if (target.charCodeAt(0) > 0x7f) {
+        // Bash controls the first byte of the character's encoding.
+        exact = false;
+        i += 2;
+      } else {
+        plain(target === '?' ? 0x7f : target.charCodeAt(0) & 0x1f);
+        i += 3;
+        if (target === '\\') {
+          // `\c\\` is one control character. A lone `\c\` still escapes the
+          // next character for the quote scan, so a `'` there is text.
+          if (source[i] === '\\') i++;
+          else if (i < source.length) raw(source[i++]);
+        }
+      }
+    } else {
+      text += '\\';
+      i++;
+    }
+  }
+  return { text, end: Math.min(i + 1, source.length), exact };
+}
+
+/**
+ * Whether the `'` at `index` opens a POSIX `$'...'` word: an odd run of `$`
+ * stands right before it (`$$` is the PID, so `$$'` opens a plain quote) and
+ * the first of them is not escaped.
+ * @param {string} source
+ * @param {number} index - Index of the `'`
+ * @returns {boolean}
+ */
+function opensAnsiCQuote(source, index) {
+  let run = 0;
+  while (index - run - 1 >= 0 && source[index - run - 1] === '$') run++;
+  if (run % 2 === 0) return false;
+  let backslashes = 0;
+  while (index - run - backslashes - 1 >= 0 && source[index - run - backslashes - 1] === '\\') backslashes++;
+  return backslashes % 2 === 0;
+}
+
+// Heredoc delimiters read so far whose closing line bash finds in a way not
+// modelled here (see readHeredocDelimiter). Reading a delimiter never
+// decrements it, so a checker that compares the count before and after
+// reading a command learns whether the command has such a heredoc.
+let unmodelledHeredocCount = 0;
+
+/**
+ * @returns {number} How many unmodelled heredoc delimiters have been read
+ */
+function unmodelledHeredocs() {
+  return unmodelledHeredocCount;
+}
+
+/**
+ * The end of a substitution or expansion inside a heredoc delimiter word,
+ * which bash keeps in the word as written, blanks and quotes included:
+ * `` `...` ``, `$(...)`, `$((...))`, `$[...]` or `${...}` starting at
+ * `start` (a backtick, or the `$` that opens one). The delimiter then closes
+ * at a line with that exact text (`cat <<E$((1 + 1))` ends at `E$((1 + 1))`).
+ * @param {string} source
+ * @param {number} start
+ * @returns {number} The index after the span, or -1 when none starts there
+ */
+function heredocWordSpanEnd(source, start) {
+  const char = source[start];
+  if (char === '`') return readBacktickBody(source, start + 1).end;
+  if (char !== '$') return -1;
+  const next = source[start + 1];
+  if (next === '{') {
+    const span = parameterExpansionSpan(source, start);
+    return !span || span.unterminated ? source.length : span.end;
+  }
+  if (next === '(' && source[start + 2] !== '(') return readParenBody(source, start + 2).end;
+  if (next !== '(' && next !== '[') return -1;
+  // `$((...))` and `$[...]`: the bracket that closes the first one.
+  const close = next === '(' ? ')' : ']';
+  let depth = 0;
+  for (let i = start + 1; i < source.length; i++) {
+    if (source[i] === '\\') i++;
+    else if (source[i] === next) depth++;
+    else if (source[i] === close && --depth === 0) return i + 1;
+  }
+  return source.length;
+}
+
 /**
  * Read the delimiter word of a heredoc, starting just after `<<` or `<<-`.
  * Single quotes, double quotes and backslashes are removed from the word,
  * and any of them marks the delimiter as quoted (`<<'E'`, `<<"E"`, `<<\\E`,
- * `<<E"X"`). ANSI-C `$'E'` and locale `$"E"` quoting are not handled.
+ * `<<E"X"`), as do ANSI-C `$'E'` (decoded, so `<<$'E'` ends at `E`) and
+ * locale `$"E"` quoting (whose `$` is dropped).
+ *
+ * Some delimiters close on lines this reader does not model, and their
+ * result has `unmodelled` set: an ANSI-C escape bash stores escaped or as
+ * a multibyte character, a raw 0x01 or 0x7f in a quoted word, an empty
+ * quoted word (bash closes it at an empty line, and inside a substitution
+ * at any line with a `)`), and under `<<-` a word that starts with a tab
+ * (bash also compares each line before stripping its tabs). Their word is
+ * returned empty, except that a `<<-` word keeps its text; either way the
+ * body is not read the way bash reads it, so a caller that must not miss a
+ * command treats an unmodelled delimiter as a command it cannot inspect
+ * (see unmodelledHeredocs).
  * @param {string} source
  * @param {number} start
  * @param {boolean} dash - `<<-`: leading tabs are stripped from body lines
- * @returns {{ word: string, quoted: boolean, dash: boolean, end: number }}
+ * @returns {{ word: string, quoted: boolean, dash: boolean, end: number, unmodelled: boolean }}
  */
 function readHeredocDelimiter(source, start, dash) {
   let i = start;
   while (source[i] === ' ' || source[i] === '\t') i++;
   let word = '';
   let quoted = false;
+  // False once the word holds text whose bash form is not modelled.
+  let exact = true;
   // Like the shell, only a space, tab or newline ends the word (a carriage
   // return is part of it), and quoted blanks or operators stay in it.
   while (i < source.length && !' \t\n'.includes(source[i]) && !OPERATOR_CHARS.includes(source[i])) {
     const char = source[i];
-    if (char === "'") {
+    let run = 0;
+    if (char === '$') while (source[i + run] === '$') run++;
+    if (run % 2 === 1 && source[i + run] === "'") {
+      // `$$` before the quote is the text `$$`; the last `$` opens `$'...'`.
+      quoted = true;
+      const ansi = readAnsiCQuoted(source, i + run + 1);
+      word += '$'.repeat(run - 1) + ansi.text;
+      exact &&= ansi.exact;
+      i = ansi.end;
+    } else if (run % 2 === 1 && source[i + run] === '"') {
+      // The `$` of a locale-translated `$"..."` is dropped; the quote is read next.
+      word += '$'.repeat(run - 1);
+      i += run;
+    } else if (run % 2 === 1 && heredocWordSpanEnd(source, i + run - 1) !== -1) {
+      const end = heredocWordSpanEnd(source, i + run - 1);
+      word += source.slice(i, end);
+      i = end;
+    } else if (run) {
+      word += '$'.repeat(run);
+      i += run;
+    } else if (char === "'") {
       quoted = true;
       const close = source.indexOf("'", i + 1);
       const end = close === -1 ? source.length : close;
@@ -499,12 +941,21 @@ function readHeredocDelimiter(source, start, dash) {
       quoted = true;
       word += source[i + 1] || '';
       i += 2;
+    } else if (char === '`') {
+      const end = heredocWordSpanEnd(source, i);
+      word += source.slice(i, end);
+      i = end;
     } else {
       word += char;
       i++;
     }
   }
-  return { word, quoted, dash, end: Math.min(i, source.length) };
+  // Bash stores a raw 0x01 or 0x7f of a quoted word behind its escape byte,
+  // so the body closes on a line this comparison never matches.
+  if (quoted && /[\x01\x7f]/.test(word)) exact = false;
+  const unmodelled = !exact || (quoted && word === '') || (dash && word[0] === '\t');
+  if (unmodelled) unmodelledHeredocCount++;
+  return { word: exact ? word : '', quoted, dash, end: Math.min(i, source.length), unmodelled };
 }
 
 /**
@@ -553,8 +1004,9 @@ function skipHeredocBodies(source, index, delimiters, substitutions, options = {
         break;
       }
     }
+    delimiter.body = source.slice(bodyStart, bodyEnd);
     if (substitutions && !delimiter.quoted) {
-      collectHeredocSubstitutions(source.slice(bodyStart, bodyEnd), substitutions);
+      collectHeredocSubstitutions(delimiter.body, substitutions);
     }
     if (endsInLine) break;
   }
@@ -579,18 +1031,70 @@ function collectHeredocSubstitutions(body, substitutions) {
       substitutions.push(inner.inner);
       i = inner.end;
     } else if (char === '`') {
-      const close = body.indexOf('`', i + 1);
-      substitutions.push(body.slice(i + 1, close === -1 ? body.length : close));
-      i = close === -1 ? body.length : close + 1;
+      const inner = readBacktickBody(body, i + 1);
+      substitutions.push(inner.inner);
+      i = inner.end;
     } else {
       i++;
     }
   }
 }
 
+// A shell variable assignment word: `name=`, `name+=` or `name[...]=`.
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
+
+/**
+ * Collect the `$(...)` and backtick substitutions that survive quote removal
+ * in a word that arithmetic evaluation may read as an array subscript.
+ * Arithmetic expands a subscript again, so bash runs the command in
+ * `[[ 'a[$(cmd)]' -eq 0 ]]`, `test -v 'a[$(cmd)]'`, `let`, `(( ))`,
+ * `declare -i`, `printf -v`, `read` and `${a['$(cmd)']}`, although the
+ * quotes kept it from running where it was written. Such a substitution
+ * follows a `[` in the word, or sits in the value of an assignment, which a
+ * later subscript or arithmetic read can expand (`k='$(cmd)'; test -v
+ * "a[$k]"`, `x='a[$(cmd)]'; (( x ))`). Where a word is used is not tracked,
+ * so every such word is checked: blocking one that is only printed is the
+ * safe direction. A substitution the shell runs where it is written is not
+ * in the word's text, so nothing is collected twice.
+ *
+ * Not covered: a `[` or `$(` produced only at run time (`printf -v v
+ * 'a\x5b...'`, `k=$'\x24(cmd)'`), and a value that reaches a subscript other
+ * than through an assignment word (`read`, `printf -v`, `for`, `set --`,
+ * function arguments, array literals, a quoted heredoc body).
+ * @param {string} text
+ * @param {string[]} substitutions
+ */
+function collectSubscriptSubstitutions(text, substitutions) {
+  const assignment = text.match(ASSIGNMENT_WORD);
+  // `a['$(cmd)']=v` reads its own subscript too, so scan from that `[`.
+  const open = assignment && !assignment[1] ? assignment[0].length - 1 : text.indexOf('[');
+  if (open === -1) return;
+  const rest = text.slice(open + 1);
+  if (rest.includes('$(') || rest.includes('`')) collectHeredocSubstitutions(rest, substitutions);
+}
+
 // Nesting cap for an expansion inside another expansion's operand. Past it the
 // extractor throws, so the caller blocks the command as uninspectable.
 const MAX_EXPANSION_DEPTH = 32;
+// Most texts one word may read as when each of its default and alternate
+// expansions is read on its own as empty or its operand (see
+// expansionCandidates). Past it the tokenizer flags the word and
+// extractFromCommand blocks the command as uninspectable.
+const MAX_WORD_MIXES = 64;
+// Unquoted brace-expansion characters as kept in a word's `braceText`:
+// private-use characters a command line does not carry, so a quoted or
+// expanded `{`, `,` or `}` stays plain text there.
+const BRACE_MARKERS = { '{': '\uE000', ',': '\uE001', '}': '\uE002' };
+const BRACE_LITERALS = { '\uE000': '{', '\uE001': ',', '\uE002': '}' };
+// Most words one brace expansion may yield; past it the word is flagged
+// like one with too many expansion readings.
+const MAX_BRACE_WORDS = 256;
+// Most characters the brace or printed words of one word may copy in all.
+const MAX_BRACE_TEXT = 4000000;
+
+// Stands for the value of an expansion that is never empty (`${#x}`): a
+// digit, so `${#x}dist` never reads as `dist`.
+const NON_EMPTY_VALUE = '0';
 // Marks a blank an unquoted expansion yields in a reading: bash splits the
 // word there, while a quoted blank stays inside the word.
 const FIELD_BREAK = '\u0001';
@@ -659,7 +1163,7 @@ function parameterExpansionSpan(source, start, powershell = false) {
       if (close === -1) return { unterminated: true };
       i = close + 1;
     } else if (char === '$' && source[i + 1] === '(') {
-      const body = readParenBody(source, i + 2);
+      const body = readParenBody(source, i + 2, powershell);
       if (body.end !== i + 3 + body.inner.length) return { unterminated: true };
       i = body.end;
     } else if (char === '$' && source[i + 1] === '{') {
@@ -669,6 +1173,8 @@ function parameterExpansionSpan(source, start, powershell = false) {
       i++;
       if (--depth === 0) {
         const inner = source.slice(start + 2, i - 1);
+        // `${#x}` is a length, `${#}` the argument count: never empty.
+        if (!powershell && inner.startsWith('#')) return { end: i, op: null, operand: '', nonEmpty: true };
         const form = powershell ? null : inner.match(/^!?([A-Za-z_]\w*|\d+|[@*])(\[[^\]]*\])?(:?[-=+])/);
         return form
           ? { end: i, op: form[3], operand: inner.slice(form[0].length) }
@@ -711,6 +1217,7 @@ function skipEscapedQuote(source, start, quote, escape) {
  * @returns {string}
  */
 function expansionValue(span, reading, depth, context) {
+  if (span.nonEmpty) return NON_EMPTY_VALUE;
   if (!span.op || !reading.operandOps.includes(span.op)) return '';
   if (depth >= MAX_EXPANSION_DEPTH) {
     context.tooDeep = true;
@@ -730,7 +1237,67 @@ function expansionValue(span, reading, depth, context) {
  * @returns {string}
  */
 function expansionOperandText(operand, reading, depth, context) {
-  let text = '';
+  return operandTexts(operand, context, span => [expansionValue(span, reading, depth, context)])[0];
+}
+
+/**
+ * Every text an expansion may yield when each expansion nested in it is read
+ * on its own state: empty, or its operand for a default or alternate form
+ * (`${PWD:+${nope:-dist}}` may yield `dist`). The value of a set variable is
+ * unknown and read as empty, so the empty text is always one of them.
+ * @param {{ op: (string|null), operand: string, nonEmpty?: boolean }} span
+ * @param {number} depth
+ * @param {{ tooDeep: boolean, tooMany: boolean, split: boolean }} context
+ * @returns {string[]}
+ */
+function expansionCandidates(span, depth, context) {
+  if (span.nonEmpty) return [NON_EMPTY_VALUE];
+  if (!span.op) return [''];
+  if (depth >= MAX_EXPANSION_DEPTH) {
+    context.tooDeep = true;
+    return [''];
+  }
+  const values = new Set(['']);
+  for (const text of operandTexts(span.operand, context, inner => expansionCandidates(inner, depth + 1, context))) {
+    values.add(text);
+  }
+  return [...values];
+}
+
+/**
+ * The texts `prefixes` may continue as with each of `values` appended, at
+ * most MAX_WORD_MIXES of them; past it `context.tooMany` is set.
+ * @param {string[]} prefixes
+ * @param {string[]} values
+ * @param {{ tooMany: boolean }} context
+ * @returns {string[]}
+ */
+function combineTexts(prefixes, values, context) {
+  if (values.length === 1) return prefixes.map(text => text + values[0]);
+  const combined = new Set();
+  for (const prefix of prefixes) {
+    for (const value of values) {
+      if (combined.size >= MAX_WORD_MIXES) {
+        context.tooMany = true;
+        return [...combined];
+      }
+      combined.add(prefix + value);
+    }
+  }
+  return [...combined];
+}
+
+/**
+ * Read an expansion operand as text, with `valueOf` giving the texts each
+ * nested expansion may yield; returns every combination.
+ * @param {string} operand
+ * @param {{ tooDeep: boolean, tooMany?: boolean, split: boolean }} context
+ * @param {(span: object) => string[]} valueOf
+ * @returns {string[]}
+ */
+function operandTexts(operand, context, valueOf) {
+  let texts = [''];
+  const append = text => { texts = texts.map(prefix => prefix + text); };
   let open = false;
   // Quote open inside the operand: its blanks never split the word.
   let quote = null;
@@ -748,7 +1315,7 @@ function expansionOperandText(operand, reading, depth, context) {
       continue;
     }
     if (char === '\\' && next !== undefined) {
-      text += next;
+      append(next);
       i += 2;
       continue;
     }
@@ -757,9 +1324,15 @@ function expansionOperandText(operand, reading, depth, context) {
     if (span && !span.unterminated) {
       const split = context.split;
       context.split = split && !quote;
-      text += expansionValue(span, reading, depth, context);
+      texts = combineTexts(texts, valueOf(span), context);
       context.split = split;
       i = span.end;
+      continue;
+    }
+    if (char === '$' && next === "'" && !quote) {
+      const ansi = readAnsiCQuoted(operand, i + 2);
+      append(ansi.text);
+      i = ansi.end;
       continue;
     }
     if (char === '$' && (next === "'" || next === '"')) {
@@ -770,11 +1343,130 @@ function expansionOperandText(operand, reading, depth, context) {
       if (!quote) quote = char;
       else if (quote === char) quote = null;
     } else {
-      text += context.split && !quote && /[ \t\n]/.test(char) ? FIELD_BREAK : char;
+      append(context.split && !quote && /[ \t\n]/.test(char) ? FIELD_BREAK : char);
     }
     i++;
   }
-  return text;
+  return texts;
+}
+
+/**
+ * The words bash makes of a word with unquoted brace expansion
+ * (`node_{modules,x}` is `node_modules node_x`, `dist{,}` is `dist dist`),
+ * from its `braceText` (see BRACE_MARKERS). A `{` with no unquoted `,` before
+ * its `}` stays text, as in `find -exec {} \;`. Sequences (`{1..3}`) are left
+ * as text. Past MAX_BRACE_WORDS words `context.tooMany` is set.
+ * @param {string} braceText
+ * @param {{ tooMany: boolean }} context
+ * @returns {string[]}
+ */
+function braceExpansionWords(braceText, context) {
+  const out = new Set();
+  const restore = text => text.replace(/[\uE000-\uE002]/g, marker => BRACE_LITERALS[marker]);
+  // The leftmost `{` that opens an expansion: one closed by its `}` with an
+  // unquoted `,` between them at its own level. One pass with a stack keeps
+  // this linear in the word, however many braces stay unclosed.
+  const firstExpansion = (text, from) => {
+    const stack = [];
+    let best = null;
+    for (let i = from; i < text.length; i++) {
+      const char = text[i];
+      if (char === BRACE_MARKERS['{']) {
+        stack.push({ open: i, commas: [] });
+      } else if (char === BRACE_MARKERS[','] && stack.length) {
+        stack[stack.length - 1].commas.push(i);
+      } else if (char === BRACE_MARKERS['}'] && stack.length) {
+        const entry = stack.pop();
+        if (entry.commas.length && (!best || entry.open < best.open)) best = { ...entry, close: i };
+      }
+    }
+    return best;
+  };
+  // An expansion never makes a brace before it expandable, so the next scan
+  // starts where the expanded one opened.
+  const expand = (text, from) => {
+    if (out.size >= MAX_BRACE_WORDS) {
+      context.tooMany = true;
+      return;
+    }
+    const pair = firstExpansion(text, from);
+    if (!pair) {
+      out.add(restore(text));
+      return;
+    }
+    const prefix = text.slice(0, pair.open);
+    const suffix = text.slice(pair.close + 1);
+    const bounds = [pair.open, ...pair.commas, pair.close];
+    for (let k = 0; k + 1 < bounds.length; k++) {
+      expand(prefix + text.slice(bounds[k] + 1, bounds[k + 1]) + suffix, pair.open);
+      if (context.tooMany) return;
+    }
+  };
+  // Bound the words before making any: the product of every expansion's
+  // alternatives. Past MAX_BRACE_WORDS, or when making them would copy more
+  // than MAX_BRACE_TEXT characters, the word is refused without expanding.
+  let bound = 1;
+  const stack = [];
+  for (let i = 0; i < braceText.length && bound <= MAX_BRACE_WORDS; i++) {
+    const char = braceText[i];
+    if (char === BRACE_MARKERS['{']) stack.push(0);
+    else if (char === BRACE_MARKERS[','] && stack.length) stack[stack.length - 1]++;
+    else if (char === BRACE_MARKERS['}'] && stack.length) {
+      const commas = stack.pop();
+      if (commas) bound *= commas + 1;
+    }
+  }
+  if (bound > MAX_BRACE_WORDS || bound * braceText.length > MAX_BRACE_TEXT) {
+    context.tooMany = true;
+    return [];
+  }
+  expand(braceText, 0);
+  return [...out];
+}
+
+/**
+ * The words of a substitution body, quotes and backslashes removed: a
+ * stand-in for the text it prints, which the checker does not know.
+ * @param {string} body
+ * @returns {string[]}
+ */
+function printedWords(body) {
+  const words = [];
+  for (const piece of body.split(/[ \t\n;&|()<>]+/)) {
+    const word = piece.replace(/['"\\]/g, '');
+    if (word) words.push(word);
+  }
+  return words;
+}
+
+/**
+ * The words a word may stand for beyond its text: its brace expansion, and
+ * for each unquoted substitution in it, the word with each of the body's
+ * words in the substitution's place (`cat $(echo node_modules)` may read
+ * `node_modules`). Null when there are none.
+ * @param {{ text: string, braceText: string, braceOpen: boolean, printed: (Array<{at: number, words: string[]}>|null) }} word
+ * @param {{ tooMany: boolean }} context
+ * @returns {(string[]|null)}
+ */
+function wordAlternatives(word, context) {
+  const alternatives = [];
+  if (word.braceOpen && word.braceText.includes(BRACE_MARKERS[','])) {
+    const expanded = braceExpansionWords(word.braceText, context);
+    if (expanded.length !== 1 || expanded[0] !== word.text) for (const text of expanded) alternatives.push(text);
+  }
+  if (word.printed) {
+    // Each printed word is charged to the command's word budget; a word long
+    // enough to make copying it for each costly is refused instead.
+    const count = word.printed.reduce((sum, entry) => sum + entry.words.length, 0);
+    if (count * word.text.length > MAX_BRACE_TEXT) {
+      context.tooMany = true;
+    } else {
+      for (const { at, words } of word.printed) {
+        for (const printed of words) alternatives.push(word.text.slice(0, at) + printed + word.text.slice(at));
+      }
+    }
+  }
+  return alternatives.length ? alternatives : null;
 }
 
 /**
@@ -795,7 +1487,10 @@ function expansionOperandText(operand, reading, depth, context) {
  * literal words never hide a command the readings would miss. Command
  * substitutions (`$(...)` and
  * backticks) are returned separately because the shell runs them as commands
- * of their own; single-quoted text never substitutes.
+ * of their own. Single-quoted text does not substitute where it is read,
+ * but a word whose quoted text may later be read as an array subscript
+ * carries those substitutions as `subscriptSubstitutions` (see
+ * collectSubscriptSubstitutions).
  *
  * @param {string} command
  * @param {boolean} powershell
@@ -822,12 +1517,33 @@ function tokenizeShell(command, powershell) {
   // A `${` was left open: bash cannot parse the rest, so no later `${` counts.
   let openBraceExpansion = false;
   // Reading state shared by every expansion; `tooDeep` is returned.
-  const readingContext = { tooDeep: false, split: false };
+  const readingContext = { tooDeep: false, tooMany: false, split: false };
+  // End of the last `"$$("` body read as a possible substitution.
+  let phantomEnd = 0;
   const flush = () => {
     if (word) {
       const token = { type: 'word', text: word.text, quoted: word.quoted };
-      if (word.expanded) token.readings = word.readings;
+      if (word.expanded) {
+        // After the readings that give every variable one state come the
+        // texts where each expansion takes its own (`${x-dist}${y-x}` reads
+        // `dist` with x unset and y set but empty).
+        token.readings = word.readings;
+        const extra = word.mixes.filter(text => !word.readings.includes(text));
+        if (extra.length) token.readings = word.readings.concat(extra);
+      }
+      const alternatives = wordAlternatives(word, readingContext);
+      if (alternatives) token.alternatives = alternatives;
       if (word.continues) token.continues = true;
+      if (word.arrayElement) token.arrayElement = true;
+      if (word.group !== undefined) {
+        token.group = word.group;
+        if (word.groupStart) token.groupStart = true;
+      }
+      if (!powershell && !inComment) {
+        const quotedSubstitutions = [];
+        collectSubscriptSubstitutions(word.text, quotedSubstitutions);
+        if (quotedSubstitutions.length) token.subscriptSubstitutions = quotedSubstitutions;
+      }
       tokens.push(token);
     }
     word = null;
@@ -837,17 +1553,52 @@ function tokenizeShell(command, powershell) {
   const begin = () => {
     if (!word) {
       const continues = i < expansionEnd;
-      word = { text: '', quoted: false, expanded: continues, continues, readings: EXPANSION_READINGS.map(() => '') };
+      word = {
+        text: '', quoted: false, expanded: continues, continues, readings: EXPANSION_READINGS.map(() => ''), mixes: [''],
+        braceText: '', braceOpen: false, printed: null, arrayElement: afterComma
+      };
+      afterComma = false;
+      if (groupStack.length) {
+        word.group = groupStack[groupStack.length - 1];
+        word.groupStart = groupStartPending === word.group;
+      }
+      groupStartPending = -1;
     }
     return word;
   };
-  // Append `text`, read from the command at `at`, to the current word.
-  const add = (text, at) => {
+  // PowerShell: the next word follows an unquoted comma (`gc a,b`), so it is
+  // another element of the same array argument.
+  let afterComma = false;
+  // PowerShell: end of the last `( )` group read as a command of its own,
+  // and the `)` index after which a `param( )` block ends its statement.
+  let groupEnd = 0;
+  let paramClose = -1;
+  // PowerShell `( )` groups at any depth, numbered in the order they open.
+  // groupLast[g] is the number of the last group opened before g closed, so
+  // a word's group h lies inside g when g <= h <= groupLast[g]. The first
+  // word of a group is marked (`(Test-Path x)` starts a command there).
+  const groupLast = [];
+  const groupStack = [];
+  let groupStartPending = -1;
+  // Append `text`, read from the command at `at`, to the current word. An
+  // unquoted brace-expansion character is kept as its marker in `braceText`.
+  const add = (text, at, marker) => {
     const current = begin();
     current.text += text;
+    current.braceText += marker || text;
+    if (marker === BRACE_MARKERS['{']) current.braceOpen = true;
     if (at >= expansionEnd) {
       for (let r = 0; r < current.readings.length; r++) current.readings[r] += text;
+      for (let m = 0; m < current.mixes.length; m++) current.mixes[m] += text;
     }
+  };
+  // An unquoted substitution in a word prints text the checker does not
+  // know. Its body's words are kept with their place in the word, so a
+  // reading can put each where the output goes (`cat $(echo node_modules)`).
+  const notePrinted = (body, at) => {
+    if (at < expansionEnd) return;
+    const current = begin();
+    (current.printed ||= []).push({ at: current.text.length, words: printedWords(body) });
   };
   // At an unquoted or double-quoted `$` at `at`: a parameter expansion there
   // adds its value under each reading, its blanks splitting the word only
@@ -871,6 +1622,7 @@ function tokenizeShell(command, powershell) {
     current.expanded = true;
     readingContext.split = !doubleQuoted && !powershell;
     EXPANSION_READINGS.forEach((reading, r) => { current.readings[r] += expansionValue(span, reading, 0, readingContext); });
+    current.mixes = combineTexts(current.mixes, expansionCandidates(span, 0, readingContext), readingContext);
     expansionEnd = span.end;
     return -1;
   };
@@ -916,6 +1668,24 @@ function tokenizeShell(command, powershell) {
       continue;
     }
     if (!powershell) expansion.step(command, i);
+    // Bash decodes an ANSI-C `$'...'` word before it runs (`$'node\x5fmodules'`
+    // is `node_modules`, `$'\''` is one quote), and reads a locale `$"..."`
+    // like `"..."`. A `$$` pair before a quote is the PID, read by readDollar.
+    if (!powershell && char === '$' && next === "'") {
+      const current = begin();
+      current.quoted = true;
+      const ansi = readAnsiCQuoted(command, i + 2);
+      add(ansi.text, i);
+      i = ansi.end;
+      continue;
+    }
+    if (!powershell && char === '$' && next === '"') {
+      i++;
+      continue;
+    }
+    // In PowerShell a word that starts with a quote ends at its closing
+    // quote: `'x'dist` is two arguments (`abc'x'` stays one word).
+    const quoteStartsWord = powershell && word === null;
     if (char === "'") {
       const current = begin();
       current.quoted = true;
@@ -934,6 +1704,7 @@ function tokenizeShell(command, powershell) {
         i++;
       }
       i++;
+      if (quoteStartsWord) flush();
       continue;
     }
     if (char === '"') {
@@ -949,14 +1720,30 @@ function tokenizeShell(command, powershell) {
         } else if (powershell && inner === '`' && after !== undefined) {
           add(after, i);
           i += 2;
+        } else if (inner === '$' && after === '(' && !powershell && !oddDollarRun(command, i)) {
+          // `"$$("` is the PID and a parenthesis to bash. Its would-be body
+          // is still checked, but the string goes on right after the `$`, so
+          // a `<<` in that body hides no later line.
+          // One read covers every `$$(` inside it, so a run stays linear.
+          if (i >= phantomEnd) {
+            const body = readParenBody(command, i + 2, powershell);
+            substitutions.push(body.inner);
+            phantomEnd = body.end;
+          }
+          add(inner, i);
+          i++;
         } else if (inner === '$' && after === '(') {
-          const body = readParenBody(command, i + 2);
+          const body = readParenBody(command, i + 2, powershell);
           substitutions.push(body.inner);
           i = body.end;
         } else if (!powershell && inner === '`') {
-          const close = command.indexOf('`', i + 1);
-          substitutions.push(command.slice(i + 1, close === -1 ? command.length : close));
-          i = close === -1 ? command.length : close + 1;
+          // Bash removes the backslash of `\"` in a double-quoted backtick
+          // body but keeps it inside `"${...}"`; both readings are checked.
+          const body = readBacktickBody(command, i + 1, true);
+          const kept = readBacktickBody(command, i + 1).inner;
+          substitutions.push(body.inner);
+          if (kept !== body.inner) substitutions.push(kept);
+          i = body.end;
         } else {
           const pairEnd = inner === '$' ? readDollar(i, true) : -1;
           if (pairEnd !== -1) {
@@ -968,12 +1755,18 @@ function tokenizeShell(command, powershell) {
         }
       }
       i++;
+      if (quoteStartsWord) flush();
       continue;
     }
+    // An unquoted POSIX command substitution yields unknown text, read as
+    // empty: bash drops a word that expands to nothing, so the next word may
+    // be the command (`` `true` ls dist `` runs `ls dist`). Each reading of
+    // the word (see expansionReading) leaves the substitution out.
     if (char === '$' && next === '(') {
-      begin();
-      const body = readParenBody(command, i + 2);
+      begin().expanded ||= !powershell;
+      const body = readParenBody(command, i + 2, powershell);
       substitutions.push(body.inner);
+      if (!powershell) notePrinted(body.inner, i);
       i = body.end;
       continue;
     }
@@ -982,10 +1775,11 @@ function tokenizeShell(command, powershell) {
         add(next === undefined ? '' : next, i);
         i += 2;
       } else {
-        begin();
-        const close = command.indexOf('`', i + 1);
-        substitutions.push(command.slice(i + 1, close === -1 ? command.length : close));
-        i = close === -1 ? command.length : close + 1;
+        begin().expanded = true;
+        const body = readBacktickBody(command, i + 1);
+        substitutions.push(body.inner);
+        notePrinted(body.inner, i);
+        i = body.end;
       }
       continue;
     }
@@ -997,9 +1791,47 @@ function tokenizeShell(command, powershell) {
       continue;
     }
     // PowerShell parentheses group an expression inside the same command
-    // (`Get-Content -Path ("node_modules")`), so they only end a word.
+    // (`Get-Content -Path ("node_modules")`), so they end a word. The group
+    // may also run a pipeline (`$x = (gc a)`, `npm run build (gc a)`), so its
+    // text is checked as a command of its own too. A `param( )` block ends
+    // its statement (`param($p) gc a`).
     if (powershell && (char === '(' || char === ')')) {
+      const before = word && !word.quoted ? word.text.toLowerCase() : null;
       flush();
+      if (char === '(' && i >= groupEnd) {
+        const body = readParenBody(command, i + 1, true);
+        substitutions.push(body.inner);
+        groupEnd = body.end;
+        if (before === 'param' || (before === null && tokens.length && tokens[tokens.length - 1].type === 'word'
+          && !tokens[tokens.length - 1].quoted && tokens[tokens.length - 1].text.toLowerCase() === 'param')) {
+          paramClose = body.end - 1;
+        }
+      }
+      if (char === ')' && i === paramClose) tokens.push({ type: 'op', text: ';' });
+      if (char === '(') {
+        groupStack.push(groupLast.length);
+        groupStartPending = groupLast.length;
+        groupLast.push(groupLast.length);
+      } else {
+        if (groupStack.length) groupLast[groupStack.pop()] = groupLast.length - 1;
+        groupStartPending = -1;
+      }
+      i++;
+      continue;
+    }
+    // A PowerShell comma separates the elements of an array argument.
+    if (powershell && char === ',') {
+      flush();
+      afterComma = true;
+      i++;
+      continue;
+    }
+    // A PowerShell script block (`if (...) { gc x }`, `{ gc x }`) holds
+    // commands of its own, so its braces separate commands. The braces of
+    // `${...}` belong to the variable and are read with it.
+    if (powershell && (char === '{' || char === '}') && i >= expansionEnd) {
+      flush();
+      tokens.push({ type: 'op', text: char });
       i++;
       continue;
     }
@@ -1014,7 +1846,10 @@ function tokenizeShell(command, powershell) {
         arithmeticDepth--;
       } else if (arithmeticDepth === 0 && expansion.depth === 0 && (op === '<<' || op === '<<-')) {
         const heredoc = readHeredocDelimiter(command, i, op === '<<-');
-        if (heredoc.word) pendingHeredocs.push(heredoc);
+        if (heredoc.word) {
+          pendingHeredocs.push(heredoc);
+          tokens[tokens.length - 1].heredoc = heredoc;
+        }
         i = heredoc.end;
       }
       continue;
@@ -1026,11 +1861,33 @@ function tokenizeShell(command, powershell) {
         continue;
       }
     }
-    add(char, i);
+    add(char, i, !powershell && i >= expansionEnd && BRACE_MARKERS[char]);
     i++;
   }
   flush();
-  return { tokens, substitutions, tooDeep: readingContext.tooDeep };
+  // A group left open runs to the end of the command.
+  for (const open of groupStack) groupLast[open] = groupLast.length - 1;
+  return { tokens, substitutions, groupLast, tooDeep: readingContext.tooDeep || readingContext.tooMany, tooMany: readingContext.tooMany };
+}
+
+/**
+ * The quoted array-subscript substitutions of a POSIX command line (see
+ * collectSubscriptSubstitutions), for checkers with their own path reading.
+ * @param {string} command
+ * @returns {(string[]|null)} null when expansions nest too deeply to read;
+ *   the caller fails closed
+ */
+function quotedSubscriptSubstitutions(command) {
+  const found = [];
+  // Only a `$(` or a backtick can start a substitution; skip the tokenizer
+  // for the common segment that has neither.
+  if (!command.includes('$(') && !command.includes('`')) return found;
+  const { tokens, tooDeep } = tokenizeShell(command, false);
+  if (tooDeep) return null;
+  for (const tok of tokens) {
+    if (tok.subscriptSubstitutions) for (const inner of tok.subscriptSubstitutions) found.push(inner);
+  }
+  return found;
 }
 
 /**
@@ -1077,7 +1934,9 @@ function pathCandidates(raw, powershell) {
  * @returns {Array<object>|null}
  */
 function expansionReading(tokens, r) {
-  const changed = tok => tok.readings && (r === 0 || tok.readings[r] !== tok.readings[0]);
+  // A word with fewer readings than `r` reads as its first one there.
+  const readingOf = tok => tok.readings[r < tok.readings.length ? r : 0];
+  const changed = tok => tok.readings && (r === 0 || readingOf(tok) !== tok.readings[0]);
   if (!tokens.some(changed)) return null;
   const words = [{ type: 'op', text: ';' }];
   let pending = null;
@@ -1085,7 +1944,7 @@ function expansionReading(tokens, r) {
     if (!pending) return;
     const pieces = pending.text.split(new RegExp(`${FIELD_BREAK}+`)).filter(Boolean);
     if (pieces.length === 0 && (!pending.expanded || pending.tok.quoted)) pieces.push('');
-    for (const text of pieces) words.push({ ...pending.tok, text });
+    for (const text of pieces) words.push({ ...pending.tok, text, expanded: pending.expanded });
     pending = null;
   };
   for (const tok of tokens) {
@@ -1095,9 +1954,10 @@ function expansionReading(tokens, r) {
       words.push(tok);
       continue;
     }
-    const text = tok.readings ? tok.readings[r] : tok.text;
+    const text = tok.readings ? readingOf(tok) : tok.text;
     if (tok.continues && pending) {
       pending.text += text;
+      if (tok.readings) pending.expanded = true;
       if (tok.quoted) pending.tok = { ...pending.tok, quoted: true };
       continue;
     }
@@ -1154,7 +2014,15 @@ function extractFromCommand(command, options = {}) {
   const addAll = items => { for (const item of items) paths.push(item); };
   const addPath = raw => addAll(pathCandidates(raw, powershell));
 
-  const { tokens, substitutions, tooDeep } = tokenizeShell(command, powershell);
+  // Whether the command (or the one holding this substitution) defines a
+  // function named test, [ or [[: its operands are then checked as usual.
+  const testCommandsRedefined = Boolean(options.testCommandsRedefined) || definesTestCommand(command, powershell);
+  const ownsTestState = !options.testState;
+  const testState = options.testState || createTestOperandState();
+  const { tokens, substitutions, groupLast, tooDeep, tooMany } = tokenizeShell(command, powershell);
+  if (tooMany) {
+    throw new Error(`a word has too many possible expansions to check (more than ${MAX_WORD_MIXES} default-value or ${MAX_BRACE_WORDS} brace readings)`);
+  }
   if (tooDeep) {
     throw new Error(`parameter expansions are nested too deeply to check (more than ${MAX_EXPANSION_DEPTH})`);
   }
@@ -1169,16 +2037,20 @@ function extractFromCommand(command, options = {}) {
   // A command substitution runs as a command of its own. Past the nesting cap
   // its text is checked whole, so deep nesting cannot overflow the stack.
   const depth = options.substitutionDepth || 0;
-  for (const inner of substitutions) {
+  const checkSubstitution = inner => {
     if (depth >= MAX_SUBSTITUTION_DEPTH) {
       for (const word of inner.split(/[\s;&|()<>'"$\x60]+/)) {
         if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
         if (word) addPath(word);
       }
     } else {
-      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1 }));
+      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, testCommandsRedefined, testState }));
     }
-  }
+  };
+  for (const inner of substitutions) checkSubstitution(inner);
+  // Quoted substitutions a word may run when read as an array subscript,
+  // checked once per word (a reading copies the word and shares the list).
+  const checkedSubscripts = new Set();
 
   // Track command context per pipe segment
   let commandName = null;
@@ -1195,7 +2067,16 @@ function extractFromCommand(command, options = {}) {
     return searchName;
   };
   let isFsCommand = false;
+  // The command word holds an expansion or substitution (`$CMD dist`,
+  // `$(echo cat) dist`): it may run any program, a reader included, so a
+  // bare blocked name in its operands is checked as a path, unless it is
+  // also a common subcommand (`$PM run build`).
+  let unknownCommand = false;
   let skipNextToken = false;
+  // The value being skipped, or read as a path, is a PowerShell array whose
+  // later elements follow it.
+  let skippingArray = false;
+  let pathArray = false;
   let nextIsPathValue = false;
   let nextIsPattern = false;
   let nextIsRedirectTarget = false;
@@ -1208,11 +2089,32 @@ function extractFromCommand(command, options = {}) {
   let searchPatternSupplied = false;
   let searchOptionsEnded = false;
   let searchOptionValueNext = false;
+  // Inside the operands of test, [ or [[, and the word that ends them there
+  // (null: the end of the command). A reserved word (`if`, `!`, `do`, ...)
+  // keeps the next word in command position, so `if [ -d x ]` is a test too.
+  // segmentWords counts every word of the current simple command, assignments,
+  // wrappers and redirect targets included: `[[` is a keyword only as its
+  // first word or right after a reserved word.
+  let inTestOperands = false;
+  let testCloser = null;
+  // PowerShell: the `( )` group whose words are Test-Path operands
+  // (`if (Test-Path x)`), or -1.
+  let testPathGroup = -1;
+  let afterReservedWord = false;
+  let segmentWords = 0;
   const isTextFlag = flag => TEXT_FLAG_COMMANDS.includes(commandName) && TEXT_ARG_FLAGS.includes(flag);
 
   const resetSegment = () => {
+    inTestOperands = false;
+    testCloser = null;
+    testPathGroup = -1;
+    afterReservedWord = false;
+    segmentWords = 0;
+    skippingArray = false;
+    pathArray = false;
     commandName = null;
     isFsCommand = false;
+    unknownCommand = false;
     skipNextToken = false;
     nextIsPathValue = false;
     nextIsPattern = false;
@@ -1285,7 +2187,9 @@ function extractFromCommand(command, options = {}) {
   };
 
   const words = tokens.slice();
-  for (let r = 0; r < EXPANSION_READINGS.length; r++) {
+  let readingCount = EXPANSION_READINGS.length;
+  for (const tok of tokens) if (tok.readings && tok.readings.length > readingCount) readingCount = tok.readings.length;
+  for (let r = 0; r < readingCount; r++) {
     const reading = expansionReading(tokens, r);
     if (!reading) continue;
     tokenBudget.remaining -= reading.length;
@@ -1294,20 +2198,120 @@ function extractFromCommand(command, options = {}) {
     }
     for (const tok of reading) words.push(tok);
   }
-  for (const tok of words) {
+  // One more reading puts each word's alternatives (brace expansion, the
+  // words a substitution may print) in its place, as separate words.
+  if (tokens.some(tok => tok.alternatives)) {
+    const reading = [{ type: 'op', text: ';' }];
+    for (const tok of tokens) {
+      if (tok.type === 'op' && tok.inExpansion) continue;
+      if (!tok.alternatives) {
+        reading.push(tok);
+        continue;
+      }
+      for (const text of tok.alternatives) reading.push({ ...tok, text });
+    }
+    tokenBudget.remaining -= reading.length;
+    if (tokenBudget.remaining < 0) {
+      throw new Error(`command has too many words to check (more than ${MAX_COMMAND_TOKENS})`);
+    }
+    for (const tok of reading) words.push(tok);
+  }
+  // closedLater[i]: an unquoted `]]` follows word i before any operator other
+  // than `&&`/`||` (each reading starts with `;`). An unclosed `[[` is a
+  // syntax error, but its words are still checked as an ordinary command so a
+  // missing `]]` never hides the rest of the line. One backward pass keeps
+  // this linear however many `[[` the command holds.
+  // In an expansion reading (words past the original tokens) `&&` and `||`
+  // always end the command: a [[ there may come from an expansion's value.
+  const closedLater = new Array(words.length);
+  for (let i = words.length - 1, closed = false; i >= 0; i--) {
+    closedLater[i] = closed;
+    const word = words[i];
+    if (word.type === 'op') {
+      if ((word.text !== '&&' && word.text !== '||') || i >= tokens.length) closed = false;
+    } else if (!word.quoted && word.text === ']]') {
+      closed = true;
+    }
+  }
+  const checkedHeredocs = new Set();
+  // Text a command reads on stdin: its heredoc bodies and here-string words
+  // (`segmentStdin`), and what earlier commands of the pipeline read
+  // (`pipedStdin`, as `cat <<'E' | bash` passes its body on). When a shell
+  // runs with no script operand it reads that text as its script; any shell
+  // in the pipeline gets it checked (fail closed). Each text is checked once.
+  let segmentStdin = [];
+  let pipedStdin = [];
+  // pipedStdin entries before this index were already checked.
+  let pipedChecked = 0;
+  let hereStringNext = false;
+  const checkedScripts = new Set();
+  const isShellCommand = () => commandName !== null
+    && SHELL_INTERPRETERS.has(commandName.replace(/^.*[\\/]/, '').replace(/\.exe$/, ''));
+  const checkScript = script => {
+    if (checkedScripts.has(script)) return;
+    checkedScripts.add(script);
+    checkSubstitution(script);
+  };
+  const endStdinSegment = pipe => {
+    if (!powershell && isShellCommand()) {
+      for (const script of segmentStdin) checkScript(script);
+      for (; pipedChecked < pipedStdin.length; pipedChecked++) checkScript(pipedStdin[pipedChecked]);
+    }
+    if (pipe) {
+      for (const script of segmentStdin) pipedStdin.push(script);
+    } else {
+      pipedStdin = [];
+      pipedChecked = 0;
+    }
+    segmentStdin = [];
+    hereStringNext = false;
+  };
+  for (const [wordIndex, tok] of words.entries()) {
     if (tok.type === 'op') {
+      // A heredoc fed to a shell (`bash <<'E'`, `sh -s <<E`) is its script.
+      if (tok.heredoc && typeof tok.heredoc.body === 'string' && !checkedHeredocs.has(tok.heredoc)
+        && isShellCommand()) {
+        checkedHeredocs.add(tok.heredoc);
+        checkedScripts.add(tok.heredoc.body);
+        checkSubstitution(tok.heredoc.body);
+      }
+      if (tok.heredoc && typeof tok.heredoc.body === 'string') segmentStdin.push(tok.heredoc.body);
       if (['<<<'].includes(tok.text)) {
         skipNextToken = true; // a here-string is text fed on stdin
+        hereStringNext = !powershell;
       } else if (/^&?[<>]/.test(tok.text)) {
         // A redirect target is a file the shell opens, whatever the command.
         if (tok.text !== '<<' && tok.text !== '<<-') nextIsRedirectTarget = true;
+      } else if (inTestOperands && testCloser === ']]' && wordIndex < tokens.length && (tok.text === '&&' || tok.text === '||')) {
+        // `[[ -d a && -d b ]]`: these join conditions inside [[ ]] and end
+        // no command, so the operands continue until `]]`.
       } else {
+        endStdinSegment(tok.text === '|' || tok.text === '|&');
         resetSegment(); // command, pipe, and subshell boundaries
       }
       continue;
     }
+    if (hereStringNext) {
+      hereStringNext = false;
+      segmentStdin.push(tok.text);
+    }
+
+    segmentWords += 1;
+    const keywordPosition = segmentWords === 1 || afterReservedWord;
+    afterReservedWord = false;
 
     const rawToken = tok.text;
+    // Checked for every word, a commit message's included: a function can
+    // shadow the command (`git(){ (( $2 )); }`), and an unquoted
+    // `${a['$(cmd)']}` runs before any command does.
+    if (tok.subscriptSubstitutions && !checkedSubscripts.has(tok.subscriptSubstitutions)) {
+      checkedSubscripts.add(tok.subscriptSubstitutions);
+      tokenBudget.remaining -= tok.subscriptSubstitutions.length;
+      if (tokenBudget.remaining < 0) {
+        throw new Error(`command has too many words to check (more than ${MAX_COMMAND_TOKENS})`);
+      }
+      for (const inner of tok.subscriptSubstitutions) checkSubstitution(inner);
+    }
     if (nextIsRedirectTarget) {
       nextIsRedirectTarget = false;
       if (isBlockedDirName(rawToken.trim()) || looksLikePath(rawToken)) {
@@ -1315,6 +2319,35 @@ function extractFromCommand(command, options = {}) {
       }
       continue;
     }
+    // PowerShell Test-Path only asks whether a path exists, so its operands
+    // are skipped like those of test (see testOperandPaths): as the first
+    // word of a command, or of a `( )` group in the words around it. Its
+    // groups and subexpressions are still checked as commands of their own.
+    if (powershell && testPathGroup !== -1) {
+      if (tok.group !== undefined && tok.group >= testPathGroup && tok.group <= groupLast[testPathGroup]) {
+        testState.powershellSkipped.push(powerShellOperandValue(rawToken));
+        continue;
+      }
+      testPathGroup = -1;
+    }
+    if (powershell && inTestOperands) {
+      testState.powershellSkipped.push(powerShellOperandValue(rawToken));
+      continue;
+    }
+    if (powershell && !testCommandsRedefined && !tok.quoted && !tok.readings && !tok.expanded
+      && rawToken.toLowerCase() === 'test-path') {
+      if (tok.groupStart) {
+        testPathGroup = tok.group;
+        continue;
+      }
+      if (keywordPosition && commandName === null) {
+        inTestOperands = true;
+        testCloser = null;
+        commandName = 'test-path';
+        continue;
+      }
+    }
+
     const afterPatternFlag = nextIsPattern;
     nextIsPattern = false;
 
@@ -1324,8 +2357,11 @@ function extractFromCommand(command, options = {}) {
     const isPathValue = nextIsPathValue || Boolean(colonParameter && isPowerShellPathParameter(colonParameter[1], powershell));
     nextIsPathValue = false;
 
-    // A PowerShell -Path/-LiteralPath value is a path for every cmdlet.
-    if (isPathValue && !isSkippableToken(token)) {
+    // A PowerShell -Path/-LiteralPath value is a path for every cmdlet, each
+    // element of an array value too (`gc -Path a,node_modules/x`).
+    if (isPathValue && powershell) pathArray = true;
+    else if (!tok.arrayElement) pathArray = false;
+    if ((isPathValue || (pathArray && tok.arrayElement)) && !isSkippableToken(token)) {
       const bare = token.trim();
       if (isBlockedDirName(bare) || looksLikePath(token)) {
         addPath(token);
@@ -1334,9 +2370,55 @@ function extractFromCommand(command, options = {}) {
     }
     if (colonParameter) continue;
 
-    // Skip the value after exclude and free-text flags
+    // Skip the value after exclude and free-text flags (EXCLUDE_FLAGS, such
+    // as `--exclude`), every element of it when it is a PowerShell array
+    // (`rg foo --exclude dist,build`). PowerShell's own `-Exclude` is not
+    // one of them: its value is still checked.
     if (skipNextToken) {
       skipNextToken = false;
+      skippingArray = powershell;
+      continue;
+    }
+    if (skippingArray && tok.arrayElement) continue;
+    skippingArray = false;
+
+    // test, [ and [[ operands are never paths; redirect targets and command
+    // substitutions in them are checked above as usual.
+    if (inTestOperands) {
+      if (!tok.quoted && testCloser !== null && token === testCloser) inTestOperands = false;
+      else testState.skipped.push(token);
+      continue;
+    }
+    // Only a literal test, [ or [[ as the first word of its command or right
+    // after a reserved word starts test operands. A wrapper (`sudo test`,
+    // `xargs -J test`, `time -o [`), an assignment (`FOO=1 [`) or a word that
+    // holds an expansion (`$x [[`, `[${x}[`) keeps every operand checked. [[
+    // is a keyword only unquoted and closed by a later `]]`.
+    if (
+      !powershell && !testCommandsRedefined && TEST_COMMAND_CLOSERS.has(token)
+      && keywordPosition && !tok.readings && !tok.expanded
+      && (token === '[[' ? !tok.quoted && closedLater[wordIndex] : true)
+    ) {
+      inTestOperands = true;
+      testCloser = TEST_COMMAND_CLOSERS.get(token);
+      if (commandName === null) commandName = token;
+      continue;
+    }
+    // Outside test operands, an expansion may be or build a command word
+    // (`$e "$f"`, `command -p $e`, `printf -v "$n" cat`, a for loop over a
+    // nameref): only echo prints its words, anything else turns the skip off.
+    if (!testState.expansion && (tok.readings || tok.expanded || /[$`]/.test(tok.text))
+      && commandName !== 'echo') {
+      testState.expansion = true;
+    }
+    if (keywordPosition && !powershell && !tok.quoted && !tok.readings && !tok.expanded && RESERVED_WORDS.has(token)) {
+      afterReservedWord = true;
+    }
+    // PowerShell `return` and `throw` run the pipeline after them
+    // (`return gc node_modules`), so the next word is the command.
+    if (keywordPosition && powershell && commandName === null && !tok.quoted
+      && POWERSHELL_PIPELINE_KEYWORDS.has(token.toLowerCase())) {
+      afterReservedWord = true;
       continue;
     }
 
@@ -1391,6 +2473,13 @@ function extractFromCommand(command, options = {}) {
     }
     // Flags: `--exclude node_modules`, `-m "message"`, `--body=text`, ...
     if (token.startsWith('-')) {
+      // `env -S STRING` runs STRING as a command line, which the caller
+      // checks on its own (see envSplitCommandLines); it is not a path here.
+      const envSplit = commandName === null && wrapper === 'env' && !powershell ? envSplitOption(token) : null;
+      if (envSplit) {
+        if (envSplit === 'next') skipNextToken = true;
+        continue;
+      }
       // A wrapper's own path option (`xargs -a list`, `env -C dir`) names a
       // file the wrapper opens, whatever runs after it.
       const wrapperPath = commandName === null && wrapper ? wrapperPathOptionValue(wrapper, token) : null;
@@ -1409,7 +2498,9 @@ function extractFromCommand(command, options = {}) {
         if (tok.quoted && looksLikePath(value)) addPath(value);
         continue;
       }
-      if (isPowerShellPathParameter(token, powershell)) {
+      if (isPowerShellPathParameter(token, powershell)
+        || (powershell && commandName === 'switch' && /^-f(?:i(?:le?)?)?$/i.test(token))) {
+        // `switch -File x { ... }` reads x line by line.
         nextIsPathValue = true;
       } else if (commandName === null && wrapper) {
         // A wrapper's own option: `sudo -u bob`, `timeout -s KILL` take a
@@ -1461,13 +2552,14 @@ function extractFromCommand(command, options = {}) {
       if (commandName === null) {
         commandName = token.toLowerCase();
         isFsCommand = isFilesystemCommand(commandName);
+        unknownCommand = Boolean(tok.readings) && !powershell;
         if (isFsCommand) continue;
       } else {
         if (/^s[\/|@#,]/.test(token)) continue; // sed/awk substitution
         if (isPatternArgCommand(commandName) || TEXT_ARG_COMMANDS.includes(commandName)) continue;
         if (afterPatternFlag) continue;
         const bare = token.trim();
-        if (isFsCommand && isBlockedDirName(bare)) {
+        if ((isFsCommand || (unknownCommand && !isCommandKeyword(bare))) && isBlockedDirName(bare)) {
           addPath(bare);
           continue;
         }
@@ -1485,6 +2577,7 @@ function extractFromCommand(command, options = {}) {
     if (commandName === null) {
       commandName = token.toLowerCase();
       isFsCommand = isFilesystemCommand(commandName);
+      unknownCommand = Boolean(tok.readings) && !powershell;
       // Skip the command word itself
       if (isCommandKeyword(token) || isFsCommand) continue;
       // Non-keyword command (e.g., ./script.sh) — fall through to path check
@@ -1492,7 +2585,7 @@ function extractFromCommand(command, options = {}) {
 
     // For filesystem commands, extract blocked dir names with priority.
     // "cd build", "ls dist", "cat node_modules/..." — "build"/"dist" are paths here.
-    if (isFsCommand && isBlockedDirName(token)) {
+    if ((isFsCommand || (unknownCommand && !isCommandKeyword(token))) && isBlockedDirName(token)) {
       addPath(token);
       continue;
     }
@@ -1513,8 +2606,32 @@ function extractFromCommand(command, options = {}) {
       addPath(token);
     }
   }
+  endStdinSegment(false);
 
+  if (ownsTestState) addAll(testOperandPaths(testState));
   return paths;
+}
+
+/**
+ * Whether an env option word gives the `-S` / `--split-string` string:
+ * 'next' when the string is the next word, 'attached' when it is in this
+ * word (`-Sstring`, `--split-string=string`), or null. In a short cluster
+ * the first option that takes a value takes the rest (`-iS` splits, `-uS`
+ * unsets S).
+ * @param {string} token
+ * @returns {('next'|'attached'|null)}
+ */
+function envSplitOption(token) {
+  if (token.startsWith('--')) {
+    const name = token.slice(2).split('=')[0];
+    if (name.length < 2 || !'split-string'.startsWith(name)) return null;
+    return token.includes('=') ? 'attached' : 'next';
+  }
+  for (let i = 1; i < token.length; i++) {
+    if (token[i] === 'S') return i === token.length - 1 ? 'next' : 'attached';
+    if ('uCaP'.includes(token[i])) return null;
+  }
+  return null;
 }
 
 /**
@@ -1663,6 +2780,9 @@ function isCommandKeyword(token) {
   return keywords.includes(token.toLowerCase());
 }
 
+// Closing shell metacharacters stripped from the end of an extracted path.
+const TRAILING_PATH_METACHARS = new Set(['`', ')', '}', ';', ']']);
+
 /**
  * Normalize an extracted path
  * - Remove surrounding quotes
@@ -1682,8 +2802,13 @@ function normalizeExtractedPath(path) {
     normalized = normalized.slice(1, -1);
   }
 
-  // Strip shell metacharacters from edges (backticks, parens, braces)
-  normalized = normalized.replace(/^[`({\[]+/, '').replace(/[`)};\]]+$/, '');
+  // Strip shell metacharacters from edges (backticks, parens, braces). The
+  // trailing strip is an index scan: an unanchored `[...]+$` regex restarts at
+  // every position of a long run of these characters and takes quadratic time.
+  normalized = normalized.replace(/^[`({\[]+/, '');
+  let end = normalized.length;
+  while (end > 0 && TRAILING_PATH_METACHARS.has(normalized[end - 1])) end--;
+  normalized = normalized.slice(0, end);
 
   // Normalize path separators to forward slash
   normalized = normalized.replace(/\\/g, '/');
@@ -1699,7 +2824,11 @@ function normalizeExtractedPath(path) {
 module.exports = {
   extractFromToolInput,
   extractFromCommand,
+  definesTestCommand,
+  createTestOperandState,
+  testOperandPaths,
   tokenizeShell,
+  quotedSubscriptSubstitutions,
   quotedArgContext,
   looksLikePath,
   isSkippableToken,
@@ -1707,10 +2836,17 @@ module.exports = {
   isBlockedDirName,
   normalizeExtractedPath,
   readHeredocDelimiter,
+  heredocWordSpanEnd,
+  readParenBody,
+  oddDollarRun,
+  closesArithmetic,
+  opensAnsiCQuote,
+  unmodelledHeredocs,
   skipHeredocBodies,
   substitutionReadingOn,
   withBaseSubstitutionReading,
   collectHeredocSubstitutions,
+  readBacktickBody,
   createExpansionTracker,
   startsPosixComment,
   COMMENT_START_AFTER,

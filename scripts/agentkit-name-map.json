@@ -53,7 +53,8 @@
     "ak-test-eval",
     "ak-engineer-*",
     "ak-journal-*",
-    "ak-wt-*"
+    "ak-wt-*",
+    "ak-code-review-shards"
   ],
   "pathMap": [
     [
@@ -80,6 +81,7 @@
     ]
   ],
   "kitOwnedPaths": [
-    "skills/ak-team/SKILL.md"
+    "skills/ak-team/SKILL.md",
+    "extensions/kit-runtime/hooks/host-pressure-reminder.cjs"
   ]
 }

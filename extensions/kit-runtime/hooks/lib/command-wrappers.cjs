@@ -13,10 +13,11 @@
  */
 
 // Commands that run the command after them (and their own options). `wsl`
-// runs it in Linux (`wsl -e sh -c ...`, `wsl -- sh -c ...`).
+// runs it in Linux (`wsl -e sh -c ...`, `wsl -- sh -c ...`); `builtin` runs
+// a shell builtin (`builtin eval ...`).
 const COMMAND_WRAPPERS = new Set([
   'sudo', 'doas', 'env', 'nice', 'nohup', 'time', 'timeout', 'exec', 'command', 'wsl', 'xargs',
-  'start-process', '&', '.', 'chroot', 'taskset', 'chrt',
+  'start-process', '&', '.', 'chroot', 'taskset', 'chrt', 'builtin', 'setsid', 'stdbuf',
 ]);
 // Wrappers that read positional arguments after their options and before the
 // command they run: `chroot NEWROOT cmd`, `taskset MASK cmd`, `chrt PRIO cmd`.
@@ -34,6 +35,7 @@ const WRAPPER_VALUE_OPTIONS = new Map([
   // GNU -u NAME, -C DIR, -a ARG; BSD -P PATH, -L USER. -S is handled apart.
   ['env', new Set(['-u', '--unset', '-C', '--chdir', '-a', '--argv0', '-P', '-L'])],
   ['nice', new Set(['-n', '--adjustment'])],
+  ['stdbuf', new Set(['-i', '--input', '-o', '--output', '-e', '--error'])],
   ['exec', new Set(['-a'])],
   ['chroot', new Set(['--userspec', '--groups'])],
   ['chrt', new Set(['-T', '--sched-runtime', '-P', '--sched-period', '-D', '--sched-deadline'])],
@@ -220,6 +222,7 @@ function commandWordIndex(words, parseOptions) {
 
 
 module.exports = {
+  RESERVED_WORDS,
   unescapeShellWord,
   wrapperName,
   wrapperPositionalCount,
