@@ -8,7 +8,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { ControllerPolicy } from './controller-policy.ts';
 import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_RECEIVED, parseInputSignal, piLightDrivesInput, queryModels, type InputSignal } from './pi-light-events.ts';
-import { bindingMessage, routeResultText, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
+import { bindingMessage, routeResultText, deliveredSkill, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
 import { isChildRun } from './run-mode.ts';
 
 // The routing policy is part of this extension, not a catalog skill: it is injected as locbt_workflow.
@@ -26,6 +26,9 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   let activeDispatchId: string | undefined;
   // Between session_shutdown and the next session_start no preflight signal is followed.
   let shutDown = false;
+  // Stage skills whose full SKILL.md this session has read and that are still in context, so a route
+  // can tell a follow-up in the same task it may reuse the read. Cleared when the context is rebuilt.
+  const loadedSkills = new Set<string>();
 
   /** The one revocation routine for every boundary: no request, route, pending input or active dispatch survives. */
   function discard(): void {
@@ -62,7 +65,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
       if (signal?.aborted) throw new Error('Routing cancelled.');
       try {
         policy.routeTask(params);
-        return { content: [{ type: 'text', text: routeResultText(params.intent, params.scope) }],
+        return { content: [{ type: 'text', text: routeResultText(params.intent, params.scope, loadedSkills) }],
           details: { intent: params.intent, scope: params.scope, skill: STAGE_SKILLS[params.intent] } };
       } finally { update(ctx); }
     },
@@ -142,11 +145,22 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     return { message: bindingMessage(policy) };
   });
 
+  // Record full top-level stage-skill reads; nested reads stay inside their script's result.
+  pi.on('tool_result', event => {
+    const name = deliveredSkill(event);
+    if (name) loadedSkills.add(name);
+  });
+  pi.on('session_compact', () => loadedSkills.clear());
+
   pi.on('agent_settled', (_event, ctx) => revoke(ctx));
-  pi.on('session_tree', (_event, ctx) => revoke(ctx));
+  pi.on('session_tree', (_event, ctx) => {
+    loadedSkills.clear();
+    revoke(ctx);
+  });
   pi.on('session_start', (_event, ctx) => {
     shutDown = false;
     queuedBindingId = undefined;
+    loadedSkills.clear();
     revoke(ctx);
   });
   // Teardown without a status refresh; outcomes of inputs dispatched before it are ignored.
