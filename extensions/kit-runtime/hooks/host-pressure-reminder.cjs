@@ -203,13 +203,23 @@ function shouldRemind(state, verdict, now) {
   return now - state.at >= DEDUPE_WINDOW_MS;
 }
 
+// Advisory only: the hook never infers approval. Both paths are stated every time
+// so a user-approved cleanup is not overridden by the unprompted default.
+const CLEANUP_GUIDANCE = ' Unprompted, free space only by removing caches this session created;'
+  + ' a request for an assessment or proposal is not approval.'
+  + ' If the user explicitly approved a specific cache cleanup, clean only that approved subset within'
+  + ' its paths and retention rules: recheck each target right before deleting; skip anything live,'
+  + ' changed, ambiguously owned or outside the approved root (symlink targets included); never widen'
+  + ' scope to reach a byte target; personal files, backups, worktrees, credentials, databases and Docker'
+  + ' volumes are never caches; do not stop other jobs; report measured space reclaimed apart from estimates.';
+
 function buildReminder(verdict, reasons) {
   const head = `Machine pressure: ${verdict}${reasons.length ? ` (${reasons.join('; ')})` : ''}.`;
   const advice = verdict === 'throttle'
     ? 'Avoid running several builds/tests/preflights or installs at once; run heavy commands one at a time.'
     : 'Do not start new builds/tests/preflights or installs now; queue them and prefer read-only work meanwhile.';
   const cleanup = verdict === 'clean' || reasons.some((r) => r.endsWith(' GB free'))
-    ? ' Free space by removing only caches this session created.'
+    ? CLEANUP_GUIDANCE
     : '';
   return `${head} ${advice}${cleanup} Keep the full task scope; this only paces heavy commands.`;
 }
@@ -304,6 +314,7 @@ module.exports = {
   resolveSettings,
   judge,
   buildReminder,
+  CLEANUP_GUIDANCE,
   sampleFreeSpace,
   sampleMemoryUsedPct,
   sampleCpuLoadPct,
