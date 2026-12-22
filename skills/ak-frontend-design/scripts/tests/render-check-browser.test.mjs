@@ -2,10 +2,15 @@
 // Browser discovery only; launches nothing, so it runs on every platform.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { findBrowser, findMacHeadlessShell } from '../render-check.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const script = join(here, '..', 'render-check.mjs');
 
 function withCache(builds, fn) {
   const root = mkdtempSync(join(tmpdir(), 'render-check-browser-'));
@@ -76,6 +81,83 @@ test('a missing CHROME_PATH warns and falls back to discovery', () => {
     assert.equal(found.source, 'Playwright Chromium Headless Shell');
     assert.match(found.warning, /does not exist/);
   });
+});
+
+test('AK_BROWSER_EXECUTABLE_PATH wins over the headless shell, path with spaces kept intact', () => {
+  withCache([
+    'Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+    'chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+  ], (root) => {
+    const env = { AK_BROWSER_EXECUTABLE_PATH: join(root, 'Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'), PLAYWRIGHT_BROWSERS_PATH: root };
+    assert.deepEqual(findBrowser({ env, platform: 'darwin', arch: 'arm64', home: root }), { path: env.AK_BROWSER_EXECUTABLE_PATH, source: 'AK_BROWSER_EXECUTABLE_PATH', warning: '' });
+  });
+});
+
+test('an existing CHROME_PATH wins over AK_BROWSER_EXECUTABLE_PATH', () => {
+  withCache(['custom/chrome', 'shared/chrome'], (root) => {
+    const env = { CHROME_PATH: join(root, 'custom/chrome'), AK_BROWSER_EXECUTABLE_PATH: join(root, 'shared/chrome') };
+    assert.equal(findBrowser({ env, platform: 'linux', arch: 'x64', home: root }).source, 'CHROME_PATH');
+  });
+});
+
+test('a missing AK_BROWSER_EXECUTABLE_PATH stops discovery with a warning naming it', () => {
+  withCache(['chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell'], (root) => {
+    const env = { AK_BROWSER_EXECUTABLE_PATH: join(root, 'missing'), PLAYWRIGHT_BROWSERS_PATH: root };
+    const found = findBrowser({ env, platform: 'darwin', arch: 'arm64', home: root });
+    assert.equal(found.path, null);
+    assert.equal(found.source, 'AK_BROWSER_EXECUTABLE_PATH');
+    assert.match(found.warning, /AK_BROWSER_EXECUTABLE_PATH .* does not exist/);
+  });
+});
+
+test('an AK_BROWSER_EXECUTABLE_PATH that is a directory stops discovery with a warning naming it', () => {
+  withCache([
+    'Google Chrome.app/Contents/MacOS/Google Chrome',
+    'chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+  ], (root) => {
+    const env = { AK_BROWSER_EXECUTABLE_PATH: join(root, 'Google Chrome.app'), PLAYWRIGHT_BROWSERS_PATH: root };
+    const found = findBrowser({ env, platform: 'darwin', arch: 'arm64', home: root });
+    assert.equal(found.path, null);
+    assert.equal(found.source, 'AK_BROWSER_EXECUTABLE_PATH');
+    assert.match(found.warning, /AK_BROWSER_EXECUTABLE_PATH .* is a directory, not an executable; point it at a Chrome or Chromium executable file/);
+  });
+});
+
+test('a non-executable AK_BROWSER_EXECUTABLE_PATH stops discovery with a warning naming it', { skip: process.platform === 'win32' && 'POSIX execute permission only' }, () => {
+  withCache([
+    'shared/chrome',
+    'chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+  ], (root) => {
+    chmodSync(join(root, 'shared/chrome'), 0o644);
+    const env = { AK_BROWSER_EXECUTABLE_PATH: join(root, 'shared/chrome'), PLAYWRIGHT_BROWSERS_PATH: root };
+    const found = findBrowser({ env, platform: 'darwin', arch: 'arm64', home: root });
+    assert.equal(found.path, null);
+    assert.equal(found.source, 'AK_BROWSER_EXECUTABLE_PATH');
+    assert.match(found.warning, /AK_BROWSER_EXECUTABLE_PATH .* is not executable; point it at a Chrome or Chromium executable file/);
+  });
+});
+
+test('an unusable AK_BROWSER_EXECUTABLE_PATH exits 2 before creating a profile or launching a browser', () => {
+  const fixtures = [['directory', (root) => { mkdirSync(join(root, 'Browser.app')); return join(root, 'Browser.app'); }]];
+  if (process.platform !== 'win32') {
+    fixtures.push(['non-executable file', (root) => { const f = join(root, 'chrome'); writeFileSync(f, ''); chmodSync(f, 0o644); return f; }]);
+  }
+  for (const [label, make] of fixtures) {
+    const root = mkdtempSync(join(tmpdir(), 'render-check-cli-'));
+    try {
+      const tmp = join(root, 'tmp');
+      mkdirSync(tmp);
+      const env = { ...process.env, AK_BROWSER_EXECUTABLE_PATH: make(root), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+      delete env.CHROME_PATH;
+      const res = spawnSync(process.execPath, [script, join(here, 'fixtures', 'clean.html'), '--out', join(root, 'out')], { env, encoding: 'utf8', timeout: 30000 });
+      assert.equal(res.status, 2, `${label}: ${res.stdout}${res.stderr}`);
+      assert.match(res.stderr, /AK_BROWSER_EXECUTABLE_PATH .*; point it at a Chrome or Chromium executable file/, label);
+      assert.doesNotMatch(res.stderr, /EACCES|spawn/, label);
+      assert.deepEqual(readdirSync(tmp), [], `${label}: no temporary profile is left behind`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });
 
 test('headless shell discovery is macOS only', () => {
