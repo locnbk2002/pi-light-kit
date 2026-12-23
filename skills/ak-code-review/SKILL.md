@@ -16,8 +16,18 @@ metadata:
 # Code review
 
 Review the requested scope against its specification, regression paths, security and
-repository conventions. Review-only does not authorize edits, posting or merging. Resolve
+repository conventions. A review does not authorize source edits, approval or merging. Resolve
 current source/revision and use evidence; scores never substitute for checks or findings.
+
+## Posting on an MR or PR
+
+<!-- pi-light-kit: a review request covers its own posting -->
+- **The user asked this session to review an MR or PR:** post the verified findings (inline
+  comments plus a summary), reply to threads, resolve threads whose fix you verified, and
+  remove the worktree and scratch files you created. Do not ask first; report what you posted.
+- **The user said "review only", "do not post" or "show me first":** present the findings and wait.
+- **You are a delegated reviewer (subagent):** never post, reply or resolve. Return the
+  findings; the session that delegated the review posts them once.
 
 ## Input Modes
 
@@ -45,7 +55,7 @@ parallel codebase audit.
 
 ## Select the operation
 
-- Review-only: compare spec/acceptance and quality, returning actionable findings with
+- Review: compare spec/acceptance and quality, returning actionable findings with
   file/line, impact and evidence; use `references/spec-compliance-review.md` as needed.
   For a multi-file diff, a fresh-context `code-reviewer` given the spec, diff range and
   changed files (not the conversation) catches what self-review misses. Skip style nits.

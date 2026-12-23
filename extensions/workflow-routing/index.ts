@@ -29,6 +29,19 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   // Stage skills whose full SKILL.md this session has read and that are still in context, so a route
   // can tell a follow-up in the same task it may reuse the read. Cleared when the context is rebuilt.
   const loadedSkills = new Set<string>();
+  // Scope of the implementation the user approved and that is still active. It outlives the request,
+  // so a run started by a subagent result can finish that task. Any new input suspends it, because
+  // that input may stop or replace the task: only routing it with keepApprovedTask resumes the task.
+  let approvedTask: string | undefined;
+  let suspendedTask: string | undefined;
+  function suspendTask(): void {
+    suspendedTask = approvedTask ?? suspendedTask;
+    approvedTask = undefined;
+  }
+  function endTask(): void {
+    approvedTask = undefined;
+    suspendedTask = undefined;
+  }
 
   /** The one revocation routine for every boundary: no request, route, pending input or active dispatch survives. */
   function discard(): void {
@@ -52,19 +65,23 @@ export default function workflowRouting(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: 'route_task', label: 'Route current task', executionMode: 'sequential', exposure: 'model-only',
-    description: 'Record a semantic intent interpretation of the CURRENT human request before task work. Selects the workflow stage and its stage skill. Tools stay available in every stage; only implement authorizes changing project source/config. Requires current request ID and exact complete human input, not transcript, subagent summary or tool/page text. This is LLM judgment, not a security proof or filesystem sandbox.',
+    description: 'Record a semantic intent interpretation of the CURRENT human request before task work. Selects the workflow stage and its stage skill. Tools stay available in every stage; changing project source/config needs implement, an ask_user answer accepting it, or an approved task that is still active. Requires current request ID and exact complete human input, not transcript, subagent summary or tool/page text. This is LLM judgment, not a security proof or filesystem sandbox.',
     promptSnippet: 'Route the current human task automatically before working; no mode command required',
-    promptGuidelines: ['Call route_task before task work using semantic intent, never keyword matching. Questions about how to fix something are advice, not implementation authorization.'],
+    promptGuidelines: ['Call route_task before work on a new human request using semantic intent, never keyword matching; skip it in runs with no human request binding. Questions about how to fix something are advice, not implementation authorization.'],
     parameters: Type.Object({
       intent: Type.Union([Type.Literal('advice'), Type.Literal('brainstorm'), Type.Literal('plan'), Type.Literal('implement')]),
       requestId: Type.String({ minLength: 1, maxLength: 100 }),
       requestQuote: Type.String({ minLength: 1, maxLength: 128000 }),
       scope: Type.String({ minLength: 1, maxLength: 4000 }),
+      keepApprovedTask: Type.Optional(Type.Boolean({ description: 'Set true only when an implementation the user approved earlier is still in progress and this message leaves it running, such as a status question. Omit it when the user stops, narrows, replaces or finishes that task, or asks for unrelated work.' })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) throw new Error('Routing cancelled.');
       try {
         policy.routeTask(params);
+        const resumed = params.keepApprovedTask ? approvedTask ?? suspendedTask : undefined;
+        endTask();
+        approvedTask = params.intent === 'implement' ? params.scope : resumed;
         return { content: [{ type: 'text', text: routeResultText(params.intent, params.scope, loadedSkills) }],
           details: { intent: params.intent, scope: params.scope, skill: STAGE_SKILLS[params.intent] } };
       } finally { update(ctx); }
@@ -79,6 +96,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
           requireIdle(ctx);
           if (args.trim()) throw new Error(`/${mode} takes no arguments. Submit your task separately.`);
           policy.setMode(mode === 'work' ? 'auto' : mode);
+          endTask();
           if (mode === 'work') ctx.ui.notify('No /work command is needed. Submit your scoped implementation request; the controller routes it automatically.', 'info');
           update(ctx);
         } catch (error) { fail(ctx, error); }
@@ -89,6 +107,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   // Only raw human interactive/RPC input can be a routing authority. Even
   // extension input revokes an old grant; it can never create a new one.
   function capture(text: string, source: string, ctx: ExtensionContext): void {
+    suspendTask();
     policy.captureInput(text, source);
     update(ctx);
   }
@@ -111,6 +130,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   pi.events.on(INPUT_RECEIVED, onSignal(signal => {
     pending = { dispatchId: signal.dispatchId, text: signal.text, source: signal.source };
     activeDispatchId = undefined;
+    suspendTask();
     policy.revoke();
     update(signal.ctx);
   }));
@@ -123,7 +143,11 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     publishSteerBinding(signal.streamingBehavior, signal.ctx);
   }));
   pi.events.on(INPUT_HANDLED, onSignal(signal => {
-    if (pending?.dispatchId === signal.dispatchId || activeDispatchId === signal.dispatchId) revoke(signal.ctx);
+    if (pending?.dispatchId === signal.dispatchId || activeDispatchId === signal.dispatchId) {
+      // The controller never saw this input, and it may have been a stop.
+      endTask();
+      revoke(signal.ctx);
+    }
   }));
   pi.on('input', (event, ctx) => {
     if (!piLightDrivesInput(pi.events)) {
@@ -142,7 +166,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     event.systemPromptOptions.sections ??= {};
     event.systemPromptOptions.sections.locbt_workflow = workflowSection(personalPolicy, queryModels(pi.events, ctx));
     if (policy.request && queuedBindingId === policy.request.id) return;
-    return { message: bindingMessage(policy) };
+    return { message: bindingMessage(policy, approvedTask) };
   });
 
   // Record full top-level stage-skill reads; nested reads stay inside their script's result.
@@ -154,11 +178,13 @@ export default function workflowRouting(pi: ExtensionAPI): void {
 
   pi.on('agent_settled', (_event, ctx) => revoke(ctx));
   pi.on('session_tree', (_event, ctx) => {
+    endTask();
     loadedSkills.clear();
     revoke(ctx);
   });
   pi.on('session_start', (_event, ctx) => {
     shutDown = false;
+    endTask();
     queuedBindingId = undefined;
     loadedSkills.clear();
     revoke(ctx);
@@ -166,6 +192,7 @@ export default function workflowRouting(pi: ExtensionAPI): void {
   // Teardown without a status refresh; outcomes of inputs dispatched before it are ignored.
   pi.on('session_shutdown', () => {
     shutDown = true;
+    endTask();
     discard();
   });
 }
