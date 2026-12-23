@@ -128,6 +128,9 @@ export default function workflowRouting(pi: ExtensionAPI): void {
     try { handle(signal as InputSignal & { ctx: ExtensionContext }); } catch { revoke(signal.ctx as ExtensionContext); }
   };
   pi.events.on(INPUT_RECEIVED, onSignal(signal => {
+    // The superseded input's outcome is ignored from here on, so the controller may never see it, and
+    // it may have been a stop: nothing may resume the task it suspended.
+    if (pending) endTask();
     pending = { dispatchId: signal.dispatchId, text: signal.text, source: signal.source };
     activeDispatchId = undefined;
     suspendTask();

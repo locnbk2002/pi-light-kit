@@ -689,6 +689,29 @@ test('with pi-light preflight: a pending input suspends the approved task and a 
   assert.doesNotMatch(await resultRun(), /<approved_scope>/, 'a dropped input may have been a stop, so nothing is left to resume');
 });
 
+test('with pi-light preflight: an input superseded while pending ends the approved task', async () => {
+  for (const firstOutcome of [INPUT_HANDLED, INPUT_ACCEPTED]) {
+    const harness = extensionHarness();
+    const send = (channel: string, dispatchId: string, text: string) =>
+      harness.bus.emit(channel, { dispatchId, text, source: 'interactive', ctx: harness.ctx });
+    const run = async (messageType: string) =>
+      (await harness.event('before_agent_start', { messageType, systemPrompt: 'Base' }) as { message: { content: string } }).message.content;
+    await harness.route(await currentRoute(harness, 'Fix hello.txt.'));
+    await harness.event('agent_settled', {});
+    assert.match(await run('custom'), /<approved_scope>/);
+    const question = 'How is it going?';
+    send(INPUT_RECEIVED, 'a', 'Stop implementing.');
+    send(INPUT_RECEIVED, 'b', question);
+    send(firstOutcome, 'a', 'Stop implementing.');
+    send(INPUT_ACCEPTED, 'b', question);
+    const requestId = /Current human request ID: ([^.]+)\./.exec(await run('user'))?.[1] ?? '';
+    assert.ok(requestId, 'the second input is bound');
+    await harness.route({ requestId, requestQuote: question, scope: 'Status', intent: 'advice', keepApprovedTask: true });
+    await harness.event('agent_settled', {});
+    assert.doesNotMatch(await run('custom'), /<approved_scope>/, firstOutcome);
+  }
+});
+
 test('an ask_user answer counts as the user\'s own permission, other tool output does not', async () => {
   const workflow = await workflowText(extensionHarness());
   assert.match(workflow, /An answer from the `ask_user` tool in this session is the user's own decision, equal to a chat message\./);
