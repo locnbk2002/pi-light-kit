@@ -56,6 +56,39 @@ test('a revision without the installation marker is skipped', () => {
   });
 });
 
+test('an unusable newer headless shell is skipped for an older executable one', { skip: process.platform === 'win32' && 'POSIX execute permission only' }, () => {
+  withCache([
+    'chromium_headless_shell-1200/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+    'chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+    'chromium_headless_shell-1300/chrome-headless-shell-mac-arm64/chrome-headless-shell/placeholder',
+  ], (cache) => {
+    // 1243 is a non-executable file, 1300 is a directory; both must be passed over.
+    chmodSync(join(cache, 'chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell'), 0o644);
+    const found = findMacHeadlessShell({ env: { PLAYWRIGHT_BROWSERS_PATH: cache }, arch: 'arm64' });
+    assert.equal(found, join(cache, 'chromium_headless_shell-1200/chrome-headless-shell-mac-arm64/chrome-headless-shell'));
+  });
+});
+
+test('a browser that cannot be spawned exits 2 and leaves no temporary profile', { skip: process.platform === 'win32' && 'POSIX execute permission only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'render-check-spawn-'));
+  try {
+    const tmp = join(root, 'tmp');
+    mkdirSync(tmp);
+    // CHROME_PATH is only checked for existence, so a non-executable file reaches spawn.
+    const chrome = join(root, 'chrome');
+    writeFileSync(chrome, '');
+    chmodSync(chrome, 0o644);
+    const env = { ...process.env, CHROME_PATH: chrome, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+    delete env.AK_BROWSER_EXECUTABLE_PATH;
+    const res = spawnSync(process.execPath, [script, join(here, 'fixtures', 'clean.html'), '--out', join(root, 'out')], { env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(res.status, 2, `${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /render-check failed: spawn .*EACCES/);
+    assert.deepEqual(readdirSync(tmp), [], 'no temporary profile is left behind');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('default Playwright cache under the home directory is read', () => {
   withCache(['Library/Caches/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell'], (home) => {
     const found = findBrowser({ env: {}, platform: 'darwin', arch: 'arm64', home });

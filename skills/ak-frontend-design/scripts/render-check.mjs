@@ -51,15 +51,17 @@ export function findMacHeadlessShell({ env = process.env, arch = process.arch, h
     if (!existsSync(join(cache, dir, 'INSTALLATION_COMPLETE'))) continue;
     for (const build of builds) {
       const candidate = join(cache, dir, build);
-      if (existsSync(candidate)) return candidate;
+      // An unusable build (not a regular file, or not executable) is skipped so an
+      // older revision or a system browser is tried instead.
+      if (!executableProblem(candidate, 'darwin')) return candidate;
     }
   }
   return null;
 }
 
-// Why a configured browser path cannot be launched, or '' when it can: it must be a
+// Why a configured or discovered browser path cannot be launched, or '' when it can: it must be a
 // regular file and, outside Windows, executable by this user.
-function sharedPathProblem(file, platform) {
+function executableProblem(file, platform) {
   let stats;
   try { stats = statSync(file); } catch { return 'does not exist'; }
   if (stats.isDirectory()) return 'is a directory, not an executable';
@@ -85,7 +87,7 @@ export function findBrowser({ env = process.env, platform = process.platform, ar
   // different browser than the one configured.
   const shared = (env.AK_BROWSER_EXECUTABLE_PATH || '').trim();
   if (shared) {
-    const problem = sharedPathProblem(shared, platform);
+    const problem = executableProblem(shared, platform);
     if (!problem) return { path: shared, source: 'AK_BROWSER_EXECUTABLE_PATH', warning };
     return {
       path: null,
@@ -134,6 +136,9 @@ function launch(browserPath, profileDir) {
       if (m) { clearTimeout(timer); ok({ proc, wsUrl: m[1] }); }
     });
     proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`browser exited early (code ${code})`)); });
+    // A spawn failure (EACCES, ENOENT) emits 'error' and no 'exit'; reject so main's
+    // cleanup runs and the run ends with exit code 2.
+    proc.on('error', (err) => { clearTimeout(timer); fail(err); });
   });
 }
 
