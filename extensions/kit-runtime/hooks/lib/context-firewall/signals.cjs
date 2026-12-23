@@ -127,7 +127,9 @@ function powerShellOperand(token) {
   const bound = token.match(/^-[A-Za-z][\w-]*:(.+)$/);
   const value = bound ? bound[1] : token;
   const quoted = value.match(/^(["'])(.*)\1$/);
-  return quoted ? quoted[2] : value;
+  if (!quoted) return value;
+  // Inside single quotes PowerShell reads a doubled quote as one.
+  return quoted[1] === "'" ? quoted[2].replace(/''/g, "'") : quoted[2];
 }
 
 /**
@@ -1654,7 +1656,8 @@ function isTerminallyBounded(stages, dialect) {
  */
 function fileDumpSignals({ operands, verb, cwd, thresholds, extra = {} }) {
   const signals = [];
-  for (const target of operands) {
+  for (const operand of operands) {
+    const target = extra.dialect === SHELL_DIALECT_POWERSHELL ? originalSpelling(operand, cwd) : operand;
     const bytes = fileBytes(resolveAgainst(target, cwd));
     if (bytes === null) continue;
     if (bytes >= thresholds.shellDumpBlockBytes) {
@@ -1664,6 +1667,66 @@ function fileDumpSignals({ operands, verb, cwd, thresholds, extra = {} }) {
     }
   }
   return signals;
+}
+
+// PowerShell reads typographic quotes as ASCII ones, so the guards parse a
+// command with them mapped (`“it’s.log”` reads as `"it's.log"`). A quote
+// inside a word is still a literal character of the file name, so a
+// PowerShell operand is sized and advised by the spelling the command used.
+// Set for the shell call being judged; the mapping is one UTF-16 unit for one.
+const TYPOGRAPHIC_QUOTES = /[\u2018-\u201b\u201c-\u201e]/;
+// Bounds that keep the lookup linear in the command: occurrences of one
+// operand scanned, and distinct operands looked up, per call.
+const SPELLING_MAX_OCCURRENCES = 16;
+const SPELLING_MAX_LOOKUPS = 64;
+let quotedSource = null;
+
+/**
+ * The operand as the command spelled it, when normalization mapped a
+ * typographic quote inside it to an ASCII one; otherwise the operand
+ * unchanged. Positions are lost to normalization, so the operand is found by
+ * its text: only when every occurrence carries the same original spelling,
+ * and that spelling names an existing file, is it used. Mixed spellings keep
+ * the operand as parsed.
+ *
+ * @param {string} operand
+ * @param {string} cwd
+ * @returns {string}
+ */
+function originalSpelling(operand, cwd) {
+  if (!quotedSource || !/['"]/.test(operand)) return operand;
+  const { original, mapped, cache } = quotedSource;
+  if (cache.has(operand)) return cache.get(operand);
+  if (cache.size >= SPELLING_MAX_LOOKUPS) return operand;
+  let spelled = null;
+  let count = 0;
+  // A single-quoted operand was written with each quote doubled, so both
+  // written forms are searched and every occurrence must agree.
+  const doubled = operand.replace(/'/g, "''");
+  let mixed = false;
+  for (const written of [operand, doubled]) {
+    for (let at = mapped.indexOf(written); at !== -1 && !mixed; at = mapped.indexOf(written, at + written.length)) {
+      const candidate = undoubleQuotes(original.slice(at, at + written.length), written === doubled);
+      mixed = ++count > SPELLING_MAX_OCCURRENCES || (spelled !== null && candidate !== spelled);
+      spelled = candidate;
+    }
+  }
+  if (mixed) spelled = null;
+  const result = spelled && spelled !== operand && fileBytes(resolveAgainst(spelled, cwd)) !== null ? spelled : operand;
+  cache.set(operand, result);
+  return result;
+}
+
+/**
+ * Collapse each doubled PowerShell single quote (ASCII or typographic) to the
+ * second one, as PowerShell reads it inside single quotes.
+ *
+ * @param {string} text
+ * @param {boolean} doubled - whether the text was written with quotes doubled
+ * @returns {string}
+ */
+function undoubleQuotes(text, doubled) {
+  return doubled ? text.replace(/['\u2018-\u201b](['\u2018-\u201b])/g, '$1') : text;
 }
 
 /**
@@ -2479,11 +2542,21 @@ function pipelineSignals({ pipeline, input = '', substitutions = [], cwd, thresh
     : [];
   // A POSIX subshell, compound command or print command in a later stage
   // (`echo x | (cat big.log)`, `ls | while read f; do cat big.log; done`)
-  // prints its own output whatever it reads from the pipe.
+  // prints its own output whatever it reads from the pipe, and so does a dump
+  // command with a file operand (`echo x | cat big.log`), which ignores its
+  // stdin; one reading only the pipe has no operand to size. Wrappers
+  // (`timeout 5 cat big.log`, `sudo -u x cat big.log`) are read past, and a
+  // shell executor (`bash -c "cat big.log"`) runs a script whose commands
+  // print their own output too.
   const later = dialect === SHELL_DIALECT_POSIX || !dialect
     ? stages.slice(1).flatMap(stage => {
       const command = stripCommandPrefix(stripReservedPrefix(stage), SHELL_DIALECT_POSIX);
-      if (!command || !printedGroupings(command, SHELL_DIALECT_POSIX)) return [];
+      if (!command) return [];
+      const unwrapped = stripPosixWrappers(stripReservedPrefix(stage)) || command;
+      const verb = unwrapped.trim().split(/\s+/, 1)[0];
+      const executes = depth < MAX_EXECUTOR_DEPTH &&
+        (readPosixExecutorBody(stripReservedPrefix(stage)) !== null || Boolean(unwrapExecutor(unwrapped, dialect).dialect));
+      if (!WHOLE_FILE_DUMP_COMMANDS.has(verb) && !executes && !printedGroupings(command, SHELL_DIALECT_POSIX)) return [];
       return leadingStageSignals({ stages: [stage], cwd, thresholds, dialect, judgeDialect, depth, groupingDepth });
     })
     : [];
@@ -2789,11 +2862,18 @@ function shellSignals({ toolInput, cwd, thresholds, dialect }) {
 
   const entries = splitPipelineEntries(normalizeShellCommand(command, dialect), dialect);
   const signals = [];
-  for (const entry of entries) {
-    groupingBudget = Math.max(GROUPING_BUDGET_FLOOR, GROUPING_BUDGET_FACTOR * entryLength(entry));
-    groupingBudgetRefused = false;
-    signals.push(...pipelineSignals({ ...entry, cwd, thresholds, dialect }));
-    if (groupingBudgetRefused) signals.push(...unjudgedGroupingSignals(entry, { cwd, thresholds, dialect }));
+  quotedSource = TYPOGRAPHIC_QUOTES.test(command)
+    ? { original: command, mapped: command.replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201e]/g, '"'), cache: new Map() }
+    : null;
+  try {
+    for (const entry of entries) {
+      groupingBudget = Math.max(GROUPING_BUDGET_FLOOR, GROUPING_BUDGET_FACTOR * entryLength(entry));
+      groupingBudgetRefused = false;
+      signals.push(...pipelineSignals({ ...entry, cwd, thresholds, dialect }));
+      if (groupingBudgetRefused) signals.push(...unjudgedGroupingSignals(entry, { cwd, thresholds, dialect }));
+    }
+  } finally {
+    quotedSource = null;
   }
   return { signals, facts: { command, pipelines: entries.length } };
 }

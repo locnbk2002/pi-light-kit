@@ -2,14 +2,16 @@
 // Render a page at several viewports, save full-page screenshots, and report layout
 // defects as text so the result can be judged even without image input.
 // Standard library only: needs Node >= 22 (global WebSocket) and a local Chrome, Edge
-// or Chromium (set CHROME_PATH to override discovery).
+// or Chromium. CHROME_PATH, then the shared AK_BROWSER_EXECUTABLE_PATH, override
+// discovery; on macOS an installed Playwright Chromium Headless Shell is preferred
+// over a GUI browser so batches do not flash a Dock icon (no Playwright dependency: only its browser cache is read).
 //
-// Usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900]
+// Usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--verbose]
 // Exit codes: 0 no errors found, 1 errors found, 2 could not run.
 
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -17,20 +19,89 @@ const DEFAULT_VIEWPORTS = '375x812,768x1024,1440x900';
 const MAX_SHOT_HEIGHT = 16000;
 
 function parseArgs(argv) {
-  const opts = { target: null, out: 'render-check', viewports: DEFAULT_VIEWPORTS };
+  const opts = { target: null, out: 'render-check', viewports: DEFAULT_VIEWPORTS, verbose: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out') opts.out = argv[++i];
+    else if (argv[i] === '--verbose' || argv[i] === '-V') opts.verbose = true;
     else if (argv[i] === '--viewports') opts.viewports = argv[++i];
     else if (!opts.target) opts.target = argv[i];
   }
   return opts;
 }
 
-function findBrowser() {
-  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
-  const pf = process.env.PROGRAMFILES || 'C:\\Program Files';
-  const pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
-  const local = process.env.LOCALAPPDATA || '';
+// Newest Playwright Chromium Headless Shell for this Mac's architecture, or null.
+// Headless Shell is a windowless build, so launching it never adds a Dock icon.
+export function findMacHeadlessShell({ env = process.env, arch = process.arch, home = homedir() } = {}) {
+  const cache = env.PLAYWRIGHT_BROWSERS_PATH && env.PLAYWRIGHT_BROWSERS_PATH !== '0'
+    ? env.PLAYWRIGHT_BROWSERS_PATH
+    : join(home, 'Library', 'Caches', 'ms-playwright');
+  let entries;
+  try { entries = readdirSync(cache); } catch { return null; }
+  const revisions = entries
+    .map((name) => /^chromium_headless_shell-(\d+)$/.exec(name))
+    .filter(Boolean)
+    .sort((a, b) => Number(b[1]) - Number(a[1]));
+  // Playwright 1.57+ splits builds by architecture; older releases use one
+  // chrome-mac/headless_shell layout for both Intel and Apple silicon.
+  const builds = arch === 'arm64'
+    ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-mac/headless_shell']
+    : ['chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-mac/headless_shell'];
+  for (const [dir] of revisions) {
+    // Playwright writes this marker only after a download finished extracting.
+    if (!existsSync(join(cache, dir, 'INSTALLATION_COMPLETE'))) continue;
+    for (const build of builds) {
+      const candidate = join(cache, dir, build);
+      // An unusable build (not a regular file, or not executable) is skipped so an
+      // older revision or a system browser is tried instead.
+      if (!executableProblem(candidate, 'darwin')) return candidate;
+    }
+  }
+  return null;
+}
+
+// Why a configured or discovered browser path cannot be launched, or '' when it can: it must be a
+// regular file and, outside Windows, executable by this user.
+function executableProblem(file, platform) {
+  let stats;
+  try { stats = statSync(file); } catch { return 'does not exist'; }
+  if (stats.isDirectory()) return 'is a directory, not an executable';
+  if (!stats.isFile()) return 'is not a regular file';
+  if (platform !== 'win32') {
+    try { accessSync(file, constants.X_OK); } catch { return 'is not executable'; }
+  }
+  return '';
+}
+
+// Returns { path, source, warning } where source says why the executable was chosen
+// and warning names an ignored CHROME_PATH or a missing or unusable
+// AK_BROWSER_EXECUTABLE_PATH; path is null when nothing was found or the shared
+// path is missing or unusable.
+export function findBrowser({ env = process.env, platform = process.platform, arch = process.arch, home = homedir() } = {}) {
+  let warning = '';
+  if (env.CHROME_PATH) {
+    if (existsSync(env.CHROME_PATH)) return { path: env.CHROME_PATH, source: 'CHROME_PATH', warning };
+    warning = `CHROME_PATH ${env.CHROME_PATH} does not exist; falling back to discovery (unset it or point it at a Chrome or Chromium executable)`;
+  }
+  // The shared AgentKit browser setting: a missing or unusable path stops the run
+  // before any profile or browser is created, instead of silently launching a
+  // different browser than the one configured.
+  const shared = (env.AK_BROWSER_EXECUTABLE_PATH || '').trim();
+  if (shared) {
+    const problem = executableProblem(shared, platform);
+    if (!problem) return { path: shared, source: 'AK_BROWSER_EXECUTABLE_PATH', warning };
+    return {
+      path: null,
+      source: 'AK_BROWSER_EXECUTABLE_PATH',
+      warning: [warning, `AK_BROWSER_EXECUTABLE_PATH ${shared} ${problem}; point it at a Chrome or Chromium executable file (on macOS, the binary inside the .app, for example ".../Google Chrome.app/Contents/MacOS/Google Chrome"), or unset it to use discovery`].filter(Boolean).join('; '),
+    };
+  }
+  if (platform === 'darwin') {
+    const shell = findMacHeadlessShell({ env, arch, home });
+    if (shell) return { path: shell, source: 'Playwright Chromium Headless Shell', warning };
+  }
+  const pf = env.PROGRAMFILES || 'C:\\Program Files';
+  const pf86 = env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+  const local = env.LOCALAPPDATA || '';
   const candidates = [
     join(pf, 'Google/Chrome/Application/chrome.exe'),
     join(pf86, 'Google/Chrome/Application/chrome.exe'),
@@ -41,14 +112,14 @@ function findBrowser() {
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   ];
-  for (const c of candidates) if (existsSync(c)) return c;
+  for (const c of candidates) if (existsSync(c)) return { path: c, source: 'system browser', warning };
   for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge']) {
     try {
       const p = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      if (p) return p;
+      if (p) return { path: p, source: 'PATH', warning };
     } catch { /* not installed */ }
   }
-  return null;
+  return { path: null, source: '', warning };
 }
 
 function launch(browserPath, profileDir) {
@@ -65,6 +136,9 @@ function launch(browserPath, profileDir) {
       if (m) { clearTimeout(timer); ok({ proc, wsUrl: m[1] }); }
     });
     proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`browser exited early (code ${code})`)); });
+    // A spawn failure (EACCES, ENOENT) emits 'error' and no 'exit'; reject so main's
+    // cleanup runs and the run ends with exit code 2.
+    proc.on('error', (err) => { clearTimeout(timer); fail(err); });
   });
 }
 
@@ -290,10 +364,14 @@ async function checkViewport(cdp, sessionId, url, width, height, outDir) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  if (!opts.target) { console.error('usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900]'); process.exit(2); }
+  if (!opts.target) { console.error('usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--verbose]'); process.exit(2); }
   if (typeof WebSocket === 'undefined') { console.error('render-check needs Node 22 or newer (global WebSocket).'); process.exit(2); }
-  const browserPath = findBrowser();
-  if (!browserPath) { console.error('No Chrome, Edge or Chromium found. Install one or set CHROME_PATH.'); process.exit(2); }
+  const browser = findBrowser();
+  if (browser.warning) console.error(`render-check: warning: ${browser.warning}`);
+  const browserPath = browser.path;
+  if (!browserPath && browser.source === 'AK_BROWSER_EXECUTABLE_PATH') process.exit(2);
+  if (!browserPath) { console.error('No Chrome, Edge or Chromium found. Install one, or set CHROME_PATH or AK_BROWSER_EXECUTABLE_PATH.'); process.exit(2); }
+  if (opts.verbose) console.error(`render-check: browser ${browserPath} (${browser.source})`);
   const url = /^[a-z]+:\/\//i.test(opts.target) ? opts.target : pathToFileURL(resolve(opts.target)).href;
   const outDir = resolve(opts.out);
   mkdirSync(outDir, { recursive: true });
@@ -342,4 +420,11 @@ async function main() {
   if (errors && process.exitCode !== 2) process.exitCode = 1;
 }
 
-main();
+// Run only as a script, so tests can import the discovery helpers. The entry path is
+// resolved through links because Node reports the module at its real path.
+function isEntryPoint() {
+  if (!process.argv[1]) return false;
+  if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) return true;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; } catch { return false; }
+}
+if (isEntryPoint()) main();

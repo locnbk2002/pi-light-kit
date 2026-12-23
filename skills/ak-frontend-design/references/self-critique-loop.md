@@ -5,7 +5,10 @@ Judge the rendered pixels, not the code. Code that "should" look good often does
 ## Render and capture
 
 1. Run the bundled checker from a shell (Node 22+ and a local Chrome, Edge or
-   Chromium; `CHROME_PATH` overrides discovery):
+   Chromium; `CHROME_PATH`, then the shared `AK_BROWSER_EXECUTABLE_PATH`, override
+   discovery (a shared path that is missing, a directory or not executable stops the run), and on macOS an installed Playwright
+   Chromium Headless Shell is used before a GUI browser so batches do not flash a Dock
+   icon; `--verbose` prints the browser it picked):
 
    ```bash
    node <skill-dir>/scripts/render-check.mjs index.html --out render-check

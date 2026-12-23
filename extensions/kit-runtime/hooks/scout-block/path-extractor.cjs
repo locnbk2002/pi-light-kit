@@ -211,6 +211,30 @@ function extractFromToolInput(toolInput, options = {}) {
   return paths.filter(Boolean);
 }
 
+/**
+ * The paths of the extra command-name reading of a POSIX command (see
+ * extractFromCommand's `extraReading`). The checker reads them only after
+ * every pass of the default reading allows the command, with a match budget
+ * of their own, so they can only add a block: never remove or replace one,
+ * and never turn an allowed command into an uninspectable one. Empty for
+ * PowerShell.
+ * @param {string} command
+ * @param {{dialect?: string, testCommandsRedefined?: boolean}} [options] -
+ *   Only these are read: the reading keeps its own test-operand state and
+ *   token count, so it cannot change what the default reading reads.
+ * @returns {string[]}
+ * @throws {Error} As extractFromCommand does: too many words, expansions or
+ *   nesting levels (the checker then adds no block)
+ */
+function extractExtraCommandPaths(command, options = {}) {
+  if (typeof command !== 'string' || !command || options.dialect === POWERSHELL_DIALECT) return [];
+  return extractFromCommand(command, {
+    dialect: options.dialect,
+    testCommandsRedefined: options.testCommandsRedefined,
+    extraReading: true
+  }).filter(Boolean);
+}
+
 // Flags whose value is free text (a commit message, a PR body, a report),
 // never an accessed path, quoted or not: `git commit -m "fix the build step"`,
 // `gh pr create --body "..."`, `ak feedback --repro "..."`. Also matched in
@@ -1534,6 +1558,14 @@ function tokenizeShell(command, powershell) {
       const alternatives = wordAlternatives(word, readingContext);
       if (alternatives) token.alternatives = alternatives;
       if (word.continues) token.continues = true;
+      // Read only by the extra command-name reading (extractFromCommand's
+      // extraReading): where a command substitution sits in the word, and
+      // whether the word holds an unquoted glob character.
+      if (word.substitutedAt !== undefined) {
+        token.substituted = true;
+        if (word.substitutedAt > word.text.lastIndexOf('/')) token.substitutionInName = true;
+      }
+      if (word.unquotedGlob) token.unquotedGlob = true;
       if (word.arrayElement) token.arrayElement = true;
       if (word.group !== undefined) {
         token.group = word.group;
@@ -1565,6 +1597,13 @@ function tokenizeShell(command, powershell) {
       groupStartPending = -1;
     }
     return word;
+  };
+  // A POSIX command substitution is spliced into the current word here: its
+  // output is unknown, so a later `/` is needed to know the program name.
+  const spliceSubstitution = () => {
+    if (powershell) return;
+    const current = begin();
+    current.substitutedAt = current.text.length;
   };
   // PowerShell: the next word follows an unquoted comma (`gc a,b`), so it is
   // another element of the same array argument.
@@ -1733,12 +1772,14 @@ function tokenizeShell(command, powershell) {
           add(inner, i);
           i++;
         } else if (inner === '$' && after === '(') {
+          spliceSubstitution();
           const body = readParenBody(command, i + 2, powershell);
           substitutions.push(body.inner);
           i = body.end;
         } else if (!powershell && inner === '`') {
           // Bash removes the backslash of `\"` in a double-quoted backtick
           // body but keeps it inside `"${...}"`; both readings are checked.
+          spliceSubstitution();
           const body = readBacktickBody(command, i + 1, true);
           const kept = readBacktickBody(command, i + 1).inner;
           substitutions.push(body.inner);
@@ -1764,6 +1805,7 @@ function tokenizeShell(command, powershell) {
     // the word (see expansionReading) leaves the substitution out.
     if (char === '$' && next === '(') {
       begin().expanded ||= !powershell;
+      spliceSubstitution();
       const body = readParenBody(command, i + 2, powershell);
       substitutions.push(body.inner);
       if (!powershell) notePrinted(body.inner, i);
@@ -1776,6 +1818,7 @@ function tokenizeShell(command, powershell) {
         i += 2;
       } else {
         begin().expanded = true;
+        spliceSubstitution();
         const body = readBacktickBody(command, i + 1);
         substitutions.push(body.inner);
         notePrinted(body.inner, i);
@@ -1861,6 +1904,9 @@ function tokenizeShell(command, powershell) {
         continue;
       }
     }
+    // An unquoted glob character outside `${...}`: bash may expand the word
+    // into other words, or remove it under nullglob.
+    if (!powershell && (char === '*' || char === '?' || char === '[') && i >= expansionEnd) begin().unquotedGlob = true;
     add(char, i, !powershell && i >= expansionEnd && BRACE_MARKERS[char]);
     i++;
   }
@@ -2003,6 +2049,13 @@ function extractFromCommand(command, options = {}) {
   }
 
   const powershell = options.dialect === POWERSHELL_DIALECT;
+  // The extra command-name reading (POSIX only), run by extractExtraCommandPaths
+  // besides this default reading: a reserved word, `function NAME`,
+  // `coproc [NAME]` and `time [-p] [--]` do not take the command name, and a
+  // command word built by a command substitution or a parameter expansion
+  // names an unknown command unless a literal program name ends it. Every
+  // change from the default reading is behind this flag.
+  const extraReading = Boolean(options.extraReading) && !powershell;
   const isFilesystemCommand = name => FILESYSTEM_COMMANDS.includes(name)
     || (powershell && POWERSHELL_FILESYSTEM_COMMANDS.includes(name));
   const isPatternArgCommand = name => PATTERN_ARG_COMMANDS.includes(name)
@@ -2102,6 +2155,11 @@ function extractFromCommand(command, options = {}) {
   let testPathGroup = -1;
   let afterReservedWord = false;
   let segmentWords = 0;
+  // Extra reading only: the next word is the name after `function`; follows
+  // `coproc`; or follows `time` (1) or `time -p` (2).
+  let functionNameNext = false;
+  let coprocNext = false;
+  let timeOptionsNext = 0;
   const isTextFlag = flag => TEXT_FLAG_COMMANDS.includes(commandName) && TEXT_ARG_FLAGS.includes(flag);
 
   const resetSegment = () => {
@@ -2110,6 +2168,9 @@ function extractFromCommand(command, options = {}) {
     testPathGroup = -1;
     afterReservedWord = false;
     segmentWords = 0;
+    functionNameNext = false;
+    coprocNext = false;
+    timeOptionsNext = 0;
     skippingArray = false;
     pathArray = false;
     commandName = null;
@@ -2184,6 +2245,48 @@ function extractFromCommand(command, options = {}) {
       }
       return;
     }
+  };
+
+  // Extra reading: whether `tok` is part of a prefix that keeps the next word
+  // in command position: `function` and the name after it, `coproc` and the
+  // name of a compound command after it, `time` and its `-p` and `--`.
+  const readsCommandPrefix = (tok, token, keywordPosition, following) => {
+    const literal = keywordPosition && !tok.quoted && !tok.readings && !tok.expanded;
+    if (functionNameNext) {
+      functionNameNext = false;
+      return true;
+    }
+    const timeOptions = timeOptionsNext;
+    timeOptionsNext = 0;
+    if (literal && timeOptions > 0) {
+      if (token === '-p' && timeOptions === 1) {
+        timeOptionsNext = 2;
+        return true;
+      }
+      if (token === '--') return true;
+    }
+    if (coprocNext) {
+      coprocNext = false;
+      if (literal && /^[A-Za-z_]\w*$/.test(token) && following && following.type === 'word'
+        && !following.quoted && !following.readings && !following.expanded
+        && COPROC_COMPOUND_STARTS.has(following.text)) {
+        return true;
+      }
+    }
+    if (!literal) return false;
+    if (token === 'function') {
+      functionNameNext = true;
+      return true;
+    }
+    if (token === 'coproc') {
+      coprocNext = true;
+      return true;
+    }
+    if (token === 'time') {
+      timeOptionsNext = 1;
+      return true;
+    }
+    return false;
   };
 
   const words = tokens.slice();
@@ -2299,6 +2402,13 @@ function extractFromCommand(command, options = {}) {
     segmentWords += 1;
     const keywordPosition = segmentWords === 1 || afterReservedWord;
     afterReservedWord = false;
+    // Extra reading: a prefix's pending state applies only to the next word
+    // in command position; a word an earlier branch consumed ends it.
+    if (extraReading && !keywordPosition) {
+      functionNameNext = false;
+      coprocNext = false;
+      timeOptionsNext = 0;
+    }
 
     const rawToken = tok.text;
     // Checked for every word, a commit message's included: a function can
@@ -2413,6 +2523,12 @@ function extractFromCommand(command, options = {}) {
     }
     if (keywordPosition && !powershell && !tok.quoted && !tok.readings && !tok.expanded && RESERVED_WORDS.has(token)) {
       afterReservedWord = true;
+      // Extra reading: the reserved word is not the command, the next word is.
+      if (extraReading) continue;
+    }
+    if (extraReading && readsCommandPrefix(tok, token, keywordPosition, words[wordIndex + 1])) {
+      afterReservedWord = true;
+      continue;
     }
     // PowerShell `return` and `throw` run the pipeline after them
     // (`return gc node_modules`), so the next word is the command.
@@ -2520,6 +2636,43 @@ function extractFromCommand(command, options = {}) {
       if (tok.quoted && looksLikePath(value)) addPath(value);
       continue;
     }
+    // Extra reading: a command word built by an expansion names an unknown
+    // command, read as the default reading reads one (`unknownCommand`),
+    // unless a literal program name ends it (see literalProgramName): then
+    // it is that program, or that wrapper (`"$X"/env ls dist`). This comes
+    // before any reading of the word's text as a known command or wrapper
+    // (`$(printf 'ls ')go`, `$(printf 'ls ')env`), but not where a wrapper
+    // reads an operand that is not a command (`chroot $ROOT`, `timeout $T`,
+    // `. $F`).
+    // Declared fail-closed class: any expansion or substitution glued into
+    // the program name (`e"$(printf cho)" dist` runs echo, `echo"$suffix"
+    // dist` with an empty suffix runs echo, `:"$(printf "")" dist` runs `:`)
+    // cannot be told apart from one that runs a reader (`l"$(printf s)"
+    // dist` or `l"$s" dist` with s=s runs ls) without running the
+    // substitution or knowing the value, which the checker never does, so
+    // the name is unknown and a blocked operand blocks it, as the default
+    // reading already blocks the unquoted `e$(printf cho) dist` and `l"$s"
+    // dist`. This reading is still in step with bash here; only when it
+    // loses step (an unmodelled heredoc) is its result dropped instead (see
+    // extraReadingBlock in scout-checker.cjs).
+    if (extraReading && commandName === null && wrapperPositionals === 0
+      && !OPERAND_WRAPPERS.has(wrapper) && namedByExpansion(tok)) {
+      const name = literalProgramName(tok);
+      if (looksLikePath(token)) addPath(token);
+      const nameWrapper = name === null ? null : wrapperName(name);
+      if (nameWrapper) {
+        wrapper = nameWrapper;
+        wrapperPositionals = wrapperPositionalCount(wrapper) + (EXTRA_WRAPPER_POSITIONALS.get(wrapper) || 0);
+        continue;
+      }
+      commandName = name === null ? UNKNOWN_COMMAND : name;
+      isFsCommand = name !== null && isFilesystemCommand(name);
+      unknownCommand = name === null;
+      const bare = token.trim();
+      if ((isFsCommand || (unknownCommand && !isCommandKeyword(bare))) && isBlockedDirName(bare)) addPath(bare);
+      continue;
+    }
+
     // bash removes a backslash escape from the command name (`e\nv`, `\c\at`).
     // The tokenizer keeps it so Windows paths still read as paths, so it is
     // removed only where that names a command this extractor knows.
@@ -2535,6 +2688,8 @@ function extractFromCommand(command, options = {}) {
       if (/[\/\\]/.test(token) && (isBlockedDirName(token.trim()) || looksLikePath(token))) addPath(token);
       wrapper = tokenWrapper || token.toLowerCase();
       wrapperPositionals = wrapperPositionalCount(wrapper);
+      // Extra reading: `timeout`'s duration is not its command.
+      if (extraReading) wrapperPositionals += EXTRA_WRAPPER_POSITIONALS.get(wrapper) || 0;
       continue;
     }
     // `chroot NEWROOT`, `taskset MASK`, `chrt PRIO` come before the command.
@@ -2610,6 +2765,56 @@ function extractFromCommand(command, options = {}) {
 
   if (ownsTestState) addAll(testOperandPaths(testState));
   return paths;
+}
+
+// The extra reading's command name for a command word whose program is
+// unknown: it matches no known command, so no command's exemption applies.
+const UNKNOWN_COMMAND = '\u0000unknown';
+// Wrappers whose operands are not a command they run: the file `.` sources
+// and its arguments, cmd's `start` title. (`timeout`'s duration is read as
+// one positional in the extra reading; see EXTRA_WRAPPER_POSITIONALS.)
+const OPERAND_WRAPPERS = new Set(['.', 'start-process']);
+// Extra reading only: positionals a wrapper reads before its command that
+// the default reading does not count. `timeout DURATION cmd`.
+const EXTRA_WRAPPER_POSITIONALS = new Map([['timeout', 1]]);
+// Words that start a compound command after `coproc NAME`.
+const COPROC_COMPOUND_STARTS = new Set(['{', 'if', 'while', 'until', 'for', 'case', 'select', '[[']);
+
+/**
+ * Whether a POSIX command word is built, wholly or in part, by a command
+ * substitution or a parameter expansion (`\`echo ls\``, `$(echo ls)`, `$c`,
+ * `"${c}"`, `l$(echo s)`, `"$(echo ./bin)"/ls`). A word that is a
+ * double-quoted substitution alone is not, so `"$(true)" ls dist` (an empty
+ * command bash refuses to run) stays allowed as before; this leaves
+ * `"$(echo ls)" dist`, which the checker cannot tell apart, allowed too.
+ * @param {{text: string, readings?: string[], expanded?: boolean, substituted?: boolean}} tok
+ * @returns {boolean}
+ */
+function namedByExpansion(tok) {
+  return Boolean(tok.readings || tok.expanded || (tok.substituted && tok.text !== ''));
+}
+
+/**
+ * The program a command word built by an expansion runs, when a literal
+ * name after the last `/` ends the word under every reading
+ * (`$PWD/gradlew`, `"$VIRTUAL_ENV/bin/python.exe"`, `"${0%/*}/gradlew"`):
+ * only the directory is unknown. Lower case, without `.exe`. Null when the
+ * program is unknown: a pure expansion (`$PYTHON`), a substitution after the
+ * last `/` (`./tools/l$(echo s)`), a glob or quote in the name, or an
+ * unquoted glob outside `${...}` anywhere in the word, which may expand into
+ * other words or, under nullglob, remove the word and make the next word
+ * the command. The value of an unquoted expansion before the `/` is not
+ * known, so bash splitting it on a blank (`X='ls '; $X/x dist` runs `ls`)
+ * is not modelled: the literal name is trusted.
+ * @param {{text: string, readings?: string[], substitutionInName?: boolean, unquotedGlob?: boolean}} tok
+ * @returns {(string|null)}
+ */
+function literalProgramName(tok) {
+  if (tok.unquotedGlob || tok.substitutionInName) return null;
+  const name = tok.text.slice(tok.text.lastIndexOf('/') + 1);
+  if (!tok.text.includes('/') || !name || /[$`\\'"{}()[\]*?]/.test(name)) return null;
+  if (tok.readings && !tok.readings.every(reading => reading.endsWith('/' + name))) return null;
+  return name.toLowerCase().replace(/\.exe$/, '');
 }
 
 /**
@@ -2823,6 +3028,7 @@ function normalizeExtractedPath(path) {
 
 module.exports = {
   extractFromToolInput,
+  extractExtraCommandPaths,
   extractFromCommand,
   definesTestCommand,
   createTestOperandState,

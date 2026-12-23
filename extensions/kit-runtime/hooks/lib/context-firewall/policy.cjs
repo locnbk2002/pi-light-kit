@@ -61,7 +61,8 @@ function humanBytes(bytes) {
 function shellWord(target, dialect) {
   const text = String(target);
   if (dialect === 'powershell') {
-    return /^[\w%+=:.\/\\~-]+$/.test(text) ? text : `'${text.replace(/'/g, "''")}'`;
+    // Every PowerShell single quote, typographic ones too, is doubled to stay literal.
+    return /^[\w%+=:.\/\\~-]+$/.test(text) ? text : `'${text.replace(/['\u2018-\u201b]/g, quote => quote + quote)}'`;
   }
   return /^(?!~)[\w@%+=:,.\/~-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`;
 }

@@ -15,6 +15,7 @@ const path = require('path');
 const { loadPatterns, createMatcher, matchPath, createMatchBudget } = require('../scout-block/pattern-matcher.cjs');
 const {
   extractFromToolInput,
+  extractExtraCommandPaths,
   definesTestCommand,
   createTestOperandState,
   testOperandPaths,
@@ -2613,20 +2614,47 @@ function findProjectCkignore(startDir, configDirName) {
  *   other pattern was still checked.
  */
 function checkScoutBlock(input) {
-  const result = checkScoutBlockOnce(input);
-  if (result.blocked || typeof input.toolInput?.command !== 'string') return result;
-  // Read substitutions both ways and block when either reading blocks (see
-  // withBaseSubstitutionReading).
-  const base = withBaseSubstitutionReading(() => checkScoutBlockOnce(input));
-  return base.blocked ? base : result;
+  // The extra command-name reading of each pass (see extraReadingBlock) runs
+  // only after both passes of the default reading allow the command, so a
+  // block of the default reading is always the one returned.
+  const extraChecks = [];
+  const result = checkScoutBlockOnce(input, extraChecks);
+  if (result.blocked) return result;
+  if (typeof input.toolInput?.command === 'string') {
+    // Read substitutions both ways and block when either reading blocks (see
+    // withBaseSubstitutionReading).
+    const baseExtraChecks = [];
+    const base = withBaseSubstitutionReading(() => checkScoutBlockOnce(input, baseExtraChecks));
+    if (base.blocked) return base;
+    const extra = runExtraChecks(extraChecks)
+      || withBaseSubstitutionReading(() => runExtraChecks(baseExtraChecks));
+    if (extra) return extra;
+  }
+  return result;
+}
+
+/**
+ * The first block of the deferred extra-reading checks, or null.
+ * @param {Array<() => (object|null)>} checks
+ * @returns {(object|null)}
+ */
+function runExtraChecks(checks) {
+  for (const check of checks) {
+    const block = check();
+    if (block) return block;
+  }
+  return null;
 }
 
 /**
  * One reading of checkScoutBlock.
  * @param {{toolName: string, toolInput: object, options?: object}} input
+ * @param {Array<() => (object|null)>} [extraChecks] - When the default
+ *   reading allows the command, its extra command-name check is appended
+ *   here for checkScoutBlock to run after every pass of the default reading.
  * @returns {object}
  */
-function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
+function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks = []) {
   const {
     ckignorePath,
     projectCkignorePath,
@@ -2837,8 +2865,86 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }) {
     return { ...unmodelledHeredocBlock(toolInput.command || ''), configPath, ...diagnostics };
   }
 
+  // The default reading allows the command; the extra command-name reading
+  // may still block it, once every pass of the default reading has allowed it.
+  // PowerShell tool input -> dev parity: the extra reading never runs for it,
+  // not even for a POSIX body it starts (`bash -c '...'`).
+  if (commandLines && shellDialect(toolName) !== SHELL_DIALECT_POWERSHELL) {
+    extraChecks.push(() => {
+      const extraBlock = extraReadingBlock(commandLines, matcher, extractedPaths, testCommandsRedefined);
+      return extraBlock && { ...extraBlock, configPath, ...diagnostics };
+    });
+  }
+
   // All paths allowed
   return { blocked: false, ...diagnostics };
+}
+
+/**
+ * The block of the extra command-name reading (see extractExtraCommandPaths)
+ * for a command the default reading allows, or null. Its paths that the
+ * default reading did not already check are matched with a budget of their
+ * own, in the default reading's line order. When this reading cannot finish
+ * (too many words, the match budget spent, or any other error) it adds no
+ * block: the default reading's verdict stands, so the verdict is exactly the
+ * default reading's or this reading's.
+ *
+ * Extra reading desynced by an unmodelled heredoc -> dev parity. When this
+ * reading reads a heredoc whose closing line bash finds in a way the checker
+ * does not model (see unmodelledHeredocs), it no longer knows which of the
+ * following lines are commands and which are heredoc text, so its whole
+ * result for the command is discarded and the default reading's verdict
+ * stands. The whole result goes, not only the command line that read the
+ * heredoc (an eval or `bash -c` body is a line of its own): the rule stays
+ * one comparison around the reading, with nothing new to parse. The default
+ * reading reports such a heredoc itself only where it reads one; where only
+ * this reading reaches it (`then bash <<'E'` ...), the command gets dev's
+ * verdict, even when it also holds a read this reading would block.
+ * scout-block saves tokens; it is not a security boundary. That is why this
+ * uncertainty points the other way from an unknown command name, which
+ * blocks a blocked operand: an unknown name is one word this reading reads in
+ * sync with bash, while a desynced reading may see commands bash never runs.
+ * @param {Array<{dialect: string, outer?: boolean, checked?: string, checkedSubstitutions?: string[]}>} commandLines
+ * @param {object} matcher
+ * @param {string[]} defaultPaths - Paths the default reading checked
+ * @param {boolean} testCommandsRedefined
+ * @returns {({blocked: true, path: string, pattern: string, reason: string}|null)}
+ */
+function extraReadingBlock(commandLines, matcher, defaultPaths, testCommandsRedefined) {
+  try {
+    // The whole reading runs before any path is matched, so a heredoc read
+    // on any line discards a block found on any other.
+    const unmodelledBefore = unmodelledHeredocs();
+    const extraPaths = [];
+    const ordered = [...commandLines].reverse();
+    for (const line of [...ordered.filter(entry => !entry.outer), ...ordered.filter(entry => entry.outer)]) {
+      for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
+        if (!checked) continue;
+        for (const extracted of extractExtraCommandPaths(checked, { dialect: line.dialect, testCommandsRedefined })) {
+          extraPaths.push(extracted);
+        }
+      }
+    }
+    if (unmodelledHeredocs() !== unmodelledBefore) return null;
+    const checkedPaths = new Set(defaultPaths);
+    const budget = createMatchBudget();
+    for (const extracted of extraPaths) {
+      if (checkedPaths.has(extracted)) continue;
+      checkedPaths.add(extracted);
+      const result = matchPath(matcher, extracted, budget);
+      if (result.blocked) {
+        return {
+          blocked: true,
+          path: extracted,
+          pattern: result.pattern,
+          reason: `Path matches blocked pattern: ${result.pattern}`
+        };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 /**
