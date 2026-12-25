@@ -33,7 +33,7 @@ try {
   const { decide } = require('./lib/context-firewall/policy.cjs');
   const { resolveThresholds } = require('./lib/context-firewall/thresholds.cjs');
   const journal = require('./lib/context-firewall/journal.cjs');
-  const { createHookTimer, logHookCrash } = require('./lib/hook-logger.cjs');
+  const { commandLogLabel, createHookTimer, logHookCrash } = require('./lib/hook-logger.cjs');
   const { blockToolUse } = require('./lib/hook-block.cjs');
 
   try {
@@ -91,6 +91,9 @@ try {
     } catch { /* unbound session */ }
 
     const target = facts.filePath || facts.pattern || facts.command || '';
+    // The hook log keeps only the program name of a shell command: the full
+    // command line can carry tokens or other secrets.
+    const logTarget = facts.filePath || facts.pattern || commandLogLabel(facts.command);
     const id = journal.fingerprint({ kind, signalId: signals[0].id, target });
     const repeats = sessionContext ? journal.repeatCount(sessionContext, id) : 0;
 
@@ -119,7 +122,7 @@ try {
 
     if (verdict.action === 'block') {
       const exitCode = blockToolUse(message);
-      timer.end({ tool: toolName, status: 'block', exit: exitCode, target, note: verdict.signalId });
+      timer.end({ tool: toolName, status: 'block', exit: exitCode, target: logTarget, note: verdict.signalId });
       process.exit(exitCode);
     }
 
@@ -137,7 +140,7 @@ try {
 
     console.log(JSON.stringify(output));
     console.error(message);
-    timer.end({ tool: toolName, status: verdict.action, exit: 0, target, note: verdict.signalId });
+    timer.end({ tool: toolName, status: verdict.action, exit: 0, target: logTarget, note: verdict.signalId });
     process.exit(0);
 
   } catch (error) {

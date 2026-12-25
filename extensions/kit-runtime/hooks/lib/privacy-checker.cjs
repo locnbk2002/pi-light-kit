@@ -2186,10 +2186,87 @@ function segmentEvaluatorSource(segment, words) {
   return code.length > 0 ? { ...source, code } : source;
 }
 
+// What a Python text program may use (isPythonTextProgram). The three lists
+// are its security boundary. A name added to the first two must not reach a
+// file whose name the program builds, run text as code, or lead to another
+// module.
+const PYTHON_TEXT_ATTRIBUTES = new Set([
+  'compile', 'search', 'match', 'fullmatch', 'split', 'findall', 'finditer', 'sub', 'subn', 'escape',
+  'I', 'IGNORECASE', 'M', 'MULTILINE', 'S', 'DOTALL', 'X', 'VERBOSE', 'A', 'ASCII',
+  'group', 'groups', 'groupdict', 'start', 'end', 'span', 'read', 'readlines', 'splitlines',
+  'strip', 'lstrip', 'rstrip', 'join', 'replace', 'lower', 'upper', 'startswith', 'endswith',
+  'append', 'items', 'keys', 'values', 'get',
+]);
+const PYTHON_TEXT_NAMES = new Set([
+  'and', 'as', 'break', 'continue', 'elif', 'else', 'for', 'if', 'in', 'is', 'not', 'or', 'pass', 'while', 'with',
+  'None', 'True', 'False', 're', 'print', 'len', 'range', 'enumerate', 'sorted', 'reversed', 'zip',
+  'any', 'all', 'sum', 'min', 'max', 'bool', 'int', 'str', 'repr', 'list', 'dict', 'set', 'tuple',
+  // Keyword arguments of the calls above.
+  'count', 'end', 'flags', 'key', 'reverse', 'sep',
+]);
+// Any other name must be a variable the program assigns. An assignment that
+// never runs (under "if False:") leaves a builtin in place, so a builtin that
+// opens a file, runs text or imports a module must be listed here: these stay
+// refused even when assigned.
+const PYTHON_REACHING_NAMES = new Set([
+  'open', 'eval', 'exec', 'compile', 'getattr', 'setattr', 'delattr', 'vars', 'globals', 'locals',
+  'breakpoint', 'help', 'license', 'copyright', 'credits', 'type', 'input', 'case',
+  'bytes', 'bytearray', 'memoryview',
+]);
+const PYTHON_TEXT_PROGRAM_LIMIT = 20000;
+const PYTHON_HEREDOC = /^[ \t\n]*python3(?: -)? <<[ \t]?(['"])(\w+)\1\n/;
+// A read of a file named by one plain literal, or a one-line string literal
+// with no prefix but "r". Any other string leaves a quote behind.
+const PYTHON_LITERAL = /(?<![\w.])open\((['"])([\w./-]+)\1(?:, ?encoding=(['"])utf-8\3)?\)|(?<!\w)[rR]?(?:"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*')/g;
+const PYTHON_VARIABLES = /^[ \t]*((?:\w+, ?)*\w+) ?=(?!=)|\bfor ((?:\w+, ?)*\w+) in\b|\bas (\w+)/gm;
+
+/**
+ * Whether the whole command is one Python heredoc that only works on text: its
+ * only import is `re`, and it opens no file except to read one it names in a
+ * plain literal. Its other strings (a regex such as `r'\.env.*?'`) then cannot
+ * name a file it reads. A string alone never shows that, because the same text
+ * is a glob to a shell the program runs and can pick a file out of a directory
+ * listing, so any name or syntax this small reader does not know keeps the
+ * full scan.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function isPythonTextProgram(command) {
+  const header = PYTHON_HEREDOC.exec(command);
+  if (!header || command.length > PYTHON_TEXT_PROGRAM_LIMIT) return false;
+  const lines = command.slice(header[0].length).split('\n');
+  // Bash ends the body at the first such line and runs what follows it.
+  const end = lines.indexOf(header[2]);
+  if (end === -1 || /[^ \t]/.test(lines.slice(end + 1).join('')) || lines[0] !== 'import re') return false;
+  const body = lines.slice(1, end).join('\n');
+  // Python folds some non-ASCII letters into ASCII names, and a carriage
+  // return ends a line. An approval marker is left to the full scan.
+  if (/'''|"""|[^\n\t\x20-\x7e]/.test(body) || body.includes(APPROVED_PREFIX)) return false;
+  let opensSensitive = false;
+  const code = body
+    .replace(PYTHON_LITERAL, (text, quote, file) => {
+      if (file && (/env/i.test(file) || isPrivacySensitive(file, { ignoreCase: true }))) opensSensitive = true;
+      return ' ()';
+    })
+    // A dot is an attribute only between a value and a name. One left over
+    // may end a number or an ellipsis, so the name after it is a bare name.
+    .replace(/(?<=[\w)\]])\.([A-Za-z]\w*)/g, (text, name) => (PYTHON_TEXT_ATTRIBUTES.has(name) ? ' ' : text));
+  if (opensSensitive || /["'\\#@.]/.test(code)) return false;
+  const variables = new Set();
+  for (const match of code.matchAll(PYTHON_VARIABLES)) {
+    for (const name of (match[1] || match[2] || match[3]).split(/, ?/)) variables.add(name);
+  }
+  return (code.match(/[A-Za-z_]\w*/g) || []).every(name => PYTHON_TEXT_NAMES.has(name)
+    || (variables.has(name) && !/^_./.test(name) && !PYTHON_REACHING_NAMES.has(name)));
+}
+
 function scanShellCommand(command, dialect, result, depth) {
   // An uninspectable command is blocked whatever paths it names, so reading
   // the rest of it only spends time.
   if (result.uninspectable.length > 0) return;
+  // Only the whole command, read by a POSIX shell: PowerShell has no heredoc,
+  // and text inside another command may be run or read by that command.
+  if (depth === 0 && dialect !== SHELL_DIALECT_POWERSHELL && isPythonTextProgram(command)) return;
   // The same text can reach this scan by several routes at one depth (an
   // executor argument, a pipe into a shell, PowerShell script text), and each
   // route rescans it again one level down, so without this the work grows

@@ -17,6 +17,7 @@ const {
   extractFromToolInput,
   extractExtraCommandPaths,
   definesTestCommand,
+  definesTextCommand,
   createTestOperandState,
   testOperandPaths,
   readHeredocDelimiter,
@@ -62,6 +63,10 @@ const VENV_CREATION_PATTERN = /^(python3?|py)\s+(-[\w.]+\s+)*-m\s+venv\s+|^uv\s+
 // assignments again: `sudo env VAR=x cmd`).
 const ENV_ASSIGNMENT_PREFIX_PATTERN = /^(\w+=\S+\s+)+/;
 const COMMAND_WRAPPER_PREFIX_PATTERN = /^(sudo|env|nice|nohup|time|timeout)\s+/;
+// What `timeout` takes before the command: options (`-k 5`, `--signal=KILL`,
+// `--foreground`) and the duration (`60`, `1.5m`). Only blanks separate
+// words, as in POSIX_PATTERNS. Matched only right after a stripped `timeout`.
+const TIMEOUT_ARGUMENTS_PATTERN = /^(?:(?:-[sk]|--signal|--kill-after)[ \t]+[^ \t]+[ \t]+|-[^ \t]+[ \t]+)*\d+(?:\.\d+)?[smhd]?[ \t]+/;
 
 // POSIX-shell forms of the patterns above. `\s` also matches U+00A0 and other
 // Unicode spaces, which bash keeps inside a word, so
@@ -1284,8 +1289,14 @@ function stripCommandPrefix(command, dialect) {
   let stripped = trimCommand(command, dialect);
   // Strip env var assignments (KEY=VALUE KEY2=VALUE2 ...)
   stripped = stripped.replace(patterns.envAssignment, '');
-  // Strip common command wrappers (one level)
-  stripped = stripped.replace(patterns.wrapper, '');
+  // Strip common command wrappers (one level), and for `timeout` also its
+  // options and duration, so `timeout 60 .venv/bin/python x.py` is read as
+  // the command it runs.
+  const wrapper = stripped.match(patterns.wrapper);
+  if (wrapper) {
+    stripped = stripped.slice(wrapper[0].length);
+    if (wrapper[1] === 'timeout') stripped = stripped.replace(TIMEOUT_ARGUMENTS_PATTERN, '');
+  }
   // Strip env vars again (sudo env VAR=x cmd)
   stripped = stripped.replace(patterns.envAssignment, '');
   return trimCommand(stripped, dialect);
@@ -2647,6 +2658,236 @@ function runExtraChecks(checks) {
 }
 
 /**
+ * Whether the extra reading of readDroppedHeredocParts applies: an
+ * allowlisted part was dropped from a line, and the command holds `<<` (the
+ * coarse test) where a POSIX shell reads it as a heredoc operator (see
+ * holdsHeredocOperator). Dropping that part and joining the rest can hand a
+ * later command to a heredoc body that bash has already closed on the
+ * dropped line (`cat <<nx` / `nx` / `ls node_modules` / `'`). A `<<` that is
+ * only text (in quotes, `$'...'`, a comment, `<<<` or arithmetic) opens no
+ * body, so it does not apply there.
+ * @param {object} toolInput
+ * @param {{ dropped: Array<{dialect: string, command: string, parts: string[]}>, commandLines: Array<{command: string, dialect: string}> }} seen
+ * @returns {boolean}
+ */
+function droppedPartNearHeredoc(toolInput, seen) {
+  if (seen.dropped.length === 0) return false;
+  // The line text too: a line continuation inside `<<` (`<\\` newline `<`)
+  // is joined there, and an executor's inner command is unwrapped there.
+  const coarse = (typeof toolInput.command === 'string' && toolInput.command.includes('<<'))
+    || seen.dropped.some(line => line.command.includes('<<'));
+  return coarse && holdsHeredocOperator(seen.commandLines || []);
+}
+
+// Characters holdsHeredocOperator tokenizes for one check, as a multiple of
+// the text it starts from; past it the command counts as holding one.
+const HEREDOC_OPERATOR_SCAN_FACTOR = 4;
+
+/**
+ * Whether a POSIX shell reads a heredoc operator (`<<` or `<<-`, not `<<<`)
+ * in any command line the first reading collected (the command itself with
+ * its line continuations joined, executor bodies, env -S strings), or in a
+ * command substitution or backtick inside one. Each text is read with
+ * tokenizeShell, the reader the first reading extracts paths with: an
+ * operator counts when that reader opens a heredoc at it, so a `<<` in
+ * quotes, `$'...'`, a comment, a here-string, `${ }`, `$[ ]`, a subscript or
+ * an arithmetic `(( ))` does not. That reader hands back the body of
+ * `$((1 << 2))` as the command `(1 << 2)`; where closesArithmetic reads it
+ * as arithmetic, as bash does, it is read as `((1 << 2))`. PowerShell has no
+ * heredocs; a POSIX body it runs is a collected line of its own. Answers true
+ * whenever it cannot tell: a delimiter it does not model, a reading that
+ * throws, nests too deeply or runs past its budget.
+ * @param {Array<{command: string, dialect: string}>} commandLines
+ * @returns {boolean}
+ */
+function holdsHeredocOperator(commandLines) {
+  const pending = [];
+  for (const line of commandLines) {
+    if (line.dialect !== SHELL_DIALECT_POWERSHELL) pending.push(line.command);
+  }
+  let budget = HEREDOC_OPERATOR_SCAN_FACTOR * pending.reduce((sum, text) => sum + text.length, 0);
+  try {
+    while (pending.length) {
+      const text = pending.pop();
+      // An operator needs both characters next to each other (the lines
+      // hold their continuations joined).
+      if (!text.includes('<<')) continue;
+      budget -= text.length;
+      if (budget < 0) return true;
+      // Only the tokenizer's own reading counts an unmodelled delimiter: the
+      // `$((` bodies below are read from any text, comments included.
+      const unmodelledBefore = unmodelledHeredocs();
+      const { tokens, substitutions, tooDeep } = tokenizeShell(text, false);
+      if (tooDeep || unmodelledHeredocs() !== unmodelledBefore) return true;
+      if (tokens.some(token => token.heredoc)) return true;
+      // The bodies of the `$((` that bash reads as arithmetic, as
+      // readParenBody returns them to tokenizeShell. A quoted subscript that
+      // may run a substitution later (`subscriptSubstitutions`) is still
+      // quoted text here.
+      const arithmetic = new Set();
+      for (let at = text.indexOf('$(('); at !== -1; at = text.indexOf('$((', at + 1)) {
+        if (!closesArithmetic(text, at + 3)) continue;
+        const body = readParenBody(text, at + 2);
+        budget -= body.end - at;
+        if (budget < 0) return true;
+        arithmetic.add(body.inner);
+      }
+      for (const inner of substitutions) pending.push(arithmetic.has(inner) ? `(${inner})` : inner);
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Read each part that was not allowlisted on its own, on every line that
+ * dropped an allowlisted part, so no heredoc opened in one part can swallow
+ * another. A path any part names that matches an ignore pattern blocks the
+ * command. Only adds blocks to the reading of checkScoutBlockOnce: a
+ * part this reading cannot read (too many words, an extractor error) adds
+ * nothing, and once the shared match budget runs out it stops and keeps the
+ * first reading's allow, which that reading already checked within its limits.
+ * @param {object} seen - filled in by checkScoutBlockOnce
+ * @returns {object}
+ */
+function readDroppedHeredocParts(seen) {
+  const { matcher, budget, configPath, redefinedFor, textCommandsRedefined } = seen;
+  // A path the first reading matched has the same answer here: skip it, so
+  // the shared work budget is not spent twice on it.
+  const matched = new Set(seen.matchedPaths);
+  const check = paths => {
+    for (const extractedPath of paths) {
+      if (matched.has(extractedPath)) continue;
+      matched.add(extractedPath);
+      const result = matchPath(matcher, extractedPath, budget);
+      if (result.blocked) {
+        return {
+          blocked: true,
+          path: extractedPath,
+          pattern: result.pattern,
+          configPath,
+          reason: `Path matches blocked pattern: ${result.pattern}`
+        };
+      }
+    }
+    return null;
+  };
+  // Test operands are command-wide, as in the first reading: an expansion in
+  // one part (`$e$x "$t$s() { ... }"`) can redefine the test command a later
+  // part runs (`test -d node_modules/pkg`). Each part is read with a state of
+  // its own, and only a part that was read whole adds to these: its skipped
+  // operands and whether it holds an expansion. An expansion anywhere the
+  // first reading saw still counts.
+  let expansion = seen.testState.expansion;
+  const operandLines = [];
+  const unread = [];
+  try {
+    for (const line of seen.dropped) {
+      const testCommandsRedefined = redefinedFor(line.dialect);
+      const operands = { line, skipped: [], powershellSkipped: [] };
+      for (const part of line.parts) {
+        const partState = createTestOperandState();
+        let extracted;
+        try {
+          extracted = extractFromToolInput({ command: part }, { dialect: line.dialect, testCommandsRedefined, textCommandsRedefined, testState: partState });
+        } catch {
+          // Nothing of a part that could not be read counts, not even what
+          // its reading recorded before it stopped.
+          unread.push({ part, dialect: line.dialect });
+          continue;
+        }
+        const block = check(extracted);
+        if (block) return block;
+        expansion = expansion || partState.expansion;
+        for (const operand of partState.skipped) operands.skipped.push(operand);
+        for (const operand of partState.powershellSkipped) operands.powershellSkipped.push(operand);
+      }
+      operandLines.push(operands);
+    }
+    const block = check(testOperandPaths(countedTestOperands(seen, expansion, operandLines, unread)));
+    if (block) return block;
+  } catch {
+    // The match budget ran out (matchPath throws past it).
+  }
+  // The unmodelled-heredoc counter is not read here: a part read on its own
+  // can count a `<<` the first reading saw inside a comment or a quote, and
+  // only an ignored path adds a block.
+  return { blocked: false };
+}
+
+// Most find actions (`-exec`, `-execdir`, `-ok`, `-okdir`) one part may hold
+// for countedTestOperands to collect the lines inside it again.
+const MAX_RECOLLECTED_FIND_ACTIONS = 256;
+// Read on the text with its quotes and escapes taken out (`-e''xec` is
+// `-exec`); a word boundary on both sides keeps file names out.
+const FIND_ACTION_WORD = /(?<![^\s;&|()<>{}`])-(?:exec|execdir|ok|okdir)(?![^\s;&|()<>{}`])/g;
+
+/**
+ * The skipped test operands the extra reading of readDroppedHeredocParts
+ * checks: those of the parts it read whole, except on a line the first
+ * reading collected from inside an allowlisted part or a part the extra
+ * reading could not read (`npm test "$(nx build; test -d x; echo sh)"`):
+ * neither of those parts adds operands, so neither do the lines inside it.
+ * Those lines are collected again from each such part the way
+ * collectCommandLines collects them, within the command's own limits; when
+ * that stops at a limit, or a part holds more find actions (`-exec`, `-ok`)
+ * than MAX_RECOLLECTED_FIND_ACTIONS, no operand is checked here.
+ * @param {object} seen - filled in by checkScoutBlockOnce
+ * @param {boolean} expansion
+ * @param {Array<{line: object, skipped: string[], powershellSkipped: string[]}>} operandLines
+ * @param {Array<{part: string, dialect: string}>} unread
+ * @returns {{ expansion: boolean, skipped: string[], powershellSkipped: string[] }}
+ */
+function countedTestOperands(seen, expansion, operandLines, unread) {
+  const counted = { expansion, skipped: [], powershellSkipped: [] };
+  if (!expansion || !operandLines.some(entry => entry.skipped.length > 0 || entry.powershellSkipped.length > 0)) return counted;
+  const inside = [];
+  const budget = {
+    chars: 0,
+    seen: new Set(),
+    inlineCloseLines: MAX_INLINE_CLOSE_LINE_VISITS,
+    substitutionLimit: Math.max(MIN_SUBSTITUTION_RECHECK_CHARS, typeof seen.command === 'string' ? seen.command.length : 0)
+  };
+  // The lines collectCommandLines collects from one sub-command: its env -S
+  // strings, executor bodies and the substitutions that may hand text to a shell.
+  const collectInside = (subCommand, dialect) => {
+    // Reading a find's actions costs the square of their number.
+    const unquoted = subCommand.replace(/['"\\$]/g, '');
+    FIND_ACTION_WORD.lastIndex = 0;
+    let actions = 0;
+    while (FIND_ACTION_WORD.exec(unquoted)) {
+      if (++actions > MAX_RECOLLECTED_FIND_ACTIONS) throw new Error('too many find actions to collect again');
+    }
+    collectEnvSplitLines([subCommand], dialect, inside, 0, budget);
+    for (const body of executorBodies(subCommand, dialect)) collectCommandLines(body.body, body.dialect, inside, 0, budget, 1);
+    if (dialect !== SHELL_DIALECT_POSIX || !/\$\(|`|[<>]\(/.test(subCommand)
+      || !SUBSTITUTION_EXECUTOR_HINT.test(subCommand)) return;
+    for (const substitution of shellCommandWords(subCommand, dialect).substitutions) {
+      if (SUBSTITUTION_EXECUTOR_HINT.test(substitution)) collectCommandLines(substitution, dialect, inside, 1, budget);
+    }
+  };
+  try {
+    for (const line of seen.commandLines) {
+      for (const subCommand of line.subCommands) {
+        if (isAllowedCommand(subCommand, line.dialect)) collectInside(subCommand, line.dialect);
+      }
+    }
+    for (const { part, dialect } of unread) collectInside(part, dialect);
+  } catch {
+    return counted;
+  }
+  if (inside.some(line => line.uninspectable)) return counted;
+  const insideKeys = new Set(inside.map(line => `${line.dialect}\0${line.command}`));
+  for (const { line, skipped, powershellSkipped } of operandLines) {
+    if (insideKeys.has(`${line.dialect}\0${line.command}`)) continue;
+    for (const operand of skipped) counted.skipped.push(operand);
+    for (const operand of powershellSkipped) counted.powershellSkipped.push(operand);
+  }
+  return counted;
+}
+
+/**
  * One reading of checkScoutBlock.
  * @param {{toolName: string, toolInput: object, options?: object}} input
  * @param {Array<() => (object|null)>} [extraChecks] - When the default
@@ -2655,6 +2896,9 @@ function runExtraChecks(checks) {
  * @returns {object}
  */
 function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks = []) {
+  // What the per-part reading of readDroppedHeredocParts needs from this one;
+  // collecting it changes nothing here.
+  const seen = { dropped: [], command: toolInput.command };
   const {
     ckignorePath,
     projectCkignorePath,
@@ -2742,6 +2986,9 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
         ? line.command
         : nonAllowed.join('\n');
       line.checkedSubstitutions = substitutions;
+      if (nonAllowed.length > 0 && nonAllowed.length < line.subCommands.length) {
+        seen.dropped.push({ dialect: line.dialect, command: line.command, parts: nonAllowed });
+      }
     }
     if (commandLines.every(line => !line.checked && line.checkedSubstitutions.length === 0)) {
       return { blocked: false, isAllowedCommand: true };
@@ -2780,6 +3027,8 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
       ckignorePaths: [resolvedCkignorePath, resolvedProjectCkignorePath].filter(Boolean)
     }
     : {};
+  seen.matcher = matcher;
+  seen.configPath = configPath;
 
   // Extract paths from tool input. Fail closed: an extractor error (a command
   // with too many words, or any other throw) must not reach the hook's outer
@@ -2791,14 +3040,20 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
   const testCommandsRedefined = definesTestCommand(toolInput.command);
   const testPathRedefined = definesTestCommand(toolInput.command, true);
   const redefinedFor = dialect => (dialect === SHELL_DIALECT_POWERSHELL ? testPathRedefined : testCommandsRedefined);
+  // The same for echo and printf, whose operands are otherwise printed text.
+  const textCommandsRedefined = definesTextCommand(toolInput.command);
+  seen.redefinedFor = redefinedFor;
+  seen.textCommandsRedefined = textCommandsRedefined;
+  seen.commandLines = commandLines;
   // Skipped test operands of every line, checked again at the end when an
   // expansion on any line may have replaced the test command.
   const testState = createTestOperandState();
+  seen.testState = testState;
   let extractedPaths;
   try {
     extractedPaths = extractFromToolInput(
       commandLines ? { ...toolInput, command: undefined } : toolInput,
-      { dialect: shellDialect(toolName), testCommandsRedefined: redefinedFor(shellDialect(toolName)), testState }
+      { dialect: shellDialect(toolName), testCommandsRedefined: redefinedFor(shellDialect(toolName)), textCommandsRedefined, testState }
     );
     // Lines collected later first: an `env -S` string is collected after the
     // line holding it, so a block names the path inside the string rather than
@@ -2809,7 +3064,7 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
       for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
         if (!checked) continue;
         // Appended one by one: spreading a huge array into push() overflows the stack.
-        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), testState })) {
+        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), textCommandsRedefined, testState })) {
           extractedPaths.push(extracted);
         }
       }
@@ -2832,6 +3087,8 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
   // One work budget for the whole command, so no number or length of tokens
   // can add up to a check slower than the hook timeout.
   const budget = createMatchBudget();
+  seen.budget = budget;
+  seen.matchedPaths = extractedPaths;
   for (const extractedPath of extractedPaths) {
     let result;
     try {
@@ -2871,8 +3128,17 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
   // not even for a POSIX body it starts (`bash -c '...'`).
   if (commandLines && shellDialect(toolName) !== SHELL_DIALECT_POWERSHELL) {
     extraChecks.push(() => {
-      const extraBlock = extraReadingBlock(commandLines, matcher, extractedPaths, testCommandsRedefined);
+      const extraBlock = extraReadingBlock(commandLines, matcher, extractedPaths, { testCommandsRedefined, textCommandsRedefined });
       return extraBlock && { ...extraBlock, configPath, ...diagnostics };
+    });
+  }
+
+  // Dropping an allowlisted part next to a heredoc can hide a later command
+  // in a body bash has already closed; read the other parts on their own.
+  if (droppedPartNearHeredoc(toolInput, seen)) {
+    extraChecks.push(() => {
+      const extra = readDroppedHeredocParts(seen);
+      return extra.blocked ? { ...extra, ...diagnostics } : null;
     });
   }
 
@@ -2907,10 +3173,10 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
  * @param {Array<{dialect: string, outer?: boolean, checked?: string, checkedSubstitutions?: string[]}>} commandLines
  * @param {object} matcher
  * @param {string[]} defaultPaths - Paths the default reading checked
- * @param {boolean} testCommandsRedefined
+ * @param {{testCommandsRedefined: boolean, textCommandsRedefined: boolean}} redefined
  * @returns {({blocked: true, path: string, pattern: string, reason: string}|null)}
  */
-function extraReadingBlock(commandLines, matcher, defaultPaths, testCommandsRedefined) {
+function extraReadingBlock(commandLines, matcher, defaultPaths, redefined) {
   try {
     // The whole reading runs before any path is matched, so a heredoc read
     // on any line discards a block found on any other.
@@ -2920,7 +3186,7 @@ function extraReadingBlock(commandLines, matcher, defaultPaths, testCommandsRede
     for (const line of [...ordered.filter(entry => !entry.outer), ...ordered.filter(entry => entry.outer)]) {
       for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
         if (!checked) continue;
-        for (const extracted of extractExtraCommandPaths(checked, { dialect: line.dialect, testCommandsRedefined })) {
+        for (const extracted of extractExtraCommandPaths(checked, { dialect: line.dialect, ...redefined })) {
           extraPaths.push(extracted);
         }
       }
@@ -3013,6 +3279,10 @@ module.exports = {
   matchPath,
   extractFromToolInput,
   detectBroadPatternIssue,
+
+  // The extra reading of checkScoutBlock (for testing)
+  readDroppedHeredocParts,
+  holdsHeredocOperator,
 
   // Patterns (for testing)
   BUILD_COMMAND_PATTERN,

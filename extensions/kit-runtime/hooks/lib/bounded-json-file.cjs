@@ -41,7 +41,13 @@ function ensurePrivateDirectory(directory, anchor) {
       if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('unsafe state directory');
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
-      fs.mkdirSync(current, { mode: 0o700 });
+      try {
+        fs.mkdirSync(current, { mode: 0o700 });
+      } catch (mkdirError) {
+        // Another hook may create the folder between lstat and mkdir; the
+        // re-check in secureDirectory still refuses a link or a non-folder.
+        if (mkdirError?.code !== 'EEXIST') throw mkdirError;
+      }
     }
     secureDirectory(current);
   }

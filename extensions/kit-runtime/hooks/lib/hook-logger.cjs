@@ -3,6 +3,10 @@
  *
  * Logs to $PI_KIT_HOOK_LOG_DIR, default $PI_KIT_HOME/logs (~/.pi/agent/pi-light-kit/logs),
  * as hook-log.jsonl (JSON Lines). Auto-creates the directory and rotates (1000 lines max → 500 last)
+ * The log holds hook targets such as file paths, so it is created owner-only
+ * (0600). A lock left behind by a hook stopped mid-write is replaced once it
+ * is older than LOCK_STALE_MS, so later hooks neither wait for it nor skip
+ * rotation.
  * Uses only Node builtins (fs, path) — no external dependencies
  *
  * Export: logHook(hookName, data), createHookTimer(hookName, baseData), logHookCrash(hookName, error, data)
@@ -27,6 +31,10 @@ const MAX_LINES = 1000;
 const TRUNCATE_TO = 500;
 const LOCK_TIMEOUT_MS = 250;
 const LOCK_RETRY_MS = 10;
+// A log write takes milliseconds; a lock this old belongs to a stopped hook.
+const LOCK_STALE_MS = 5000;
+const MAX_TARGET_CHARS = 200;
+const LOG_FILE_MODE = 0o600;
 
 function sleep(ms) {
   try {
@@ -55,6 +63,7 @@ function withLogLock(fn) {
       if (!error || error.code !== 'EEXIST') {
         throw error;
       }
+      if (removeStaleLock()) continue;
       sleep(LOCK_RETRY_MS);
     }
   }
@@ -63,12 +72,71 @@ function withLogLock(fn) {
 }
 
 /**
+ * Remove the lock file when it is older than LOCK_STALE_MS.
+ * @returns {boolean} true when a stale lock was removed
+ */
+function removeStaleLock() {
+  try {
+    const info = fs.lstatSync(LOCK_FILE);
+    if (!info.isFile() || Date.now() - info.mtimeMs < LOCK_STALE_MS) return false;
+    fs.unlinkSync(LOCK_FILE);
+    return true;
+  } catch (_) {
+    // Gone already (another hook removed it) or unreadable: retry normally.
+    return false;
+  }
+}
+
+/**
+ * Append to the log, creating it owner-only and tightening a log that an
+ * earlier version created readable by others.
+ */
+function appendLog(serialized) {
+  fs.appendFileSync(LOG_FILE, serialized, { encoding: 'utf-8', mode: LOG_FILE_MODE });
+  if (process.platform === 'win32') return;
+  try {
+    const info = fs.lstatSync(LOG_FILE);
+    if (info.isFile() && (info.mode & 0o077) !== 0) fs.chmodSync(LOG_FILE, LOG_FILE_MODE);
+  } catch (_) {
+    // Logging must still proceed
+  }
+}
+
+/**
+ * Name a shell command for the log by its program only. Arguments and leading
+ * VAR=value assignments are left out because they can carry tokens. A quoted
+ * or substituted assignment (`AUTH="Bearer x" cmd`) cannot be split on blanks
+ * safely, and a program word that is not a plain path is not trusted, so both
+ * are logged as `(command)`.
+ * @param {string} command
+ * @returns {string}
+ */
+function commandLogLabel(command) {
+  const words = String(command || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) {
+    if (/['"`$\\]/.test(words[index])) return '(command)';
+    index++;
+  }
+  const program = words[index];
+  if (!program || !/^[\w./-]+$/.test(program)) return '(command)';
+  const name = path.basename(program).slice(0, 40);
+  return index + 1 < words.length ? `${name} (arguments omitted)` : name;
+}
+
+function boundedTarget(target) {
+  const text = String(target || '');
+  return text.length > MAX_TARGET_CHARS ? `${text.slice(0, MAX_TARGET_CHARS)}…` : text;
+}
+
+/**
  * Ensure log directory exists
  */
 function ensureLogDir() {
   try {
     if (!fs.existsSync(LOG_DIR)) {
-      fs.mkdirSync(LOG_DIR, { recursive: true });
+      fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
     }
   } catch (_) {
     // Fail silently — never crash
@@ -103,7 +171,7 @@ function logHook(hookName, data) {
       hook: hookName,
       event: data.event || '',
       tool: data.tool || '',
-      target: data.target || '',
+      target: boundedTarget(data.target),
       note: data.note || '',
       dur: data.dur || 0,
       status: data.status || 'ok',
@@ -113,13 +181,13 @@ function logHook(hookName, data) {
 
     const serialized = JSON.stringify(entry) + '\n';
     const wroteWithLock = withLogLock(() => {
-      fs.appendFileSync(LOG_FILE, serialized, 'utf-8');
+      appendLog(serialized);
       rotateIfNeeded();
       return true;
     });
 
     if (wroteWithLock === null) {
-      fs.appendFileSync(LOG_FILE, serialized, 'utf-8');
+      appendLog(serialized);
     }
   } catch (_) {
     // Never crash — fail silently
@@ -167,8 +235,11 @@ function logHookCrash(hookName, error, data = {}) {
 }
 
 module.exports = {
+  LOCK_FILE,
+  LOCK_STALE_MS,
   LOG_FILE,
   resolveLogDir,
+  commandLogLabel,
   logHook,
   createHookTimer,
   logHookCrash

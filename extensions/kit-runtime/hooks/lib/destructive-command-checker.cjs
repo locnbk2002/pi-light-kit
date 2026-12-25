@@ -3,7 +3,7 @@
 /**
  * destructive-command-checker.cjs - Decide whether a shell command would
  * destroy a home directory, a filesystem or drive root, a system directory or
- * a whole disk, before it runs.
+ * a whole disk, or signal nearly every running process, before it runs.
  *
  * Commands are read as shell words, never as raw text, so a destructive
  * command that is only printed, searched for or quoted in a commit message
@@ -369,6 +369,13 @@ function splitPipelines(tokens, dialect) {
     if (token.type === 'op') {
       if (token.text === '\n') inComment = false;
       if (inComment) continue;
+      const last = command.words[command.words.length - 1];
+      if (/^[<>]/.test(token.text) && last && !last.quoted && /^\d+$/.test(last.text)) {
+        // `2>/dev/null` reaches the tokenizer as the word 2 and the operator >.
+        // The word may also be an argument written before a spaced redirect,
+        // so only rules that would read it as a pattern skip it.
+        command.words[command.words.length - 1] = { ...last, redirectFd: true };
+      }
       if (/^&?>>?$|^>\|$|^>&$/.test(token.text)) {
         redirect = 'write';
       } else if (/^</.test(token.text)) {
@@ -504,6 +511,171 @@ function readRemoveItem(args) {
   return { recurse, whatIf, targets };
 }
 
+// ─── Process termination ────────────────────────────────────────────────────
+
+// Short options of pkill/pgrep (BSD and procps) and killall (BSD and psmisc)
+// whose value is the next word or the rest of the bundle.
+const PKILL_VALUE_LETTERS = new Set(['d', 'D', 'F', 'g', 'G', 'j', 'M', 'N', 'O', 'P', 'r', 's', 't', 'u', 'U']);
+const PKILL_VALUE_LONG = /^--(?:delimiter|pgroup|group|parent|session|terminal|euid|uid|pidfile|runstates|older|ns|nslist|signal|cgroup|env)$/;
+const KILLALL_VALUE_LETTERS = new Set(['c', 'j', 'n', 'o', 's', 't', 'u', 'y', 'Z']);
+const KILLALL_VALUE_LONG = /^--(?:signal|user|older-than|younger-than|ns|context)$/;
+// Options that only pick processes by owner, which select everything the user runs.
+const OWNER_LETTERS = new Set(['u', 'U']);
+// Value options that change how matches are reported or signalled, not which processes match.
+const NOT_SELECTING = {
+  pkill: new Set(['d', 'D', 'M', 'N', 'O', 'r', '--delimiter', '--signal', '--ns', '--nslist', '--older', '--runstates']),
+  killall: new Set(['n', 'o', 's', 'y', 'Z', '--signal', '--ns', '--older-than', '--younger-than', '--context']),
+};
+const SIGNAL_WORD = /^-(?:\d+|(?:SIG)?[A-Z]{2,}[A-Z0-9+-]*)$/;
+
+const SAFE_KILL = 'stop only the process you started: its recorded PID (kill <pid>), or lsof -ti :PORT for '
+  + 'the port your own dev server listens on. If you match by name, put every option before one specific '
+  + 'pattern, for example pkill -f -P <your-pid> next-server';
+
+/**
+ * Read pkill, pgrep or killall words the way BSD/macOS reads them: options
+ * end at the first pattern, so an option-shaped word after it is one more
+ * pattern. Linux reads such a word as an option, so the same text means
+ * something much narrower there.
+ * @param {Array<object>} args
+ * @param {boolean} killall
+ * @returns {{options: Array<{letter: string, value: string|null}>, patterns: Array<object>, misplaced: object|null}}
+ */
+function readProcessMatch(args, killall) {
+  const valueLetters = killall ? KILLALL_VALUE_LETTERS : PKILL_VALUE_LETTERS;
+  const valueLong = killall ? KILLALL_VALUE_LONG : PKILL_VALUE_LONG;
+  const options = [];
+  const patterns = [];
+  let misplaced = null;
+  let ended = false;
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index];
+    const text = word.text;
+    const optionShaped = !word.quoted && text.startsWith('-') && text.length > 1;
+    // A redirect's fd number is skipped where it would be a pattern, but an
+    // option before it still takes it as its value (`pkill -P 1 >/dev/null`).
+    if (word.redirectFd) continue;
+    if (ended) {
+      // After `--` every platform reads each word as a pattern.
+      patterns.push(word);
+      continue;
+    }
+    if (patterns.length) {
+      if (optionShaped && !misplaced) misplaced = word;
+      patterns.push(word);
+      continue;
+    }
+    if (!optionShaped) {
+      patterns.push(word);
+      continue;
+    }
+    if (text === '--') {
+      ended = true;
+      continue;
+    }
+    if (SIGNAL_WORD.test(text) && (killall || index === 0)) continue;
+    if (text.startsWith('--')) {
+      const [long, attached] = text.split(/=(.*)/s);
+      const takes = valueLong.test(long);
+      const value = takes ? (attached !== undefined ? attached : args[++index]?.text ?? '') : null;
+      const letter = { '--parent': 'P', '--uid': 'U', '--euid': 'u', '--user': 'u' }[long] || long;
+      options.push({ letter, value });
+      continue;
+    }
+    const letters = text.slice(1);
+    for (let at = 0; at < letters.length; at++) {
+      const letter = letters[at];
+      if (valueLetters.has(letter)) {
+        const rest = letters.slice(at + 1);
+        options.push({ letter, value: rest || (args[++index]?.text ?? '') });
+        break;
+      }
+      options.push({ letter, value: null });
+    }
+  }
+  return { options, patterns, misplaced };
+}
+
+/**
+ * Whether a pattern matches almost every process name or command line.
+ * @param {object} word - The pattern
+ * @param {boolean} exact - The pattern must equal the whole name, so a short name is specific
+ * @returns {boolean}
+ */
+function broadPattern(word, exact) {
+  // The value of a variable or substitution is not known here. The tokenizer
+  // drops a substitution from the text and marks the word instead.
+  if (word.substituted || /\$[\w{(@*#?!-]|`/.test(word.text)) return false;
+  const trimmed = word.text.trim();
+  // `\w+` holds a letter but names nothing.
+  if (!/\p{L}/u.test(trimmed.replace(/\\[A-Za-z]/g, ''))) return true;
+  return !exact && trimmed.length < 3;
+}
+
+/**
+ * Check a pkill, killall, or `pgrep | xargs kill` command.
+ * @returns {object|null}
+ */
+function checkProcessMatch(name, args, source) {
+  const killall = name === 'killall';
+  const { options, patterns, misplaced } = readProcessMatch(args, killall);
+  if (misplaced) {
+    const first = patterns[0].text;
+    return block('process-kill-misplaced-option',
+      `It puts the option '${misplaced.text}' after the pattern '${first}'. macOS and BSD ${name} stop reading options at the first pattern, so '${misplaced.text}' and every word after it become more patterns, which can match unrelated apps and system processes`,
+      `${SAFE_KILL}.`, source);
+  }
+  const init = options.find(option => option.letter === 'P' && String(option.value).split(',').some(pid => /^\s*0*[01]\s*$/.test(pid)));
+  if (init) {
+    return block('process-kill-all', `It signals the children of PID ${init.value.trim()} (init or launchd), which are nearly every app and service running`,
+      `${SAFE_KILL}.`, source);
+  }
+  const has = (...letters) => options.some(option => letters.includes(option.letter));
+  // killall reads -v as verbose; pkill and pgrep select what does not match.
+  if (!killall && has('v', '--inverse')) {
+    return block('process-kill-all', 'It signals every process that does not match the pattern',
+      `${SAFE_KILL}.`, source);
+  }
+  // killall compares whole names unless told to read a regular expression.
+  const exact = killall ? !has('m', 'r', '--regexp') : has('x', '--exact');
+  for (const pattern of patterns) {
+    if (broadPattern(pattern, exact)) {
+      return block('process-kill-broad-pattern', `It signals every process whose name or command line matches '${pattern.text}', which matches almost every process`,
+        `${SAFE_KILL}.`, source);
+    }
+  }
+  const ignored = NOT_SELECTING[killall ? 'killall' : 'pkill'];
+  const selectors = options.filter(option => option.value !== null && !ignored.has(option.letter));
+  // The oldest or newest match is a single process.
+  const single = !killall && has('n', 'o', '--newest', '--oldest');
+  if (!single && !patterns.length && selectors.length && selectors.every(option => OWNER_LETTERS.has(option.letter))) {
+    return block('process-kill-all', 'It signals every process of a user, with no pattern to narrow it',
+      `${SAFE_KILL}.`, source);
+  }
+  return null;
+}
+
+/**
+ * Check `kill` for -1, which signals every process the user may signal.
+ * @returns {object|null}
+ */
+function checkKill(words, source) {
+  const args = words.filter(word => !word.redirectFd);
+  let index = 0;
+  const first = args[0]?.text;
+  // -l lists signal names and signal 0 only checks that a process exists.
+  if (first === '-l' || first === '-L' || first === '-0' || ((first === '-s' || first === '-n') && args[1]?.text === '0')) return null;
+  // A signal word is read as one only when a process operand follows it.
+  if ((first === '-s' || first === '-n') && args.length > 2) index = 2;
+  else if (first && /^-(?:s|n)\S+$|^-(?:\d+|(?:SIG)?[A-Za-z][A-Za-z0-9+-]*)$/.test(first) && args.length > 1 && first !== '--') index = 1;
+  if (args[index]?.text === '--') index++;
+  if (args.slice(index).some(word => word.text === '-1')) {
+    return block('process-kill-all', 'It signals PID -1, which is every process you may signal, including your apps and desktop',
+      `${SAFE_KILL}.`, source);
+  }
+  return null;
+}
+
 // ─── Rules ──────────────────────────────────────────────────────────────────
 
 function block(rule, what, next, command) {
@@ -633,7 +805,20 @@ function checkCommand(command, previous, context, depth, source) {
     return null;
   }
 
+  if (!powershell && (name === 'pkill' || name === 'killall')) return checkProcessMatch(name, args, source);
+  if (!powershell && name === 'kill') return checkKill(args, source);
+
   if (name === 'xargs' && previous) {
+    if (!powershell) {
+      let at = 0;
+      while (at < args.length && args[at].text.startsWith('-')) at += wrapperOptionTakesNext('xargs', args[at].text) ? 2 : 1;
+      const feeder = previous.words.slice(commandIndex(previous.words));
+      const runs = args.slice(at);
+      const runsName = runs[commandIndex(runs)];
+      if (runsName && commandName(runsName.text) === 'kill' && commandName(feeder[0]?.text || '') === 'pgrep') {
+        return checkProcessMatch('pgrep', feeder.slice(1), source);
+      }
+    }
     const runs = args.find(word => !word.text.startsWith('-'));
     if (runs && commandName(runs.text) === 'rm') {
       const feeder = previous.words.slice(commandIndex(previous.words));
