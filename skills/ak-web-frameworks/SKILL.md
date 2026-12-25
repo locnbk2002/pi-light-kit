@@ -72,7 +72,7 @@ Python utilities in `scripts/` directory:
 Usage examples:
 ```bash
 # Initialize new Next.js app with TypeScript and recommended setup
-python scripts/nextjs_init.py --name my-app --typescript --app-router
+python scripts/nextjs_init.py my-app
 
 # Migrate existing monorepo to Turborepo with dry-run
 python scripts/turborepo_migrate.py --path ./my-monorepo --dry-run

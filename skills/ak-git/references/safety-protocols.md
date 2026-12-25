@@ -6,13 +6,16 @@ A keyword match alone is not a secret (see `workflow-commit.md`). Detect value-s
 credentials and block only those.
 
 ### Scan Command
-Prefer an installed scanner on the staged diff with values redacted, for example
-`gitleaks protect --staged --redact`. Otherwise scan the staged files:
+Prefer a redacting scanner on the selected staged diff. With the entire index authorized,
+`gitleaks protect --staged --redact` scans that index. For the fallback below, set the
+shell positional arguments to the reviewed root-relative paths (including both sides
+of any rename). Scan changed, non-deleted entries in that selection:
 ```bash
-git diff --cached --name-only -z --diff-filter=ACMR \
-  | xargs -0 git grep --cached -nE '(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(proj-|live_|test_)?[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@)' -- \
+git --literal-pathspecs diff --cached --name-only -z --diff-filter=ACMR -- "$@" \
+  | xargs -0 git --literal-pathspecs grep --cached -nE '(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(proj-|live_|test_)?[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@)' -- \
   | cut -d: -f1,2
 ```
+When the selected change only deletes files, skip the file scan because it adds no bytes.
 `cut` keeps only `file:line`, so no matched value is echoed; never print one.
 
 ### Value Shapes to Detect

@@ -8,7 +8,7 @@ license: Proprietary
 argument-hint: "[query or schema task]"
 metadata:
   author: agentkit
-  version: "1.0.2"
+  version: "1.0.3"
 ---
 
 # Databases Skill
@@ -80,15 +80,17 @@ Database utility scripts in `scripts/`:
 - **db_performance_check.py** - Analyze slow queries and recommend indexes
 
 ```bash
-# Generate migration
-python scripts/db_migrate.py --db mongodb --generate "add_user_index"
+# Preview the migration file
+python scripts/db_migrate.py --db mongodb generate add_user_index --dry-run
 
-# Run backup
-python scripts/db_backup.py --db postgres --output /backups/
+# Back up the database named by the configured connection
+python scripts/db_backup.py --db postgres --backup-dir ./backups backup --uri "$DATABASE_URL" --database "$PGDATABASE"
 
-# Check performance
-python scripts/db_performance_check.py --db mongodb --threshold 100ms
+# Check performance (threshold in milliseconds)
+python scripts/db_performance_check.py --db mongodb --uri "$MONGODB_URI" --threshold 100
 ```
+
+The migration helper supports PostgreSQL rollback when the migration contains reviewed inverse SQL. For MongoDB, supply a reviewed inverse migration and preserve the original history record.
 
 ## Best Practices
 

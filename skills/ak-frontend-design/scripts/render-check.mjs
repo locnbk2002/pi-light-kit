@@ -7,6 +7,7 @@
 // over a GUI browser so batches do not flash a Dock icon (no Playwright dependency: only its browser cache is read).
 //
 // Usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--verbose]
+// AK_RENDER_CHECK_LAUNCH_TIMEOUT_MS overrides how long the browser gets to start (default 20000).
 // Exit codes: 0 no errors found, 1 errors found, 2 could not run.
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -122,23 +123,67 @@ export function findBrowser({ env = process.env, platform = process.platform, ar
   return { path: null, source: '', warning };
 }
 
-function launch(browserPath, profileDir) {
+// Stops a browser this script spawned and waits for it to exit: SIGTERM first, SIGKILL if it is
+// still running after graceMs. A live child would keep this process waiting on its stderr pipe and
+// survive as an orphan holding the temporary profile.
+export async function stopBrowser(proc, { graceMs = 2000 } = {}) {
+  try { await stopProcess(proc, graceMs); } finally {
+    // A wrapper that started the browser without exec dies alone; its child would keep the pipe open.
+    proc.stderr?.destroy();
+  }
+}
+
+async function stopProcess(proc, graceMs) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise((r) => proc.once('exit', () => r(true)));
+  // The grace timer is cleared once the browser exits so it does not hold this process open.
+  const exitWithin = async (ms) => {
+    let timer;
+    const expired = new Promise((r) => { timer = setTimeout(() => r(false), ms); });
+    try { return await Promise.race([exited, expired]); } finally { clearTimeout(timer); }
+  };
+  proc.kill();
+  if (await exitWithin(graceMs)) return;
+  proc.kill('SIGKILL');
+  await exitWithin(graceMs);
+}
+
+function launchTimeoutMs(env = process.env) {
+  const value = Number(env.AK_RENDER_CHECK_LAUNCH_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : 20000;
+}
+
+// Starts the browser and resolves once it prints its DevTools endpoint. When that never happens
+// within timeoutMs, the browser is stopped before the promise rejects, so the caller, which has
+// no process handle yet, is not left with a running child.
+export function launch(browserPath, profileDir, { timeoutMs = launchTimeoutMs() } = {}) {
   const proc = spawn(browserPath, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   return new Promise((ok, fail) => {
     let buf = '';
-    const timer = setTimeout(() => fail(new Error('browser did not expose a DevTools endpoint within 20s')), 20000);
+    let settled = false;
+    const settle = (fn, value) => { if (!settled) { settled = true; clearTimeout(timer); fn(value); } };
+    const timer = setTimeout(() => {
+      settled = true;
+      stopBrowser(proc).then(() => fail(new Error(`browser did not expose a DevTools endpoint within ${timeoutMs / 1000}s`)));
+    }, timeoutMs);
     proc.stderr.on('data', (d) => {
+      if (settled) return;
       buf += d;
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) { clearTimeout(timer); ok({ proc, wsUrl: m[1] }); }
+      if (m) settle(ok, { proc, wsUrl: m[1] });
     });
-    proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`browser exited early (code ${code})`)); });
+    proc.on('exit', (code) => {
+      if (settled) return;
+      settle(fail, new Error(`browser exited early (code ${code})`));
+      // A wrapper that left a browser in the background would keep the pipe, and this process, open.
+      proc.stderr.destroy();
+    });
     // A spawn failure (EACCES, ENOENT) emits 'error' and no 'exit'; reject so main's
     // cleanup runs and the run ends with exit code 2.
-    proc.on('error', (err) => { clearTimeout(timer); fail(err); });
+    proc.on('error', (err) => settle(fail, err));
   });
 }
 
@@ -397,9 +442,8 @@ async function main() {
     console.error(`render-check failed: ${e.message}`);
     process.exitCode = 2;
   } finally {
-    if (proc && proc.exitCode === null) proc.kill();
-    await sleep(300);
-    try { rmSync(profile, { recursive: true, force: true }); } catch { /* browser may still hold files */ }
+    if (proc) await stopBrowser(proc);
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* browser may still hold files */ }
   }
   if (!results.length) return;
 

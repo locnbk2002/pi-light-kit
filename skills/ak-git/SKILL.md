@@ -7,7 +7,7 @@ keywords: [git, commits, staging, PR, merge, merge-pr, stack, stacked-prs, ci]
 argument-hint: "cm|cp|pr|merge|merge-pr|stack [args]"
 metadata:
   author: agentkit
-  version: "1.2.3"
+  version: "1.2.4"
 ---
 
 # Git Operations
@@ -69,26 +69,18 @@ only for an actual context/budget problem.
 
 ## Core Workflow
 
-### Step 1: Stage + Analyze
-```bash
-git status --short
-git diff -- <authorized-paths>
-git add -- <authorized-paths>
-git diff --cached --stat
-git diff --cached --name-only --no-renames
-```
+### Step 1: Select the staged changes
+
+Follow `references/workflow-commit.md` for `cm` and the commit part of `cp`.
+Inspect both the index and the worktree. Stage only the requested changes and
+preserve any existing hunk selection. Review the staged diff for the exact
+paths in the intended commit.
 
 ### Step 2: Security Check
-Scan the staged diff for value-shaped secrets, not bare keywords. Prefer an installed
-scanner (for example `gitleaks protect --staged --redact`); otherwise scan the staged files:
-```bash
-git diff --cached --name-only -z --diff-filter=ACMR \
-  | xargs -0 git grep --cached -nE '(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(proj-|live_|test_)?[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@)' -- \
-  | cut -d: -f1,2
-```
-Check each hit's context once. A keyword such as `token` or `password` alone is not a secret.
-**Only a real credential blocks the commit:** report `file:line` with the value redacted and
-suggest `.gitignore` or a secret store. See `references/safety-protocols.md`.
+
+Scan that selection for value-shaped secrets using `references/safety-protocols.md`.
+A keyword alone does not establish a credential. For a real credential, stop
+and report its file and line with the value redacted.
 
 ### Step 3: Split Decision
 
@@ -106,9 +98,10 @@ suggest `.gitignore` or a secret store. See `references/safety-protocols.md`.
 - Same type/scope, FILES ≤ 3, LINES ≤ 50
 
 ### Step 4: Commit
-```bash
-git commit -m "type(scope): description"
-```
+
+The scoped helper runs with POSIX sh and Git 2.23+ on Linux and macOS, or
+Git Bash on Windows. Use `references/workflow-commit.md`. Verify the
+committed diff, remaining staged changes and unstaged work before any push.
 
 ## Output Format
 ```

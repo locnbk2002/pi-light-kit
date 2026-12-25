@@ -1,10 +1,27 @@
 # Commit workflow
 
-Perform a simple commit directly; use a git specialist only when it adds useful isolation or handles a complex history change.
+1. From the repository root, inspect `git status --short`, `git diff --cached` and
+   `git diff`. Identify the authorized paths **and hunks**. If a selected path is
+   already partially staged, preserve the existing split. Stage new whole files
+   with `git add -- <paths>` or selected hunks with `git add -p -- <paths>` as
+   appropriate. An unrelated staged hunk in the same path requires a separate
+   selection in an isolated worktree; never reset or restage the user's index to
+   manufacture a clean scope.
+2. Review `git --literal-pathspecs diff --cached -- <paths>` and scan those
+   staged changes using `safety-protocols.md`. Run the project's required checks
+   and group commits by coherent behavior. Include both paths of a rename.
+3. If the **whole index** is authorized for this commit, `git commit -m "<message>"`
+   uses the staged contents and preserves unstaged edits. If other paths are
+   already staged, use the installed skill's script from the repository root:
 
-1. Inspect `git status --short`, the worktree diff and already-staged diff. Identify which paths belong to the authorized change; preserve unrelated staged work.
-2. Review those paths for real credentials, private material, generated noise and unintended behavior. A keyword match alone is not a secret. If a real secret is present, stop the commit and report its location with the value redacted.
-3. Stage the specific authorized paths with `git add -- <paths>`, then inspect `git diff --cached`. Do not use blanket staging or reset another contributor's index changes.
-4. Group commits by coherent behavior and repository conventions, not file-count thresholds. Documentation uses `docs` where appropriate; agent configuration paths have no special type restriction. Reference related issues when the repository requires it.
-5. Run required checks and commit with `git commit -m "type(scope): description"`. Verify the resulting commit and remaining status. Never bypass hooks.
-6. Push only when requested, using the repository's permitted branch and ordinary push. Report the actual command result.
+   ```sh
+   sh "<ak-git-dir>/scripts/commit-staged.sh" "<message>" "path one" "path two"
+   ```
+
+   The helper commits the selected paths from the index, preserving unrelated
+   staged paths and unstaged hunks. It runs normal Git commit hooks. Plain
+   `git commit --only -- <paths>` reads worktree contents, including unstaged
+   hunks, so it is unsuitable for this operation.
+4. Check `git show --stat HEAD`, `git diff --cached` and `git diff`. If a hook
+   reformatted files, inspect what was committed and the remaining diffs before
+   reporting. Push only when the user requested a push.

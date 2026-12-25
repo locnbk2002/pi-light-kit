@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -68,7 +69,6 @@ class MigrationManager:
         self.db_type = db_type.lower()
         self.connection_string = connection_string
         self.migrations_dir = Path(migrations_dir)
-        self.migrations_dir.mkdir(exist_ok=True)
 
         self.client = None
         self.db = None
@@ -145,7 +145,7 @@ class MigrationManager:
             Migration object if successful, None otherwise
         """
         timestamp = datetime.now()
-        migration_id = timestamp.strftime("%Y%m%d%H%M%S")
+        migration_id = f"{timestamp:%Y%m%d%H%M%S%f}-{uuid.uuid4().hex}"
         filename = f"{migration_id}_{name}.json"
         filepath = self.migrations_dir / filename
 
@@ -185,7 +185,8 @@ class MigrationManager:
             return migration
 
         try:
-            with open(filepath, "w") as f:
+            self.migrations_dir.mkdir(parents=True, exist_ok=True)
+            with open(filepath, "x") as f:
                 json.dump(migration_data, f, indent=2)
             print(f"Created migration: {filepath}")
             return migration
@@ -203,17 +204,14 @@ class MigrationManager:
         # Get applied migrations
         applied_ids = set()
 
-        try:
-            if self.db_type == "mongodb":
-                applied_ids = {
-                    doc["id"] for doc in self.db.migrations.find({}, {"id": 1})
-                }
-            elif self.db_type == "postgres":
-                with self.conn.cursor() as cur:
+        if self.db_type == "mongodb":
+            applied_ids = {doc["id"] for doc in self.db.migrations.find({}, {"id": 1})}
+        elif self.db_type == "postgres":
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('migrations')")
+                if cur.fetchone()[0] is not None:
                     cur.execute("SELECT id FROM migrations")
                     applied_ids = {row[0] for row in cur.fetchall()}
-        except Exception as e:
-            print(f"Error reading applied migrations: {e}")
 
         # Get all migration files
         pending = []
@@ -234,7 +232,7 @@ class MigrationManager:
                     )
                     pending.append(migration)
             except Exception as e:
-                print(f"Error reading {filepath}: {e}")
+                raise ValueError(f"Invalid migration file: {filepath.name}") from e
 
         return pending
 
@@ -323,19 +321,28 @@ class MigrationManager:
 
             print(f"Rolling back: {migration_id} - {data['name']}")
 
+            if self.db_type == "mongodb":
+                print("MongoDB rollback needs a reviewed inverse migration; history was preserved.")
+                return False
+
+            down_sql = data.get("down_sql")
+            if not down_sql or not any(line.strip() and not line.lstrip().startswith("--")
+                                       for line in down_sql.splitlines()):
+                print("No rollback SQL defined; history was preserved.")
+                return False
             if dry_run:
-                if self.db_type == "postgres":
-                    print("SQL to execute:")
-                    print(data.get("down_sql", "-- No rollback defined"))
+                print("SQL to execute:")
+                print(down_sql)
                 return True
 
-            if self.db_type == "postgres" and data.get("down_sql"):
-                with self.conn.cursor() as cur:
-                    cur.execute(data["down_sql"])
-                    cur.execute("DELETE FROM migrations WHERE id = %s", (migration_id,))
-                self.conn.commit()
-            elif self.db_type == "mongodb":
-                self.db.migrations.delete_one({"id": migration_id})
+            with self.conn.cursor() as cur:
+                cur.execute("DELETE FROM migrations WHERE id = %s RETURNING id", (migration_id,))
+                if cur.fetchone() is None:
+                    self.conn.rollback()
+                    print(f"Migration is not applied: {migration_id}")
+                    return False
+                cur.execute(down_sql)
+            self.conn.commit()
 
             print(f"✓ Rolled back: {migration_id}")
             return True
@@ -397,7 +404,8 @@ def main():
         sys.exit(1)
 
     try:
-        manager._ensure_migrations_table()
+        if args.command == "apply" and not args.dry_run:
+            manager._ensure_migrations_table()
 
         if args.command == "status":
             pending = manager.get_pending_migrations()
@@ -418,6 +426,9 @@ def main():
             if not manager.rollback_migration(args.id, args.dry_run):
                 sys.exit(1)
 
+    except Exception as e:
+        print(f"Migration command failed: {e}", file=sys.stderr)
+        sys.exit(1)
     finally:
         manager.disconnect()
 

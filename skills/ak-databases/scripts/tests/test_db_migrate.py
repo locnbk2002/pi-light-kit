@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from db_migrate import Migration, MigrationManager
+from db_migrate import Migration, MigrationManager, main
 
 
 @pytest.fixture
@@ -134,6 +135,15 @@ class TestMigrationManager:
             data = json.load(f)
             assert data["name"] == "test_migration"
             assert data["database_type"] == "mongodb"
+
+    def test_same_timestamp_uses_distinct_migration_ids(self, temp_migrations_dir):
+        manager = MigrationManager("postgres", "", temp_migrations_dir)
+        with patch("db_migrate.datetime") as clock:
+            clock.now.return_value = datetime(2025, 1, 1)
+            first = manager.generate_migration("first")
+            second = manager.generate_migration("second")
+        assert first.id != second.id
+        assert len(list(Path(temp_migrations_dir).glob("*.json"))) == 2
 
     def test_generate_migration_dry_run(self, temp_migrations_dir):
         """Test migration generation in dry-run mode."""
@@ -287,6 +297,60 @@ def test_migration_sorting(temp_migrations_dir):
         assert pending[0].id == "20250101120000"
         assert pending[1].id == "20250101120001"
         assert pending[2].id == "20250101120002"
+
+
+@pytest.mark.parametrize("arguments", [["status"], ["apply", "--dry-run"]])
+@pytest.mark.parametrize("tracking_table", [None, "migrations"])
+def test_postgres_preview_is_read_only(arguments, tracking_table, tmp_path, monkeypatch,
+                                       mock_postgres_conn):
+    conn, cursor = mock_postgres_conn
+    cursor.fetchone.return_value = (tracking_table,)
+    def connect(manager):
+        manager.conn = conn
+        return True
+    monkeypatch.setattr(MigrationManager, "connect", connect)
+    migration_root = tmp_path / "absent"
+    monkeypatch.setattr(sys, "argv", ["db_migrate", "--db", "postgres", "--uri", "fixture",
+                                     "--migrations-dir", str(migration_root), *arguments])
+    main()
+    statements = [args.args[0] for args in cursor.execute.call_args_list]
+    expected = ["SELECT to_regclass('migrations')"]
+    if tracking_table:
+        expected.append("SELECT id FROM migrations")
+    assert statements == expected
+    conn.commit.assert_not_called()
+    assert not migration_root.exists()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_mongo_rollback_preserves_history(temp_migrations_dir, dry_run):
+    manager = MigrationManager("mongodb", "", temp_migrations_dir)
+    migration = manager.generate_migration("add_index")
+    manager.db = MagicMock()
+    assert not manager.rollback_migration(migration.id, dry_run)
+    manager.db.migrations.delete_one.assert_not_called()
+
+
+def test_skill_cli_examples(tmp_path, monkeypatch):
+    import db_backup
+    import db_performance_check
+
+    skill_file = Path(__file__).resolve().parents[2] / "SKILL.md"
+    commands = [shlex.split(line)[1:] for line in skill_file.read_text().splitlines()
+                if line.startswith("python scripts/db_")]
+    assert len(commands) == 3
+    monkeypatch.chdir(tmp_path)
+    entries = {"db_migrate.py": main, "db_backup.py": db_backup.main,
+               "db_performance_check.py": db_performance_check.main}
+    with patch.object(db_backup.BackupManager, "create_backup") as backup, \
+            patch.object(db_performance_check, "PerformanceAnalyzer") as analyzer:
+        for command in commands:
+            monkeypatch.setattr(sys, "argv", command)
+            with pytest.raises(SystemExit) as exit_status:
+                entries[Path(command[0]).name]()
+            assert exit_status.value.code == 0
+        backup.assert_called_once_with("$DATABASE_URL", "$PGDATABASE", compress=True, verify=True)
+        analyzer.assert_called_once_with("mongodb", "$MONGODB_URI", 100)
 
 
 if __name__ == "__main__":

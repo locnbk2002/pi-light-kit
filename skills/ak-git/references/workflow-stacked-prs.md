@@ -34,6 +34,8 @@ gh stack init feat-a feat-b -b main # explicit branches, trunk = main
 ```
 
 ### 2. Add a layer
+Use the stage-all form below only when every staged and unstaged change belongs to this layer. For a mixed worktree, use the scoped commit procedure in `workflow-commit.md` and adopt the prepared branch through the installed extension’s supported workflow.
+
 ```bash
 gh stack add -A -m "feat(scope): layer summary"   # stage all, commit, branch on top
 ```

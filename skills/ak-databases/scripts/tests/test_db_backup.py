@@ -1,5 +1,6 @@
 """Tests for db_backup.py"""
 
+import shutil
 import json
 import sys
 from datetime import datetime
@@ -107,6 +108,52 @@ class TestBackupManager:
         assert backup_info is not None
         assert backup_info.database_type == "postgres"
         assert backup_info.database_name == "testdb"
+
+    @pytest.mark.parametrize("dump_exit,gzip_exit", [(0, 0), (1, 0), (0, 1)])
+    def test_compressed_postgres_backup_checks_both_processes(self, temp_backup_dir, dump_exit, gzip_exit):
+        manager = BackupManager("postgres", temp_backup_dir)
+        earlier = Path(temp_backup_dir) / "postgres_example_fixed.sql.gz"
+        earlier.write_bytes(b"earlier complete backup")
+        dump = MagicMock()
+        dump.__enter__.return_value = dump
+        dump.wait.return_value = dump_exit
+        def compress(args, stdin, stdout):
+            stdout.write(b"new compressed fixture")
+            return Mock(returncode=gzip_exit)
+        with patch("subprocess.Popen", return_value=dump), patch("subprocess.run", side_effect=compress):
+            result = manager._backup_postgres("fixture", "example", "fixed", compress=True, verify=True)
+        dump.wait.assert_called_once_with()
+        assert earlier.read_bytes() == b"earlier complete backup"
+        assert not list(Path(temp_backup_dir).glob(".pg-backup-*"))
+        if dump_exit == 0 and gzip_exit == 0:
+            assert result.filename != earlier.name
+            assert (Path(temp_backup_dir) / result.filename).read_bytes() == b"new compressed fixture"
+        else:
+            assert result is None
+            assert list(Path(temp_backup_dir).iterdir()) == [earlier]
+
+    @pytest.mark.parametrize("copy_fails", [False, True])
+    def test_postgres_backup_without_hard_links(self, temp_backup_dir, copy_fails):
+        manager = BackupManager("postgres", temp_backup_dir)
+        earlier = Path(temp_backup_dir) / "postgres_example_fixed.sql"
+        earlier.write_bytes(b"earlier complete backup")
+
+        def dump(cmd, stdout, stderr):
+            stdout.write(b"new dump")
+            return Mock(returncode=0)
+
+        copy_error = OSError("disk full") if copy_fails else None
+        real_copy = shutil.copyfileobj
+        with patch("subprocess.run", side_effect=dump), \
+                patch("db_backup.os.link", side_effect=PermissionError("not supported")), \
+                patch("db_backup.shutil.copyfileobj", side_effect=copy_error or real_copy):
+            result = manager._backup_postgres("fixture", "example", "fixed", compress=False, verify=False)
+        assert earlier.read_bytes() == b"earlier complete backup"
+        if copy_fails:
+            assert result is None
+            assert list(Path(temp_backup_dir).iterdir()) == [earlier]
+        else:
+            assert (Path(temp_backup_dir) / result.filename).read_bytes() == b"new dump"
 
     def test_backup_postgres_no_database(self, temp_backup_dir):
         """Test PostgreSQL backup without database name."""

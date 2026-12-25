@@ -67,11 +67,12 @@ function parseSuite(suite, source) {
   for (const spec of suite.specs || []) {
     for (const test of spec.tests || []) {
       summary.total++;
-      suiteSummary[test.status === 'expected' ? 'passed' : test.status]++;
 
       if (test.status === 'expected') {
+        suiteSummary.passed++;
         summary.passed++;
       } else if (test.status === 'unexpected') {
+        suiteSummary.failed++;
         summary.failed++;
         summary.failures.push({
           name: `${suite.title} > ${spec.title}`,
@@ -79,8 +80,10 @@ function parseSuite(suite, source) {
           error: test.results?.[0]?.error?.message || 'Unknown error',
         });
       } else if (test.status === 'skipped') {
+        suiteSummary.skipped++;
         summary.skipped++;
       } else if (test.status === 'flaky') {
+        suiteSummary.passed++;
         summary.flaky++;
         summary.passed++; // Flaky tests that eventually passed
       }

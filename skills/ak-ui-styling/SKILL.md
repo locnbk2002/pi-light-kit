@@ -168,9 +168,9 @@ python scripts/shadcn_add.py button card dialog
 ```
 
 ### tailwind_config_gen.py
-Generate tailwind.config.js with custom theme:
+Preview a custom theme. To create a new config, choose an unused path with `--output`; merge changes to an existing theme in its source file.
 ```bash
-python scripts/tailwind_config_gen.py --colors brand:blue --fonts display:Inter
+python scripts/tailwind_config_gen.py --colors brand:blue --fonts display:Inter --validate-only
 ```
 
 ## Best Practices
