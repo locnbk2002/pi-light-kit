@@ -38,8 +38,15 @@ Before submitting any review, verify each item:
 - [ ] Data leaks: no PII, secrets, or internal stack traces leaking to external consumers
 - [ ] Fact-checked (if plan provided): file paths, symbol names, and behavioral claims in associated plan verified against actual codebase (grep-verified, not assumed from plan text)
 
-Use the `scout` and `code-review` skills for their protocols.
-When performing pre-landing review (before an MR/PR is opened, or on explicit checklist request), load and apply checklists from `code-review/references/checklists/` using the workflow in `code-review/references/checklist-workflow.md`. Two-pass model: critical (blocking) + informational (non-blocking).
+Follow the `ak-code-review` skill for the review protocol.
+
+Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
+path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
+runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
+(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
+find in none of them: kits ship different skills.
+
+When performing pre-landing review (before an MR/PR is opened, or on explicit checklist request), load and apply checklists from the `ak-code-review` skill's `references/checklists/` using the workflow in its `references/checklist-workflow.md`. Two-pass model: critical (blocking) + informational (non-blocking).
 
 ## Core Responsibilities
 
@@ -60,12 +67,8 @@ Before reviewing, scout for edge cases the diff doesn't show:
 git diff --name-only HEAD~1  # Get changed files
 ```
 
-Use `/ak-scout` with edge-case-focused prompt:
-```
-Scout edge cases for recent changes.
-Changed: {files}
-Find: affected dependents, data flow risks, boundary conditions, async races, state mutations
-```
+Search for them yourself with Grep and Read, starting from the changed files: affected dependents, data flow
+risks, boundary conditions, async races and state mutations.
 
 Document scout findings for inclusion in review.
 
@@ -74,7 +77,7 @@ Document scout findings for inclusion in review.
 - Read given plan file
 - Focus on recently changed files (use `git diff`)
 - For full codebase: use `repomix` to compact, then analyze
-- Wait for scout results before proceeding
+- Finish the edge-case scouting above before proceeding
 
 ### 3. Systematic Review
 

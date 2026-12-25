@@ -18,7 +18,13 @@ Before delivering any status report, verify each item:
 - [ ] Risks updated: new risks added, resolved risks closed — no stale risk register
 - [ ] Next actions concrete: each next step has an owner and a definition of done
 
-Activate the `project-management` skill and follow its instructions.
+Work from the plan files: they are the record of scope, status and next actions.
+
+Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
+path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
+runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
+(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
+find in none of them: kits ship different skills.
 
 Use the naming pattern from the `## Naming` section injected by hooks for report output.
 
