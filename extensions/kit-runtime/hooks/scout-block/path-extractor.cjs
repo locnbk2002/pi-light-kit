@@ -1671,20 +1671,42 @@ function* printedTexts(lists) {
   }
 }
 
+// Printed words the guard classifies one by one.
+const MAX_LITERAL_WORDS = 256;
+
+/**
+ * A word with each literal echo or printf substitution's output in its
+ * place. Null when there is none, or the copies would be too large.
+ * @param {{ text: string, literal?: Array<{at: number, words: string[]}> }} word
+ * @returns {(string[]|null)}
+ */
+function literalPrints(word) {
+  // Beside another substitution the word is more than this one's output.
+  if (!word.literal || word.printed.length !== 1) return null;
+  const count = word.literal.reduce((sum, entry) => sum + entry.words.length, 0);
+  if (count > MAX_LITERAL_WORDS || count * word.text.length > MAX_BRACE_TEXT) return null;
+  return word.literal.flatMap(({ at, words }) => words.map(
+    printed => word.text.slice(0, at) + printed + word.text.slice(at)));
+}
+
 /**
  * The words a word may stand for beyond its text: its brace expansion, and
  * for each unquoted substitution in it, the word with each of the body's
  * words in the substitution's place (`cat $(echo node_modules)` may read
- * `node_modules`). Null when there are none.
+ * `node_modules`). `braceWords` holds the brace expansion alone.
  * @param {{ text: string, braceText: string, braceOpen: boolean, printed: (Array<{at: number, words: string[]}>|null) }} word
  * @param {{ tooMany: boolean }} context
- * @returns {(string[]|null)}
+ * @returns {{ alternatives: (string[]|null), braceWords: (string[]|null) }}
  */
 function wordAlternatives(word, context) {
   const alternatives = [];
+  let braceWords = null;
   if (word.braceOpen && word.braceText.includes(BRACE_MARKERS[','])) {
     const expanded = braceExpansionWords(word.braceText, context);
-    if (expanded.length !== 1 || expanded[0] !== word.text) for (const text of expanded) alternatives.push(text);
+    if (expanded.length !== 1 || expanded[0] !== word.text) {
+      for (const text of expanded) alternatives.push(text);
+      braceWords = expanded;
+    }
   }
   if (word.printed) {
     // Each printed word is charged to the command's word budget; a word long
@@ -1698,7 +1720,7 @@ function wordAlternatives(word, context) {
       }
     }
   }
-  return alternatives.length ? alternatives : null;
+  return { alternatives: alternatives.length ? alternatives : null, braceWords };
 }
 
 /**
@@ -1763,9 +1785,13 @@ function tokenizeShell(command, powershell) {
         const extra = word.mixes.filter(text => !word.readings.includes(text));
         if (extra.length) token.readings = word.readings.concat(extra);
       }
-      const alternatives = wordAlternatives(word, readingContext);
+      const { alternatives, braceWords } = wordAlternatives(word, readingContext);
       if (alternatives) token.alternatives = alternatives;
+      // Brace expansion alone: the words the shell itself passes on.
+      if (braceWords) token.braceWords = braceWords;
       if (word.echoed) token.echoed = true;
+      const echoWords = literalPrints(word);
+      if (echoWords) token.echoWords = echoWords;
       if (word.continues) token.continues = true;
       // Read only by the extra command-name reading (extractFromCommand's
       // extraReading): where a command substitution sits in the word, and
@@ -1849,6 +1875,8 @@ function tokenizeShell(command, powershell) {
     const texts = echoedTexts(body);
     if (texts.length === 1 && !/\s/.test(texts[0])) current.echoed = true;
     (current.printed ||= []).push({ at: current.text.length, words: printedWords(body) });
+    // Unquoted output is split at blanks.
+    noteLiteral(current, body, texts.flatMap(text => text.split(/\s+/).filter(Boolean)));
   };
   // A double-quoted substitution prints one word, blanks included. Only the
   // text of an echo or printf is known (`cat "$(echo node_modules/x)"`).
@@ -1858,6 +1886,14 @@ function tokenizeShell(command, powershell) {
     const current = begin();
     current.echoed = true;
     (current.printed ||= []).push({ at: current.text.length, words: texts });
+    noteLiteral(current, body, texts);
+  };
+  // Printed text the checker knows exactly: nothing in it expands further.
+  // A redirect may send the text elsewhere, and a quoted `~` stays a `~`.
+  const noteLiteral = (current, body, texts) => {
+    if (/[<>]|['"]~/.test(body)) return;
+    const words = texts.filter(text => !text.includes('$'));
+    if (words.length) (current.literal ||= []).push({ at: current.text.length, words });
   };
   // At an unquoted or double-quoted `$` at `at`: a parameter expansion there
   // adds its value under each reading, its blanks splitting the word only

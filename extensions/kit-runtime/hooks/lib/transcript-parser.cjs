@@ -7,7 +7,6 @@
  */
 
 const fs = require('fs');
-const readline = require('readline');
 
 // `subagent` is the Pi delegation tool (pi-light); Agent/Task are Claude Code's.
 const SUBAGENT_SPAWN_TOOL_NAMES = new Set(['Agent', 'Task', 'subagent']);
@@ -80,6 +79,24 @@ function extractTaskIdFromValue(value) {
 }
 
 /**
+ * Read a text stream line by line. Only "\n" ends a line, and a "\r" right before it is dropped.
+ * Not readline: from Node 24 on it also ends a line at U+2028 and U+2029, which JSON allows
+ * unescaped inside a string.
+ * @param {AsyncIterable<string>} stream
+ * @returns {AsyncGenerator<string>}
+ */
+async function* readLines(stream) {
+  let pending = '';
+  for await (const chunk of stream) {
+    const lines = chunk.split('\n');
+    lines[0] = pending + lines[0];
+    pending = lines.pop();
+    for (const line of lines) yield line.endsWith('\r') ? line.slice(0, -1) : line;
+  }
+  if (pending) yield pending;
+}
+
+/**
  * Parse transcript JSONL file
  * @param {string} transcriptPath - Path to transcript file
  * @param {{start?: number, end?: number, maxLines?: number, deadline?: number}} [options]
@@ -107,16 +124,13 @@ async function parseTranscript(transcriptPath, options = {}) {
 
   try {
     const fileStream = fs.createReadStream(transcriptPath, {
+      encoding: 'utf8',
       start: Number.isSafeInteger(options.start) && options.start > 0 ? options.start : undefined,
       end: Number.isSafeInteger(options.end) && options.end >= 0 ? options.end : undefined
     });
-    const rl = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity
-    });
 
     let lineCount = 0;
-    for await (const line of rl) {
+    for await (const line of readLines(fileStream)) {
       lineCount += 1;
       if (Number.isSafeInteger(options.maxLines) && lineCount > options.maxLines) break;
       if (Number.isFinite(options.deadline) && Date.now() > options.deadline) break;
@@ -151,6 +165,11 @@ async function parseTranscript(transcriptPath, options = {}) {
  * @param {Object} result - Result object
  */
 function processEntry(entry, toolMap, agentMap, latestTodos, result) {
+  // Claude Code also logs each message it sends to the model, on an api-request-blob line without
+  // a timestamp. Its calls and results have assistant and user lines of their own, so reading it
+  // would add tasks twice, restart finished agents and date old activity to now.
+  if (entry.type === 'api-request-blob') return;
+
   const parsedTimestamp = entry.timestamp ? new Date(entry.timestamp) : new Date();
   const timestamp = Number.isNaN(parsedTimestamp.getTime()) ? new Date() : parsedTimestamp;
   const timestampIso = timestamp.toISOString();
