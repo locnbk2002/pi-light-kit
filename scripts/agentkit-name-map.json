@@ -1,5 +1,16 @@
 {
-  "$comment": "AgentKit skills pi-light-kit does not ship. replace: backticked `name` -> text (applied by rewrite-nonshipped-refs.mjs after each sync). remove: no automatic replacement; the cross-reference guard flags any mention for a hand edit. droppedPaths: upstream files the kit deliberately does not carry; the sync skips them. allow: ak-* tokens that are not skills. pathMap: upstream Pi-build path prefix -> kit path prefix, applied in order (first match wins); pathRename: substring renames applied after pathMap. kitOwnedPaths: kit-authored replacements of upstream files; the sync never merges into them and reports upstream changes for review.",
+  "$comment": [
+    "How upstream AgentKit becomes pi-light-kit. Read by agentkit-conversion.mjs; both upstream builds are converted before each sync's merge.",
+    "skillNames: upstream skill name -> kit skill name; covers the folder, frontmatter, commands, paths and mentions. A skill without an entry keeps its upstream name.",
+    "replace: `name` in backticks of a skill the kit does not ship -> text.",
+    "wording: [{ from, to, in? }], literal phrases applied in order after the names, so `from` is written in kit names; `in` limits a rule to kit path prefixes. After adding a rule run scripts/convert-kit.mjs.",
+    "remove: non-shipped skills without a replacement; the cross-reference guard flags any mention for a hand edit.",
+    "droppedPaths: kit paths of upstream files the kit deliberately does not carry.",
+    "kitOwnedPaths: kit-authored replacements of upstream files; the sync never merges into them and reports upstream changes for review.",
+    "allow: tokens the cross-reference guard must not take for skills.",
+    "pathMap: upstream Pi-build path prefix -> kit path prefix, first match wins. pathRename: substring renames applied after it."
+  ],
+  "skillNames": {},
   "replace": {
     "ak-agent-browser": "the `browser` tool",
     "ak-chrome-profile": "the `browser` tool (your signed-in profile)",
@@ -17,6 +28,7 @@
     "ak-ai-multimodal": "native vision",
     "ak-ship": "the repository's `create-mr` skill"
   },
+  "wording": [],
   "remove": [
     "ak-issue-to-plan",
     "ak-vibe",
