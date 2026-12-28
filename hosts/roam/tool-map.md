@@ -36,8 +36,14 @@ return await tools.pi__subagents__tools__spawn({
 
 Always name the role file, model, thinking level and tools. Pi Roam does not read a role file's header, so nothing fills them in, and what you leave out is copied from you.
 
-- **Model:** give all three fields. `pi__sessions__session__config({})` answers your own `model`. `pi__providers__model_provider__models({ query })` lists each `provider` id with its models and their `thinkingLevels`. If the role file names a `model`, look that one up.
-- **Thinking level:** judge how open the problem is, not how much work it is. Between two levels, take the lower one.
+- **Model:** give all three fields. The `<model-list>` section of your prompt holds the models a person chose, each as a value you pass as it is. Take the first of these that exists:
+  1. the list's line for this role;
+  2. the `model` in the role file's header, if it is on offer: `pi__providers__model_provider__models({ query })` lists each `provider` id with its models and their `thinkingLevels`;
+  3. the list's preferred model, and its fallbacks when that one fails;
+  4. your own model, which `pi__sessions__session__config({})` answers.
+
+  Reviews of your own work follow the rule under "Roles" instead.
+- **Thinking level:** the list's level stands, unless its line says that none is set. Otherwise judge how open the problem is, not how much work it is. Between two levels, take the lower one.
   - `low`: one obvious solution; the target or fix is given.
   - `medium`: a few candidates in one area, or one small trap. Use it when unsure.
   - `high`: several viable designs or causes.
@@ -59,7 +65,7 @@ Always name the role file, model, thinking level and tools. Pi Roam does not rea
 - `["read", "write", "edit"]`: `project-manager`.
 - `kongming` means `counsel`.
 - `advisor` is an interview, not a subagent: follow its role file yourself, in this conversation.
-- **Reviews of your own work** (code, security, plans, or counsel that judges it) run on a model from a different vendor than yours: GPT-6.2 Sol (`gpt-6.2-sol`) reviews Claude's work, Claude Opus 5.6 (`claude-opus-5-6`) reviews GPT's. If that one is not on offer, take another model of the same vendor and say which. If there is none, say so, and never call a same-vendor review independent. Name the reviewing model in your report.
+- **Reviews of your own work** (code, security, plans, or counsel that judges it) run on a model from a different vendor than yours: the list's line for the role, unless it says "no independent review", else its line "Reviewer of your work". When there is no list or it names no reviewer, choose a model of another vendor from the models on offer. If there is none, say so, and never call a same-vendor review independent. Name the reviewing model in your report.
 
 ## If you are a subagent
 - Your final answer is the whole report; do not also send it. You cannot start subagents, so where your role says to consult `kongming` or to delegate, do the work yourself or name the open question in your answer.

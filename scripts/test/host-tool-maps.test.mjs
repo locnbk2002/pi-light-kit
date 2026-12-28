@@ -137,6 +137,20 @@ test('the Pi Roam map covers every role and names no Pi CLI tool', () => {
   assert.deepEqual(cli, []);
 });
 
+/** Names of models and model families. "Claude Code" and "Codex" alone are products that host the kit. */
+const MODEL_NAME = /\b(?:gpt|opus|sonnet|haiku|fable|mythos|gemini|grok|llama|qwen|deepseek|mistral|kimi|glm)\b|\bclaude\b(?! code\b)|\bcodex-|\bo\d\b|\bsol\b/gi;
+
+test('the Pi Roam text names no model: people choose theirs in the model list', () => {
+  const rules = listFiles(path.join(ROOT, 'rules')).map((file) => read(`rules/${file}`));
+  const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/kit' });
+  assert.deepEqual(text.match(MODEL_NAME) ?? [], []);
+  assert.match(text, /`<model-list>`/);
+  for (const name of ['GPT-6.2 Sol', '`claude-opus-5-6`', 'Claude reviews it', 'gemini-3-pro', 'o3']) {
+    assert.notEqual(name.match(MODEL_NAME), null, name);
+  }
+  assert.equal('Claude Code, Codex'.match(MODEL_NAME), null);
+});
+
 test('roamPromptText fills the kit folder, appends the shared rules and refuses what it cannot fill', () => {
   const rules = listFiles(path.join(ROOT, 'rules')).map((file) => read(`rules/${file}`));
   const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/opt/the $& kit/' });
