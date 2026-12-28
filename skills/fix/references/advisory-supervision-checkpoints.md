@@ -21,7 +21,7 @@ Spawn `kongming` at these checkpoints:
   phase/task id. Counsel informs this skill's own failure branch and never
   replaces it. If `kongming` cannot be spawned, note once that advisory
   supervision is unavailable and continue under that failure branch (the
-  re-diagnose loop / `ask_user` gate); missing counsel is not license to
+  re-diagnose loop / question gate); missing counsel is not license to
   self-reason a fix past a red check.
 - **Before a high-stakes decision** — a design fork, a public-contract or
   security-sensitive change, or an irreversible action; get counsel first.

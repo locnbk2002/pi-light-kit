@@ -8,7 +8,7 @@ the runtime-native search capabilities are insufficient.
 ```text
 Native/local search sufficient  -> use search_files, read_file, rg, wc, sed
 External probe permitted        -> use OpenCode for bounded read-only scopes
-Parallel scouting               -> spawn Explore subagents with `subagent`
+Parallel scouting               -> spawn Explore subagents with `delegate_agent`
 ```
 
 Antigravity is not available in this kit; do not invoke it.

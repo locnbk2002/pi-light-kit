@@ -42,7 +42,7 @@ delegate_agent capability(subagent_type="code-simplifier", prompt="Simplify thes
 ```
 
 <!-- pi-light-kit: subagent -->
-In pi-light `subagent` is fire-and-forget: end the turn or continue independent work, and
+The simplifier runs in the background: end the turn or continue independent work, and
 log the outcome only after the simplifier's result message has arrived.
 
 Afterwards, log only (never re-run or block): "simplifier made scoped edits" when

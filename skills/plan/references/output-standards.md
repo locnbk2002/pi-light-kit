@@ -59,6 +59,6 @@ Missing references should warn and render as `not found`. They should not block 
   path first and say it is authoritative.
 - Make plans self-contained: specific file paths, concrete steps, and
   acceptance criteria per task.
-- Ask the user about unresolved questions at the end via `ask_user capability`
+- Ask the user about unresolved questions at the end via the question tool
   (decisions needing input, unknowns affecting implementation, business
   trade-offs), then revise the plan and phases based on the answers.

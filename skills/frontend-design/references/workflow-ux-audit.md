@@ -9,8 +9,7 @@ or unfinished, with concrete fixes. Judge every finding against
 
 - Ask which environment to audit and its URL. Prefer dev or staging; audit production
   read-only unless the user explicitly allows mutations there.
-- Drive the browser with the pi-light `browser` tool: it opens Pi-owned tabs in the
-  user's signed-in Chromium profile, so existing logins apply.
+- Drive the browser with the browser tool, in tabs you opened yourself.
 - If a page needs authentication, ask the user to sign in themselves in that browser
   and wait. Never type passwords, tokens or payment details, and never create accounts.
 - Agree on destructive boundaries before clicking: do not submit real payments, send

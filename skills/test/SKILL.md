@@ -22,7 +22,7 @@ run `references/explain-the-number.md` and give its verdict with the named limit
 
 ## Default (No Arguments)
 
-If invoked with context (test scope), proceed with testing. If invoked WITHOUT arguments, use `ask_user capability` to present available test operations:
+If invoked with context (test scope), proceed with testing. If invoked WITHOUT arguments, use the question tool to present available test operations:
 
 | Operation | Description |
 |-----------|-------------|
@@ -33,7 +33,7 @@ If invoked with context (test scope), proceed with testing. If invoked WITHOUT a
 | `optimize` | Inspect affected tests and CI, then reduce measured cost/time safely |
 | `audit`, `review` | Inspect the suite + CI and report evidence-backed findings |
 
-Present as options via `ask_user capability` with header "Test Operation", question "What would you like to do?".
+Present as options via the question tool with header "Test Operation", question "What would you like to do?".
 
 ## Core Principle
 
@@ -59,7 +59,7 @@ Execute test suites, analyze results, generate coverage, verify builds. `run` an
 
 ### 2. UI Testing (`references/ui-testing-workflow.md`)
 
-Browser-based visual testing via the pi-light `browser` tool, `web-testing`, or project-native Playwright/Vitest/k6 commands. Covers screenshots, responsive checks, accessibility audits, form automation, and console error collection.
+Browser-based visual testing via the browser tool, `web-testing`, or project-native Playwright/Vitest/k6 commands. Covers screenshots, responsive checks, accessibility audits, form automation, and console error collection.
 
 **Load when:** Visual regression testing, UI bugs, responsive layout checks, accessibility audits
 
@@ -176,7 +176,7 @@ absent or session-scoped.
 
 - `--interview` — before applying any change, list every proposed change
   (tests added/removed/rewritten, CI workflow edits) with a one-line reason and
-  interview the user via `ask_user capability` — one decision per change group;
+  interview the user via the question tool — one decision per change group;
   apply only the approved changes. Without `--interview`, `create` and `optimize` apply directly and report the full change list; `audit` reports findings unless repair was separately requested.
 
 ## Advisory supervision (`--advice`)

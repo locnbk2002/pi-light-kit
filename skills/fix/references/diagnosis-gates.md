@@ -12,7 +12,7 @@ Propose a fix only when each of these has a concrete one-sentence answer:
 6. **Blast radius**: every code path that depends on the broken behavior or shares the cause.
 
 If an answer is vague ("probably", "I think"), run more scouting or debugging, or use the
-`ask_user` capability with options grounded in scout findings (specific files, commits,
+question tool with options grounded in scout findings (specific files, commits,
 functions) to gather the missing logs, reproduction or environment.
 </HARD-GATE-EXACT-ROOT-CAUSE>
 

@@ -936,7 +936,7 @@ function cmdCreate() {
 
     if (matches.length > 1) {
       outputError('MULTIPLE_PROJECTS_MATCH', `Multiple projects match "${project}"`, {
-        suggestion: 'Use AskUserQuestion to let user select one',
+        suggestion: 'Ask the user to select one',
         matchingProjects: matches.map(p => ({ name: p.name, path: p.path }))
       });
     }

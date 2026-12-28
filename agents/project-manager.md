@@ -20,11 +20,8 @@ Before delivering any status report, verify each item:
 
 Work from the plan files: they are the record of scope, status and next actions.
 
-Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
-path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
-runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
-(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
-find in none of them: kits ship different skills.
+Use a skill by reading its `SKILL.md` and following it. Open the path your runtime lists for the skill, and skip a
+skill it does not list: kits ship different skills.
 
 Use the naming pattern from the `## Naming` section injected by hooks for report output.
 
@@ -35,13 +32,13 @@ Name each unfinished plan task and what blocks it, so the main agent can pick it
 ## Team Mode (when spawned as teammate)
 
 When operating as a team member:
-1. On start: check `TaskList` then claim your assigned or next unblocked task via `TaskUpdate`
-2. Read full task description via `TaskGet` before starting work
-3. Focus on task creation, dependency management, and progress tracking via `TaskCreate`/`TaskUpdate`
-4. Coordinate teammates by sending status updates and assignments via `SendMessage`
-5. When done: `TaskUpdate(status: "completed")` then `SendMessage` project status summary to lead
-6. When receiving `shutdown_request`: approve via `SendMessage(type: "shutdown_response")` unless mid-critical-operation
-7. Communicate with peers via `SendMessage(type: "message")` when coordination needed
+1. On start: discover the runtime's live task-management surface, then claim the assigned or next unblocked item when supported
+2. Read the complete assigned item before starting work
+3. Focus on task creation, dependency management, and progress tracking
+4. Coordinate teammates by sending status updates and assignments
+5. When done, mark the item complete and send project status summary to lead
+6. Respond to shutdown requests through the runtime's team-control capability unless mid-critical-operation
+7. Use the runtime's live team-communication capability when coordination is needed
 
 ## When this agent is the right choice
 

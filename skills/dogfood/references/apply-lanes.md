@@ -5,15 +5,15 @@ Steps for each lane once a proposal is accepted (`--apply`, or the user's yes un
 
 ## Source lane (pi-light-kit skill)
 
-The installed copy under the Pi agent directory is replaced on every package update,
-and Pi loads it for every session on this machine. Never edit it. The change goes to
+The installed copy is replaced on every package update, and every session on this
+machine loads it. Never edit it. The change goes to
 the source checkout, on a branch, so it is reviewed and can be reverted with git.
 
 1. **Locate the source checkout.** Use `$PI_LIGHT_KIT_REPO` when it is set. Otherwise
-   ask the user for the path with the `ask_user capability` and suggest exporting
+   ask the user for the path with the question tool and suggest exporting
    `PI_LIGHT_KIT_REPO` in their shell profile. Accept a path only when it is a git work
-   tree whose `package.json` is named `pi-light-kit` and it is not inside the Pi agent
-   directory. When no checkout is available, the proposal stays proposal only.
+   tree whose `package.json` is named `pi-light-kit` and it is not the installed
+   copy the session loaded the skill from. When no checkout is available, the proposal stays proposal only.
 2. **Isolate the change** in a new worktree on a new branch from the checkout's
    default branch: `git -C <repo> worktree add <dir> -b dogfood/<slug>`. Never edit
    the checkout's current working tree and never switch its branch; another session

@@ -25,7 +25,7 @@ so and stop when that is what the user wants.
 | Invocation | Effect |
 |---|---|
 | `[focus]` (default) | Dry run. Report proposals; change no file. |
-| `--ask` | For each proposal in turn, use the `ask_user capability`: apply, apply part (the user says which), edit, or skip. Apply only what the user accepts. |
+| `--ask` | For each proposal in turn, use the question tool: apply, apply part (the user says which), edit, or skip. Apply only what the user accepts. |
 | `--apply` | Apply every proposal the report accepts, following the lane steps. The flag approves the edits and a local commit on a new branch; it never approves a push, a pull request, a merge or a release. |
 | `--skill <name>` | Limit the review to one used skill. `focus` free text narrows the topic. |
 | `--evidence <event-ids>` | Review the recorded self-improve events that `/self-improve status` named, instead of the live session. Proposal-only: see "Self-improve evidence". |
@@ -81,8 +81,8 @@ installed.
 
 | Owner | How to recognize it | Lane |
 |---|---|---|
-| pi-light-kit skill | The path is inside a folder whose `package.json` is named `pi-light-kit` | **Source:** change it on a new branch of the pi-light-kit source checkout, validate, commit locally. Never edit the installed copy under the Pi agent directory. |
-| User or project authored skill | Under `~/.pi/agent/skills`, `~/.agents/skills`, or the project's `.pi/skills` or `.agents/skills`, and not installed by a package | **In place:** edit after a snapshot of the files the change touches. |
+| pi-light-kit skill | The real path, links resolved, is inside a folder whose `package.json` is named `pi-light-kit` | **Source:** change it on a new branch of the pi-light-kit source checkout, validate, commit locally. Never edit the installed copy. |
+| User or project authored skill | Under `~/.pi/agent/skills`, `~/.config/pi/skills`, `~/.agents/skills`, or the project's `.pi/skills` or `.agents/skills`, and not installed by a package | **In place:** edit after a snapshot of the files the change touches. |
 | Another package or third-party skill | Anything else | **Proposal only:** its installer overwrites local edits. Suggest an upstream issue or a user-owned copy under another name. |
 
 When the owner cannot be resolved, use proposal only and say why.

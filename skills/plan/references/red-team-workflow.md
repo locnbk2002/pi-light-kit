@@ -24,7 +24,7 @@ Adversarially review an implementation plan with parallel reviewer subagents, ea
 4. **Collect** (spawn all reviewers, end the turn or continue independent work, and start only when every reviewer's result message has arrived): deduplicate overlapping findings, sort by severity (Critical → High → Medium), and cap at 15.
 5. **Evidence filter**: a finding whose `Evidence:` field has no `file:line` citation (pattern `path/to/file.ext:NNN`) is set to **Reject** with rationale "No codebase evidence." without evaluating its merit.
 6. **Adjudicate** each remaining finding as **Accept** or **Reject**, with a specific evidence-based rationale.
-7. **User review** via `ask_user capability`: "Looks good, apply accepted findings" | "Let me review each one" | "Reject all, plan is fine". For "Let me review each one", ask per accepted finding: "Yes, apply" | "No, reject" | "Modify suggestion"; for a modification, record the user's free text and set the disposition to "Accept (modified)".
+7. **User review** via the question tool: "Looks good, apply accepted findings" | "Let me review each one" | "Reject all, plan is fine". For "Let me review each one", ask per accepted finding: "Yes, apply" | "No, reject" | "Modify suggestion"; for a modification, record the user's free text and set the disposition to "Accept (modified)".
 8. **Apply** accepted findings to the target phase files inline with a marker, and add the `## Red Team Review` section to `plan.md`.
 9. **Sweep** with the Whole-Plan Consistency Sweep in `verification-roles.md`, appended to `## Red Team Review`.
 

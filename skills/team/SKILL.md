@@ -15,8 +15,7 @@ metadata:
 <!-- pi-light-kit: kit-owned. The sync never overwrites this file; it reports upstream team SKILL.md changes for review. -->
 
 Coordinate independent workers through one lead. In pi-light the lead is the
-controller session and every teammate is a `subagent` (a visible herdr pane, or a
-background process outside herdr). There is no shared team runtime: the lead holds
+controller session and every teammate is a subagent. There is no shared team runtime: the lead holds
 the task list, ownership and dependencies, and every message goes through the lead
 (hub and spoke). Teammates never talk to each other directly.
 
@@ -37,27 +36,27 @@ Flags:
 
 Choose the smallest team that creates genuinely independent workstreams. For a
 sequential chain, one focused check or a tight budget, use one ordinary
-`subagent` instead.
+subagent instead.
 
 ## Surface mapping
 
 The upstream templates and `references/team-coordination-rules.md` describe a
-"live team surface". In pi-light it maps as follows:
+"live team surface". In pi-light it maps as follows; the tool map names the tools:
 
 | Upstream term | pi-light |
 |---|---|
-| Create team, roster | The lead's task list in its own context (and the plan file when one exists); teammates are named by the `name` given to `subagent` |
+| Create team, roster | The lead's task list in its own context (and the plan file when one exists); each teammate gets a unique name when it starts |
 | Shared work, claiming, dependencies | Lead-held task list; the lead assigns each item in the teammate's task text |
-| Spawn teammate | `subagent({ agent, name, cwd, task })`; pick the agent with `subagents_list` (`researcher`, `fullstack-developer`, `code-reviewer`, `debugger`, `tester`) |
-| Isolated worktree | `worktree create` per implementation teammate; pass its path as `cwd` |
-| Direct message, follow-up | `subagent_resume({ sessionPath, message })` on that teammate's session |
-| Teammate-to-teammate message | Not available; the teammate reports to the lead, the lead relays |
-| Wait for updates | End the turn; each result arrives automatically as a steer message. Never poll |
+| Spawn teammate | Start a subagent with a role (`researcher`, `fullstack-developer`, `code-reviewer`, `debugger`, `tester`), a name, a working folder and the task |
+| Isolated worktree | `worktree create` per implementation teammate; pass its path as the teammate's working folder |
+| Direct message, follow-up | Send a follow-up to that teammate's existing conversation |
+| Teammate-to-teammate message | Not used; the teammate reports to the lead, the lead relays |
+| Wait for updates | End the turn; each result arrives automatically as a message. Never poll |
 | Plan approval | Teammate returns a plan and stops; the lead approves by resuming it with "approved, implement" |
-| Shutdown | A finished subagent exits by itself; `subagent_interrupt` stops a stalled one |
+| Shutdown | A finished subagent stops by itself; stop a stalled one |
 | Team-wide broadcast | Not available; resume each affected teammate |
 
-Every spawn starts with a `solutionSpace:` line and follows the delegation rule:
+Every spawn follows the tool map's rules for starting a subagent:
 give each teammate the task, the files it may modify, acceptance criteria,
 constraints, the reports path and any scope flag such as `--yagni`, and ask it to
 end with `Status: DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT`.

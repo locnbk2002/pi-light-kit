@@ -12,7 +12,7 @@ With `--auto` or no mode flag, analyze the task and pick a mode:
 | 3+ independent features/layers/modules | parallel |
 | Ambiguous approach, multiple valid paths | two |
 
-Use `ask_user capability` if detection is uncertain. `debate` and `ultra` are never detection outcomes — each is explicit opt-in only (`--debate`, `--ultra`).
+Use the question tool if detection is uncertain. `debate` and `ultra` are never detection outcomes — each is explicit opt-in only (`--debate`, `--ultra`).
 
 The scope challenge (`scope-challenge.md`) runs before mode detection and can suggest a mode; explicit mode flags still win. `--fast` changes planning depth only; it does not authorize scope reduction. Preserve the full requested scope unless the user passes `--yagni` or directly instructs a named cut.
 
@@ -55,7 +55,7 @@ Per-phase scouting for large architectural overhauls.
 
 1. Research two viable technical approaches.
 2. Draft candidate architectures and a trade-off matrix.
-3. Present approaches via `ask_user capability`.
+3. Present approaches via the question tool.
 4. Materialize the selected approach into full plan phases.
 
 ## Debate Mode (`--debate`)

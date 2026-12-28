@@ -22,7 +22,7 @@ Parse arguments left-to-right. First match wins.
 | `codebase` | Codebase | existing mode |
 | `<PR\|Commit\|--pending> parallel` | Diff+ | `#123 parallel`, `--pending parallel` |
 | *(none + context)* | Default | recent changes |
-| *(none + no context)* | Prompt | ask user via `ask_user capability` |
+| *(none + no context)* | Prompt | ask user via the question tool |
 
 Input that could be a PR or a commit resolves as a PR; state the assumption. `#123` is a
 GitHub PR when `git remote get-url origin` is on github.com and a GitLab MR otherwise.

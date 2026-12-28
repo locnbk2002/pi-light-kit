@@ -47,8 +47,7 @@ Load a reference only when the task needs its detail.
 
 - **Codebase:** `/skill:scout` or `/skill:scout ext` to find files; `docs-seeker` for package
   docs.
-- **Frontend:** the pi-light `browser` tool (Pi-owned tabs in your signed-in Chromium
-  profile) or project-native browser tests.
+- **Frontend:** the browser tool or project-native browser tests.
 - **Stuck:** a `counsel` subagent for complex issues.
 - **Position:** usually follows `/skill:scout`; hands off to `/skill:fix` to repair the diagnosed
   issue, or `/skill:brainstorm` when several fixes are viable.

@@ -13,7 +13,7 @@ adjectives: `#1E40AF` not "blue", `48px / 1.1 / -0.02em` not "large heading",
 
 Capture references at real viewport sizes (1440 desktop, 768 tablet, 375 mobile), not
 one tall full-page image, and use 3–5 screens to separate a system from a one-off.
-The pi-light `browser` tool can capture them (`screenshot`).
+The browser tool can capture them (`screenshot`).
 
 ## Extraction checklist
 

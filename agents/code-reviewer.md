@@ -40,11 +40,8 @@ Before submitting any review, verify each item:
 
 Follow the `code-review` skill for the review protocol.
 
-Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
-path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
-runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
-(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
-find in none of them: kits ship different skills.
+Use a skill by reading its `SKILL.md` and following it. Open the path your runtime lists for the skill, and skip a
+skill it does not list: kits ship different skills.
 
 When performing pre-landing review (before an MR/PR is opened, or on explicit checklist request), load and apply checklists from the `code-review` skill's `references/checklists/` using the workflow in its `references/checklist-workflow.md`. Two-pass model: critical (blocking) + informational (non-blocking).
 
