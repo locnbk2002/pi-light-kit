@@ -42,6 +42,16 @@ test('a printed path that something reads back is checked', () => {
     `printf -v p ${FILE}; cat "$p"`,
     `printf -vp ${FILE}; cat "$p"`,
     `builtin printf -v 'a[0]' ${FILE}`,
+    `echo ${FILE} | # comment\n python3 x.py`,
+    `echo ${FILE} | 2>log python3 x.py`,
+    `echo ${FILE} | (python3 x.py)`,
+    `echo ${FILE} | while true; do python3 x.py; done`,
+    `cat() { read p; command cat "$p"; }; echo ${FILE} | cat`,
+    `alias grep='xargs cat'\necho ${FILE} | grep`,
+    `echo ${FILE} | ./cat`,
+    `echo ${FILE} | tee >(xargs cat)`,
+    `coproc P { echo ${FILE}; }; read p <&3`,
+    `p=$(echo ${FILE} | cat); cat "$p"`,
   ]) assert.equal(blocked(command), true, command);
 });
 
@@ -57,5 +67,21 @@ test('a printed path nothing reads back stays text', () => {
     `printf 'wrote %s\\n' ${FILE}`,
     `printf -v message "wrote ${FILE}"`,
     `echo '{"path":"${FILE}"}' | python3 -m json.tool`,
+    `echo ${FILE}; echo 'use <(cmd) for process substitution'`,
+    `echo ${FILE}; echo 'a | python3 b'; npm test`,
+    `cat <<EOF\nhi\nEOF\necho ${FILE}`,
   ]) assert.equal(blocked(command), false, command);
+});
+
+test('a line of many commands is read in time close to its length', () => {
+  const line = count => Array.from({ length: count }, (_, i) => `echo a/${i}; npm run b${i}`).join('; ');
+  const time = (count) => {
+    const start = process.hrtime.bigint();
+    assert.equal(blocked(line(count)), false);
+    return Number(process.hrtime.bigint() - start);
+  };
+  time(500);
+  const small = time(1000);
+  // Eight times the commands: about 8x when linear, 64x when quadratic.
+  assert.ok(time(8000) < small * 30);
 });

@@ -18,6 +18,8 @@ const {
   extractExtraCommandPaths,
   definesTestCommand,
   definesTextCommand,
+  redefinesTextFilter,
+  holdsProcessSubstitution,
   createTestOperandState,
   testOperandPaths,
   readHeredocDelimiter,
@@ -2887,21 +2889,58 @@ function countedTestOperands(seen, expansion, operandLines, unread) {
   return counted;
 }
 
+// Words that may open a group of commands right after a pipe.
+const PIPE_GROUP_WORD = /^(?:[{(!]|if|while|until|for|case|select|time)$/;
+
 /**
- * Whether a pipe feeds this sub-command anywhere in the line, or its place in
- * the line cannot be found.
+ * Whether a pipe of this line feeds an allowlisted command, whose text is left
+ * out of the path reading. Read from shell tokens, so quotes, comments and line
+ * breaks after the pipe do not hide it. A pipe into a group counts too: any
+ * command in the group can read it. So does a line too large to tokenize.
  * @param {string} command
- * @param {string} subCommand
+ * @param {string} dialect
  * @returns {boolean}
  */
-function isPipedInto(command, subCommand) {
-  const text = subCommand.trim();
-  let at = command.indexOf(text);
-  if (at === -1) return command.includes('|');
-  for (; at !== -1; at = command.indexOf(text, at + text.length)) {
-    if (/(?:^|[^|])\|&?$/.test(command.slice(Math.max(0, at - 200), at).trimEnd())) return true;
+function pipesIntoAllowedCommand(command, dialect) {
+  if (!command.includes('|')) return false;
+  const { tokens, tooDeep, tooMany } = tokenizeShell(command, dialect === SHELL_DIALECT_POWERSHELL);
+  if (tooDeep || tooMany) return true;
+  let words = null; // the words of the command a pipe feeds, once one was seen
+  let comment = false;
+  let redirected = false;
+  const allowed = () => words !== null && words.length > 0 && isAllowedCommand(words.join(' '), dialect);
+  for (const token of tokens) {
+    if (token.type === 'op') {
+      if (token.text === '\n') comment = false;
+      if (comment) continue;
+      if (/^&?[<>]/.test(token.text)) {
+        // `| 2>/dev/null python3 x`: neither the fd nor the target is the name.
+        if (words !== null && words.length === 1 && /^\d+$/.test(words[0])) words = [];
+        redirected = !token.heredoc;
+        continue;
+      }
+      if (words !== null && words.length === 0) {
+        if (token.text === '(') return true;
+        if (token.text === '\n') continue;
+      }
+      if (allowed()) return true;
+      words = token.text === '|' || token.text === '|&' ? [] : null;
+      continue;
+    }
+    if (comment) continue;
+    if (redirected) {
+      redirected = false;
+      continue;
+    }
+    if (!token.quoted && token.text.startsWith('#')) {
+      comment = true;
+      continue;
+    }
+    if (words === null) continue;
+    if (words.length === 0 && !token.quoted && PIPE_GROUP_WORD.test(token.text)) return true;
+    words.push(token.text);
   }
-  return false;
+  return allowed();
 }
 
 /**
@@ -3005,8 +3044,8 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
       line.checkedSubstitutions = substitutions;
       // A reader dropped here (`echo x | python3 -c ...`) or outside a checked
       // substitution (`python3 < <(echo x)`) is not in the text checked below.
-      line.textMayBeRead = line.command.includes('<(') || line.subCommands.some(
-        cmd => !nonAllowed.includes(cmd) && isPipedInto(line.command, cmd));
+      line.textMayBeRead = holdsProcessSubstitution(line.command)
+        || (nonAllowed.length < line.subCommands.length && pipesIntoAllowedCommand(line.command, line.dialect));
       if (nonAllowed.length > 0 && nonAllowed.length < line.subCommands.length) {
         seen.dropped.push({ dialect: line.dialect, command: line.command, parts: nonAllowed });
       }
@@ -3063,6 +3102,7 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
   const redefinedFor = dialect => (dialect === SHELL_DIALECT_POWERSHELL ? testPathRedefined : testCommandsRedefined);
   // The same for echo and printf, whose operands are otherwise printed text.
   const textCommandsRedefined = definesTextCommand(toolInput.command);
+  const filtersRedefined = redefinesTextFilter(toolInput.command);
   seen.redefinedFor = redefinedFor;
   seen.textCommandsRedefined = textCommandsRedefined;
   seen.commandLines = commandLines;
@@ -3085,7 +3125,7 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
       for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
         if (!checked) continue;
         // Appended one by one: spreading a huge array into push() overflows the stack.
-        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), textCommandsRedefined, textMayBeRead: line.textMayBeRead, testState })) {
+        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), textCommandsRedefined, filtersRedefined, textMayBeRead: line.textMayBeRead, testState })) {
           extractedPaths.push(extracted);
         }
       }

@@ -377,7 +377,11 @@ function commandParts(text, quotedToo = false) {
         part += '()';
         i += call[0].length - 1;
       } else {
-        parts.push({ text: part, piped: char === '|' && text[i + 1] !== '|' && text[i - 1] !== '|' });
+        parts.push({
+          text: part,
+          piped: char === '|' && text[i + 1] !== '|' && text[i - 1] !== '|',
+          opensProcess: char === '(' && !quote && /[<>]/.test(text[i - 1] || '')
+        });
         part = '';
       }
     } else if (quote && !quotedToo && /\s/.test(char)) {
@@ -406,16 +410,40 @@ function definesTextCommand(command) {
   });
 }
 
+/**
+ * Whether a command holds a process substitution (`<(cmd)`, `>(cmd)`) outside
+ * quotes. One inside a quoted `$(...)` is seen when that body is read.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function holdsProcessSubstitution(command) {
+  return /[<>]\(/.test(command) && commandParts(command).some(part => part.opensProcess);
+}
+
+// Words that can give a filter's name another meaning (a function, an alias, a
+// sourced file, another PATH) or hand printed text on without a pipe (coproc).
+// Coarse on purpose: a match only means printed words are read as paths.
+const FILTER_REDEFINITION = /\([ \t]*\)|\b(?:functions?|alias|aliases|BASH_ALIASES|hash|enable|source|eval|coproc)\b|(?:^|[;&|({\n])[ \t]*\.[ \t]|\bpath\+?=/i;
+
+/**
+ * Whether a command may run something else under the name of a text filter.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function redefinesTextFilter(command) {
+  return typeof command === 'string' && FILTER_REDEFINITION.test(command.replace(/["'\\]/g, ''));
+}
+
 // Builtins that read their input into variables a later command can open.
 const INPUT_READERS = new Set(['read', 'mapfile', 'readarray']);
 // Commands that only print the words xargs hands them.
 const PRINT_ONLY_COMMANDS = new Set(['echo', 'printf', 'basename', 'dirname']);
 // Commands that only show or copy the text piped to them. sed, wc, sort, tar,
-// git and curl are left out: an option or script of theirs can open a file the
+// jq, git and curl are left out: an option or script of theirs can open a file the
 // text names.
 const TEXT_FILTERS = new Set([
   ...PRINT_ONLY_COMMANDS, 'cat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'tr', 'cut', 'rev', 'tac', 'nl',
-  'fold', 'fmt', 'column', 'uniq', 'base64', 'jq', 'less', 'more', 'xxd', 'od', 'wl-copy', 'xclip', 'pbcopy', 'logger',
+  'fold', 'fmt', 'column', 'uniq', 'base64', 'less', 'more', 'xxd', 'od', 'wl-copy', 'xclip', 'pbcopy', 'logger',
   'true', ':', 'exit', 'cd'
 ]);
 // Reserved words that open a group of commands, with the word closing it.
@@ -2341,7 +2369,8 @@ function extractFromCommand(command, options = {}) {
   const textCommandsRedefined = Boolean(options.textCommandsRedefined) || definesTextCommand(command);
   const isTextCommand = name => !textCommandsRedefined && TEXT_ARG_COMMANDS.includes(name);
   // Whether something outside this text may read what its echo or printf print.
-  const textMayBeRead = Boolean(options.textMayBeRead) || (!powershell && command.includes('<('));
+  const textMayBeRead = Boolean(options.textMayBeRead) || (!powershell && holdsProcessSubstitution(command));
+  const filtersRedefined = Boolean(options.filtersRedefined) || redefinesTextFilter(command);
   const ownsTestState = !options.testState;
   const testState = options.testState || createTestOperandState();
   const { tokens, substitutions, groupLast, tooDeep, tooMany } = tokenizeShell(command, powershell);
@@ -2362,6 +2391,9 @@ function extractFromCommand(command, options = {}) {
   // A command substitution runs as a command of its own. Past the nesting cap
   // its text is checked whole, so deep nesting cannot overflow the stack.
   const depth = options.substitutionDepth || 0;
+  // The output of a substitution lands in a word of this command. What its own
+  // echo prints there is read from the body (`printedWords`), but not what a
+  // pipe passes on (`$(echo x | cat)`), so there printed words are paths.
   const checkSubstitution = inner => {
     if (depth >= MAX_SUBSTITUTION_DEPTH) {
       for (const word of inner.split(/[\s;&|()<>'"$\x60]+/)) {
@@ -2369,7 +2401,7 @@ function extractFromCommand(command, options = {}) {
         if (word) addPath(word);
       }
     } else {
-      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, textMayBeRead, testCommandsRedefined, textCommandsRedefined, testState }));
+      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, textMayBeRead: textMayBeRead || inner.includes('|'), filtersRedefined, testCommandsRedefined, textCommandsRedefined, testState }));
     }
   };
   for (const inner of substitutions) checkSubstitution(inner);
@@ -2695,8 +2727,10 @@ function extractFromCommand(command, options = {}) {
   const checkPrinted = () => {
     const texts = pipedPrinted.length || !group ? pipedPrinted : group.input;
     if (!texts.length) return;
-    const consumer = commandName === null ? null : commandName.replace(/^.*\//, '');
-    if (!readsInput && consumer !== null && plainPrinted.size && !TEXT_FILTERS.has(consumer) && !RESERVED_WORDS.has(consumer)) {
+    // The name as written: `./cat` is some other program.
+    const consumer = commandName;
+    if (!readsInput && consumer !== null && plainPrinted.size && !RESERVED_WORDS.has(consumer)
+      && (filtersRedefined || !TEXT_FILTERS.has(consumer))) {
       for (const text of unreadTexts(texts, 'programs')) {
         for (const word of text.split(/\s+/)) {
           if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
@@ -3511,6 +3545,8 @@ module.exports = {
   extractFromCommand,
   definesTestCommand,
   definesTextCommand,
+  redefinesTextFilter,
+  holdsProcessSubstitution,
   createTestOperandState,
   testOperandPaths,
   tokenizeShell,
