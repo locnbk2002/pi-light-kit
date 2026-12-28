@@ -12,10 +12,14 @@
 // theirs), so kit edits survive and real overlaps become conflict markers.
 // Binary files are never text-merged: an unedited kit copy is replaced, an
 // edited one is a conflict. Nothing is committed.
+// A line upstream changed between two spellings that convert to the same text is
+// invisible to the merge, so it is listed for review instead.
 // Every result is worked out before the first write: with --dry-run, or when a
 // merge fails outright, the kit is left as it was.
 // Exit 0: applied cleanly. Exit 3: applied, but conflicts or files need review
-// (listed in the report). Exit 1: nothing applied (report lists the errors).
+// (listed in the report). Exit 1 or 2: nothing applied (report lists the
+// errors). Exit 4: a write failed midway; the report lists the paths that were
+// written and those that were not.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,7 +46,7 @@ for (const dir of args) {
 
 const map = loadNameMap();
 const conversion = createConversion(map);
-const report = { errors: [], kitOwned: [], merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
+const report = { errors: [], kitOwned: [], hidden: [], merged: [], conflicts: [], added: [], removed: [], keptRemoved: [], skipped: [], newSkills: [], droppedSkills: [] };
 
 /** An upstream build under kit names: files() lists kit paths, read() returns converted content. */
 function openBuild(dir) {
@@ -56,6 +60,7 @@ function openBuild(dir) {
     has: (target) => sources.has(target),
     files: () => [...sources.keys()],
     source: (target) => sources.get(target),
+    raw: (target) => fs.readFileSync(path.join(dir, sources.get(target))),
     read: (target) => conversion.convertContent(fs.readFileSync(path.join(dir, sources.get(target))), target),
     mode: (target) => fs.statSync(path.join(dir, sources.get(target))).mode & 0o777,
     skills: () => new Set([...sources.keys()].map((target) => /^skills\/([^/]+)\//.exec(target)?.[1]).filter(Boolean)),
@@ -96,6 +101,36 @@ function mergeText(ours, base, theirs) {
   return { content: result.stdout, conflicts: result.status };
 }
 
+/**
+ * What upstream changed in `target` that the conversion makes look unchanged, or null. A change the
+ * kit already has word for word (upstream adopting the kit's own text) needs no review.
+ */
+function hiddenChange(target, base, theirs, ours) {
+  const [oldRaw, newRaw] = [oldBuild.raw(target), newBuild.raw(target)];
+  if (oldRaw.equals(newRaw) || isBinary(newRaw)) return null;
+  const [oldText, newText, kitText, oldKit, newKit] = [oldRaw, newRaw, ours, base, theirs].map((content) => content.toString('utf8'));
+  // `ak:x` and `ak-x` are upstream's own two spellings of one skill; moving between them says nothing new.
+  const spelling = (line) => line.replace(/\bak:(?=[a-z])/g, 'ak-');
+  const oldLines = new Set(oldText.split('\n').map(spelling));
+  const oldConverted = new Set([...conversion.convertLines(oldText, target), ...oldKit.split('\n')]);
+  const newConverted = conversion.convertLines(newText, target);
+  const newKitLines = new Set(newKit.split('\n'));
+  const kitLines = new Set(kitText.split('\n'));
+  const lines = [];
+  let changed = false;
+  newText.split('\n').forEach((line, index) => {
+    if (oldLines.has(spelling(line))) return;
+    changed = true;
+    const result = newConverted[index];
+    if (line === result && kitLines.has(line)) return;
+    // Hidden when the old text already converts to this line, or when a phrase over several lines took it in.
+    if (oldConverted.has(result) || !newKitLines.has(result)) lines.push(index + 1);
+  });
+  if (lines.length) return `${target} (upstream line${lines.length > 1 ? 's' : ''} ${lines.join(', ')})`;
+  // Lines only removed or moved: nothing to point at, but the whole file converts to the same text.
+  return !changed && base.equals(theirs) && spelling(oldText) !== spelling(newText) ? `${target} (whole file)` : null;
+}
+
 const writes = []; // { target, content: Buffer | null (remove), mode? }
 
 for (const target of [...new Set([...oldBuild.files(), ...newBuild.files()])].sort()) {
@@ -110,11 +145,15 @@ for (const target of [...new Set([...oldBuild.files(), ...newBuild.files()])].so
   }
   const base = inOld ? oldBuild.read(target) : null;
   const theirs = inNew ? newBuild.read(target) : null;
-  if (base && theirs && base.equals(theirs)) continue;
+  const unchanged = Boolean(base && theirs && base.equals(theirs));
+  if (unchanged && (dropped.has(target) || oldBuild.raw(target).equals(newBuild.raw(target)))) continue;
   if (dropped.has(target)) { report.skipped.push(`${rel} (dropped by kit)`); continue; }
   if (kitOwned.has(target)) { report.kitOwned.push(`${target} (upstream ${inNew ? (inOld ? 'changed' : 'added') : 'removed'} ${rel}; review by hand)`); continue; }
   if (exists && !fs.statSync(kitPath(target)).isFile()) { report.errors.push(`${target}: kit path is not a regular file`); continue; }
   const ours = exists ? fs.readFileSync(kitPath(target)) : null;
+  const hidden = base && theirs ? hiddenChange(target, base, theirs, ours) : null;
+  if (hidden) report.hidden.push(hidden);
+  if (unchanged) continue;
   if (ours && theirs && ours.equals(theirs)) continue; // the kit already has it
 
   if (base && theirs) {
@@ -156,19 +195,51 @@ const newSkills = newBuild.skills();
 for (const skill of newSkills) if (!oldSkills.has(skill)) report.newSkills.push(skill);
 for (const skill of oldSkills) if (!newSkills.has(skill) && shippedSkills.has(skill)) report.droppedSkills.push(skill);
 
+const applied = [];
+let failure = null; // the first write that failed; nothing after it is tried
 if (!dryRun && !report.errors.length) {
-  for (const { target, content, mode } of writes) {
-    if (content === null) { fs.rmSync(kitPath(target)); continue; }
-    fs.mkdirSync(path.dirname(kitPath(target)), { recursive: true });
-    fs.writeFileSync(kitPath(target), content, mode === undefined ? undefined : { mode });
+  for (const write of writes) {
+    const { target, content, mode } = write;
+    try {
+      if (content === null) fs.rmSync(kitPath(target));
+      else {
+        fs.mkdirSync(path.dirname(kitPath(target)), { recursive: true });
+        fs.writeFileSync(kitPath(target), content, mode === undefined ? undefined : { mode });
+      }
+    } catch (error) {
+      failure = { error, target };
+      break;
+    }
+    applied.push(write);
   }
 }
 
 const section = (title, items) => `## ${title} (${items.length})\n\n${items.length ? items.map((item) => `- ${item}`).join('\n') : '- none'}\n`;
+
+function failureText() {
+  const created = new Set(writes.filter(({ mode }) => mode !== undefined).map(({ target }) => target));
+  const quote = (target) => `'${target.replaceAll("'", "'\\''")}'`;
+  // The file whose write failed may be cut short, so it is restored as well.
+  const touched = [...applied.map(({ target }) => target), failure.target];
+  const [added, edited] = [touched.filter((target) => created.has(target)), touched.filter((target) => !created.has(target))];
+  const pending = writes.slice(applied.length).map(({ target }) => target === failure.target ? `${target} (${failure.error.message}; check this file, it may be incomplete)` : target);
+  return [
+    '# AgentKit sync: stopped, a file could not be written\n',
+    section('Applied before the failure', applied.map(({ target }) => target)),
+    section('Not applied', pending),
+    'To go back to the committed state (this also drops your own uncommitted edits in these files):\n',
+    ...(edited.length ? [`    git restore -- ${edited.map(quote).join(' ')}\n`] : []),
+    ...(added.length ? [`    rm -f -- ${added.map(quote).join(' ')}\n`] : []),
+    'The lists below are the plan for the whole sync, not what was applied.\n',
+  ];
+}
+
 const text = [
+  ...(failure ? failureText() : []),
   '# AgentKit sync: file changes\n',
-  section('Errors (nothing was applied)', report.errors),
+  ...(failure ? [] : [section('Errors (nothing was applied)', report.errors)]),
   section('Conflicts to resolve', report.conflicts),
+  section('Upstream changes hidden by the conversion (review)', report.hidden),
   section('Kit-owned files changed upstream (review)', report.kitOwned),
   section('Merged cleanly', report.merged),
   section('Added', report.added),
@@ -178,7 +249,15 @@ const text = [
   section('Shipped skills removed upstream', report.droppedSkills),
   section('Skipped', report.skipped),
 ].join('\n');
-if (reportFile) fs.writeFileSync(reportFile, text);
+let reportError = null;
+if (reportFile) {
+  try { fs.writeFileSync(reportFile, text); } catch (error) { reportError = error; }
+}
 console.log(text);
-if (report.errors.length) process.exit(1);
-if (report.conflicts.length || report.keptRemoved.length || report.kitOwned.length) process.exit(3);
+if (reportError) {
+  // Without its file the report may be lost to the caller, so what was applied goes to stderr too.
+  console.error(`sync-agentkit-apply: cannot write the report: ${reportError.message}\n${section('Applied', applied.map(({ target }) => target))}`);
+}
+if (failure || (reportError && applied.length)) process.exitCode = 4;
+else if (report.errors.length || reportError) process.exitCode = 1;
+else if (report.conflicts.length || report.keptRemoved.length || report.kitOwned.length || report.hidden.length) process.exitCode = 3;

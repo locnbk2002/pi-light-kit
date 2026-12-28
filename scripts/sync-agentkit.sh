@@ -23,7 +23,8 @@
 #
 # Auth: an existing `ak` sign-in, or AGENTKIT_API_KEY in the environment.
 # Exit codes: 0 synced cleanly, already current, or sync branch already open;
-#             1 setup, build or merge failure; 2 synced, but conflicts, files
+#             1 setup, build, merge or write failure (the message says whether
+#             files were changed); 2 synced, but conflicts, files
 #             to review or failing checks (see the report).
 set -euo pipefail
 
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
     --no-self-update) SELF_UPDATE=0; shift ;;
     --skip-checks) CHECKS=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -117,6 +118,8 @@ node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engin
 case "$APPLY" in
   0) ;;
   3) STATUS=2 ;;
+  4) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
+     die "applying $FROM -> $TO stopped while writing; some files were changed: see 'Applied before the failure' and 'Not applied' above, and undo with the git restore command shown there. The baseline is still $FROM" ;;
   *) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
      die "applying $FROM -> $TO failed (exit $APPLY); no file was changed, see the errors above" ;;
 esac

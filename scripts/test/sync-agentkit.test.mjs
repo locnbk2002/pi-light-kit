@@ -359,3 +359,68 @@ test('convert-kit applies a new wording rule to the kit and then has nothing lef
   assert.equal(kitFile(fx, 'agents/tester.md'), 'Use `demo`.\nEnd.\nKit remark.\n');
   assert.equal(run('--check').status, 0);
 });
+
+const pair = (file, before, after, kit = before) => ({
+  kitFiles: { [`skills/demo/${file}`]: kit },
+  builds: { '1.0.0': { [`skills/ak-demo/${file}`]: before }, '2.0.0': { [`skills/ak-demo/${file}`]: after } },
+});
+
+test('an upstream change of a URL that only looks like a skill rename arrives in the kit', () => {
+  const fx = fixture(pair('guide.md', 'See https://github.com/example/ak-demo\n', 'See https://github.com/example/demo\n'));
+  const result = sync(fx, ['--no-branch', '--skip-checks']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(kitFile(fx, 'skills/demo/guide.md'), 'See https://github.com/example/demo\n');
+  assert.match(report(fx), /Merged cleanly \(1\)/);
+});
+
+test('an upstream change the conversion hides is reported for review, also next to a visible one', () => {
+  // Upstream swaps two spellings that both become `demo`, so the merge sees no difference on line 1.
+  for (const [oldEnd, newEnd] of [['End.', 'End.'], ['End.', 'The end.']]) {
+    const fx = fixture(pair('guide.md', `Use demo.\n\n\n\n${oldEnd}\n`, `Use ak-demo.\n\n\n\n${newEnd}\n`));
+    const result = sync(fx, ['--no-branch', '--skip-checks']);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(report(fx), /hidden by the conversion \(review\) \(1\)\n\n- skills\/demo\/guide\.md \(upstream line 1\)/);
+    assert.equal(kitFile(fx, 'skills/demo/guide.md'), `Use demo.\n\n\n\n${newEnd}\n`);
+  }
+});
+
+test('upstream moving between its two spellings of one skill is not reported', () => {
+  const fx = fixture(pair('guide.md', 'Run `/ak:demo`.\n', 'Run `/ak-demo`.\n', 'Run `/skill:demo`.\n'));
+  const result = sync(fx, ['--no-branch', '--skip-checks']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(report(fx), /hidden by the conversion \(review\) \(0\)/);
+});
+
+test('a hidden change of a phrase that spans lines is reported in both directions', () => {
+  const nameMap = { ...NAME_MAP, wording: [{ from: 'ask with\nthe old tool', to: 'ask the user' }] };
+  const [long, short] = ['Then ask with\nthe old tool.\nEnd.\n', 'Then ask the user.\nEnd.\n'];
+  const back = fixture({ ...pair('guide.md', short, long), nameMap });
+  assert.equal(sync(back, ['--no-branch', '--skip-checks']).status, 2);
+  assert.match(report(back), /hidden by the conversion \(review\) \(1\)\n\n- skills\/demo\/guide\.md \(upstream lines 1, 2\)/);
+  // The other way round upstream adopted the kit's own words.
+  const adopted = fixture({ ...pair('guide.md', long, short, short), nameMap });
+  assert.equal(sync(adopted, ['--no-branch', '--skip-checks']).status, 0);
+});
+
+test('an upstream rename to the text the kit already has is not reported', () => {
+  const fx = fixture(pair('guide.md', 'Use `ak-demo`.\n', 'Use `demo`.\n', 'Use `demo`.\n'));
+  const result = sync(fx, ['--no-branch', '--skip-checks']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(report(fx), /hidden by the conversion \(review\) \(0\)/);
+});
+
+test('a write that fails midway names what was applied and what was not', { skip: process.getuid?.() === 0 && 'root ignores file modes' }, () => {
+  const files = ['a.md', 'b.md', 'c.md'];
+  const all = (dir, text) => Object.fromEntries(files.map((file) => [`skills/${dir}/${file}`, text]));
+  const fx = fixture({ kitFiles: all('demo', 'old\n'), builds: { '1.0.0': all('ak-demo', 'old\n'), '2.0.0': all('ak-demo', 'new\n') } });
+  fs.chmodSync(path.join(fx.repo, 'skills/demo/b.md'), 0o444);
+  const result = sync(fx, ['--no-branch', '--skip-checks']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(files.map((file) => kitFile(fx, `skills/demo/${file}`)), ['new\n', 'old\n', 'old\n']);
+  assert.match(result.stderr, /Applied before the failure \(1\)\n\n- skills\/demo\/a\.md\n/);
+  assert.match(result.stderr, /Not applied \(2\)\n\n- skills\/demo\/b\.md \([^\n]*EACCES[^\n]*\n- skills\/demo\/c\.md\n/);
+  assert.match(result.stderr, /git restore/);
+  assert.match(result.stderr, /some files were changed/);
+  assert.doesNotMatch(result.stderr, /no file was changed|nothing was applied/);
+  assert.equal(kitFile(fx, '.agentkit-upstream'), '1.0.0\n', 'the baseline stays');
+});

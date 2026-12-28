@@ -46,6 +46,11 @@ SKIP_PARTS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
 # `ak-x.report/v2` is a schema id, not a mention.
 MENTION_RE = re.compile(r"(?<![\w-])ak-[a-z][a-z0-9-]*[a-z0-9](?![a-z0-9]|\.[a-z-]+/v\d)")
 MENTION_SUFFIXES = frozenset({".md", ".cjs", ".mjs", ".js", ".ts", ".py", ".sh", ".json", ".yaml", ".yml"})
+# A name inside a URL belongs to someone else. scripts/agentkit-conversion.mjs leaves the same text alone.
+URL_RE = re.compile(
+    r"(?<![\w.+-])(?:[a-z][a-z0-9+.-]*://|(?:[\w-]+@)?(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|sh|app|best)[:/])[^\s<>\"'`)\]]*",
+    re.IGNORECASE,
+)
 IGNORE_MARKER = "crossref-guard: ignore"
 
 
@@ -173,6 +178,7 @@ def scan_mentions(
             for number, line in enumerate(lines, 1):
                 if IGNORE_MARKER in line:
                     continue
+                line = URL_RE.sub(" ", line)
                 for token in dict.fromkeys(MENTION_RE.findall(line) + COMMAND_RE.findall(line)):
                     if token in shipped or any(fnmatch.fnmatchcase(token, p) for p in allow):
                         continue
@@ -227,6 +233,7 @@ def self_test() -> None:
         docs.mkdir()
         (docs / "guide.md").write_text(
             "Use `ak-legacy`, then `ak-gone` and ../ak-vanished/x.md, or /skill:build and /skill:absent.\n"  # crossref-guard: ignore
+            "See https://github.com/example/ak-gone and git@github.com:example/ak-gone.git.\n"  # crossref-guard: ignore
             "Temp dir ak-tmp-1 and schema ak-legacy.report/v2 are fine.\n"  # crossref-guard: ignore
             "ak-skipped here crossref-guard: ignore\n",
             encoding="utf-8",

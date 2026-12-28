@@ -17,11 +17,38 @@ test('skill names are converted in every form upstream uses', () => {
     ['Run `/ak-plan --hard`, or /ak:plan.', 'Run `/skill:plan --hard`, or /skill:plan.'],
     ['/ak-plan validate', '/skill:plan validate'],
     ['`../../ak-git/references/x.md`', '`../../git/references/x.md`'],
-    ['"$SKILLS/ak-git/scripts/a.sh" {dir}/ak-git/b', '"$SKILLS/git/scripts/a.sh" {dir}/git/b'],
+    ['"$SKILLS/ak-git/scripts/a.sh" and .claude/skills/ak-git', '"$SKILLS/git/scripts/a.sh" and .claude/skills/git'],
+    ['`ak-git --auto`, **ak-git** and (ak-plan, ak-docs).', '`git --auto`, **git** and (plan, docs).'],
+    ['<ak-git skill dir>/scripts/a.sh', '<git skill dir>/scripts/a.sh'],
+    ['See https://github.com/example/ak-plan and `ak-plan`.', 'See https://github.com/example/ak-plan and `plan`.'],
     ['ak-research/ak-debug as relevant', 'research/debug as relevant'],
+    ['the installed ak-unknown/ak-plan, and ak-git\'s log', 'the installed ak-unknown/plan, and git\'s log'],
+    ['for example `fix(ak-plan): state it`', 'for example `fix(plan): state it`'],
     ['/skill:ak-plan x', '/skill:plan x'],
-    ["const ID = 'ak-dogfood';", "const ID = 'dogfood';"],
   ]) assert.equal(convertText(from, 'skills/x.md'), to);
+});
+
+test('in code, only references to a skill are converted', () => {
+  for (const [from, to] of [
+    ["const DOGFOOD_SKILL_ID = 'ak-dogfood';", "const DOGFOOD_SKILL_ID = 'dogfood';"],
+    ['  "skill_name": "ak-docs",', '  "skill_name": "docs",'],
+    ['"note": "Input for the ak-docs evaluation, or the ak-plan skill."', '"note": "Input for the docs evaluation, or the plan skill."'],
+    ["path.join(root, '../skills/ak-git/scripts/x.cjs')", "path.join(root, '../skills/git/scripts/x.cjs')"],
+    ["path.join(root, 'skills', 'ak-git')", "path.join(root, 'skills', 'git')"],
+    ['lines.push(`Run /ak-plan ${file}`);', 'lines.push(`Run /skill:plan ${file}`);'],
+    ["console.error('[ak-docs loader] failed');", "console.error('[docs loader] failed');"],
+    [' * Loader for ak-docs config files.', ' * Loader for docs config files.'],
+    ['# Helpers for ak-git, see `ak-plan`.', '# Helpers for git, see `plan`.'],
+  ]) assert.equal(convertText(from, 'extensions/kit-runtime/x.cjs'), to);
+  for (const text of [
+    'const binary = "ak-test-runner", other = "ak-plan";', "spawn('ak-git', ['status']);", 'npx ak-plan run', 'const label = `ak-plan`;',
+    'if (name === "ak-docs") return;', 'import x from "@example/ak-plan";', '"bin": { "ak-git": "cli.js" }', 'cp a /opt/ak-git/bin',
+  ]) {
+    assert.equal(convertText(text, 'extensions/kit-runtime/x.cjs'), text);
+    assert.equal(convertText(`\`\`\`js\n${text}\n\`\`\``, 'skills/x.md'), `\`\`\`js\n${text}\n\`\`\``, 'fenced');
+  }
+  const fenced = '```bash\n/ak-plan x\nnode ../ak-git/scripts/a.cjs\n```\nThen ak-plan.\n';
+  assert.equal(convertText(fenced, 'skills/x.md'), '```bash\n/skill:plan x\nnode ../git/scripts/a.cjs\n```\nThen plan.\n');
 });
 
 test('names that are not skills stay', () => {
@@ -29,6 +56,8 @@ test('names that are not skills stay', () => {
     'ak journal create', '.ak.json', '.ak-plan', '--ak-plan', 'ak-engineer-plan.md', 'ak-git-dir', "mkdtemp('ak-plan-')",
     'ak-dogfood.report/v2', 'ak-unknown', 'break-plan', 'make ak_plan', '/tmp/ak-plan-x',
     "const OLD = 'ak-plan'; // crossref-guard: ignore",
+    'https://github.com/example/ak-plan', '[x](https://example.test/ak-git/release)', 'https://x.test/skills/ak-plan/SKILL.md', 'https://x.test/?a=/ak-plan',
+    'git@github.com:example/ak-plan.git', 'github.com/example/ak-git', 'const binary = "ak-plan";', '`npm i ak-plan`', 'ak-plan.service', '/opt/ak-git/bin',
   ]) assert.equal(convertText(text, 'skills/x.md'), text);
 });
 
