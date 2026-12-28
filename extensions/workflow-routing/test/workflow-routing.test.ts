@@ -17,7 +17,7 @@ const RETIRED_TOOL = ['consult', 'advisor'].join('_');
 const RETIRED_COMMANDS = ['advisor', 'back', ['cancel', 'advisor'].join('-'), 'consult'];
 
 const OPUS = 'anthropic/claude-opus-5-5';
-const SOL = 'openai-codex/gpt-6.1-sol';
+const SOL = 'openai-codex/gpt-6.2-sol';
 
 function createBus() {
   const emitter = new EventEmitter();
@@ -356,10 +356,10 @@ test('workflow names the running controller and delegates reviews to the model p
   assert.match(workflow, /implementing model is anthropic\/claude-opus-5-5 \(anthropic family\)/);
   assert.match(workflow, /You remain the controller \(running anthropic\/claude-opus-5-5\)\./);
   assert.doesNotMatch(workflow, /Opus controller/);
-  const gpt = await workflowText(extensionHarness({ controllerModel: 'openai-codex/gpt-6.1-sol', controllerFamily: 'openai', reviewerModel: OPUS }));
-  assert.match(gpt, /You remain the controller \(running openai-codex\/gpt-6\.1-sol\)\./);
+  const gpt = await workflowText(extensionHarness({ controllerModel: 'openai-codex/gpt-6.2-sol', controllerFamily: 'openai', reviewerModel: OPUS }));
+  assert.match(gpt, /You remain the controller \(running openai-codex\/gpt-6\.2-sol\)\./);
   assert.match(gpt, /ALWAYS pass model: "anthropic\/claude-opus-5-5"/);
-  assert.match(workflow, /ALWAYS pass model: "openai-codex\/gpt-6\.1-sol"/);
+  assert.match(workflow, /ALWAYS pass model: "openai-codex\/gpt-6\.2-sol"/);
   assert.match(workflow, /children then run on the controller fallback chain\./);
   assert.equal(workflow.includes(RETIRED_TOOL), false);
   assert.match(workflow, /spawn `counsel` for autonomous counsel and `advisor` for an interactive interview \(herdr only\)/);
