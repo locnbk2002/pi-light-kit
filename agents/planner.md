@@ -101,14 +101,15 @@ After creating the plan folder, update session state so subagents receive the la
 script is in the pi-light-kit package's `extensions/kit-runtime/scripts/`. Its folder depends on how the
 package was installed, so search the project first and Pi's package folders after it:
 ```bash
-node "$(find . "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -path '*/kit-runtime/scripts/set-active-plan.cjs' -print 2>/dev/null | head -1)" {plan-dir}
+script="$(find . "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -path '*/kit-runtime/scripts/set-active-plan.cjs' -print 2>/dev/null | head -1)"
+test -n "$script" && node "$script" {plan-dir}
 ```
 
 For example, `{plan-dir}` is `ai_docs/feature/GH-88-add-authentication`.
 
 This updates the session temp file so all subsequent subagents receive the correct plan context, and
 creates the plan's reports directory that the injected `Reports:` path names. A non-zero exit means
-nothing was persisted (no bound session, or the plan directory does not exist): continue, and pass
+nothing was persisted (the script was not found, no bound session, or the plan directory does not exist): continue, and pass
 the plan path to subagents explicitly. Pass `--clear` instead of a path to deactivate the session plan.
 
 When the search finds nothing, activation is unavailable: pass the plan path to subagents by hand.
