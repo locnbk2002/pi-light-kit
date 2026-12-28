@@ -10,7 +10,32 @@
     "allow: tokens the cross-reference guard must not take for skills.",
     "pathMap: upstream Pi-build path prefix -> kit path prefix, first match wins. pathRename: substring renames applied after it."
   ],
-  "skillNames": {},
+  "skillNames": {
+    "ak-backend-development": "backend-development",
+    "ak-brainstorm": "brainstorm",
+    "ak-code-review": "code-review",
+    "ak-cook": "cook",
+    "ak-databases": "databases",
+    "ak-debug": "debug",
+    "ak-docs": "docs",
+    "ak-docs-seeker": "docs-seeker",
+    "ak-dogfood": "dogfood",
+    "ak-fix": "fix",
+    "ak-frontend-design": "frontend-design",
+    "ak-frontend-development": "frontend-development",
+    "ak-git": "git",
+    "ak-journal": "journal",
+    "ak-plan": "plan",
+    "ak-research": "research",
+    "ak-scout": "scout",
+    "ak-security": "security",
+    "ak-team": "team",
+    "ak-test": "test",
+    "ak-ui-styling": "ui-styling",
+    "ak-web-frameworks": "web-frameworks",
+    "ak-web-testing": "web-testing",
+    "ak-worktree": "worktree"
+  },
   "replace": {
     "ak-agent-browser": "the `browser` tool",
     "ak-chrome-profile": "the `browser` tool (your signed-in profile)",
@@ -18,17 +43,23 @@
     "ak-problem-solving": "a `counsel` subagent",
     "ak-fable-thinking": "a `counsel` subagent",
     "ak-predict": "a cross-family review subagent",
-    "ak-review-pr": "`ak-code-review`",
-    "ak-scenario": "`ak-code-review` (edge-case pass)",
-    "ak-repomix": "`ak-scout`",
-    "ak-folder-context": "`ak-docs`",
+    "ak-review-pr": "`code-review`",
+    "ak-scenario": "`code-review` (edge-case pass)",
+    "ak-repomix": "`scout`",
+    "ak-folder-context": "`docs`",
     "ak-orchestrate": "`subagent`",
     "ak-project-management": "the plan files",
     "ak-tech-graph": "inline Mermaid",
     "ak-ai-multimodal": "native vision",
     "ak-ship": "the repository's `create-mr` skill"
   },
-  "wording": [],
+  "wording": [
+    { "from": "<ak-git-dir>", "to": "<git skill dir>" },
+    { "from": "under the git SKILL.md delegation rule", "to": "under the `git` skill's delegation rule" },
+    { "from": "schema-only design is databases.", "to": "schema-only design is the `databases` skill." },
+    { "from": "writing new tests is test.", "to": "writing new tests is the `test` skill." },
+    { "from": "`/skill:cook <task|plan-path> [flags]` in Claude Code;", "to": "`/skill:cook <task|plan-path> [flags]` in the Pi CLI;" }
+  ],
   "remove": [
     "ak-issue-to-plan",
     "ak-vibe",
@@ -45,9 +76,9 @@
     "ak-seo"
   ],
   "droppedPaths": [
-    "skills/ak-brainstorm/references/html-output-mode.md",
-    "skills/ak-plan/references/html-output.md",
-    "skills/ak-worktree/scripts/mini-yaml-parser.cjs",
+    "skills/brainstorm/references/html-output-mode.md",
+    "skills/plan/references/html-output.md",
+    "skills/worktree/scripts/mini-yaml-parser.cjs",
     "extensions/kit-runtime/hooks/lib/pr-body-contract.cjs",
     "extensions/kit-runtime/hooks/lib/writing-language.cjs",
     "extensions/kit-runtime/scripts/worktree.cjs",
@@ -55,7 +86,7 @@
     "extensions/kit-runtime/sidecars/scripts/worktree.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.test.cjs",
     "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py",
-    "skills/ak-dogfood/scripts/background-feedback.cjs"
+    "skills/dogfood/scripts/background-feedback.cjs"
   ],
   "allow": [
     "ak-optional",
@@ -68,7 +99,6 @@
     "ak-journal-*",
     "ak-wt-*",
     "ak-code-review-shards",
-    "ak-git-dir",
     "ak-commit-scope",
     "ak-playwright"
   ],
@@ -97,7 +127,7 @@
     ]
   ],
   "kitOwnedPaths": [
-    "skills/ak-team/SKILL.md",
+    "skills/team/SKILL.md",
     "extensions/kit-runtime/hooks/host-pressure-reminder.cjs"
   ]
 }

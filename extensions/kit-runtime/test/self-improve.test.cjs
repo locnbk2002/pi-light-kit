@@ -155,6 +155,21 @@ test('a clean use is an observation, and a /skill: expansion counts as an invoca
   assert.equal(extracted.events[0].skill.id, 'demo-skill');
 });
 
+test('a dogfood run is recognised under the current skill name and the one old sessions hold', (t) => {
+  const fx = fixture(t);
+  for (const name of ['dogfood', 'ak-dogfood']) { // crossref-guard: ignore
+    // The old folder is gone after the rename; the current one exists.
+    const file = path.join(fx.project, '.pi', 'skills', name, 'SKILL.md');
+    if (name === 'dogfood') {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '# dogfood\n');
+    }
+    const extracted = extract(fx, `dog-${name}`, [readSkill(1, fx.skillFile), readSkill(2, file), said(3)]);
+    assert.ok(signalNames(extracted.events).includes('demo-skill:explicit_dogfood/none'), name);
+    assert.equal(signalNames(extracted.events).includes(`${name}:explicit_dogfood/none`), false, 'dogfood never reviews itself');
+  }
+});
+
 test('trouble copied from a parent session before the header time is not counted again', (t) => {
   const fx = fixture(t);
   const extracted = extract(fx, 'fork', [
@@ -309,7 +324,7 @@ test('a weak signal needs two sessions, a strong one needs one, and both age out
   assert.equal(candidate.skill, 'demo-skill');
   assert.deepEqual(candidate.reasons.map((reason) => [reason.type, reason.error_class, reason.strength, reason.sessions]), [['tool_error', 'command_failed', 'weak', 2]]);
   assert.equal(candidate.event_ids.length, 2);
-  assert.equal(candidate.command, `/skill:ak-dogfood --skill demo-skill --evidence ${candidate.event_ids.join(',')}`);
+  assert.equal(candidate.command, `/skill:dogfood --skill demo-skill --evidence ${candidate.event_ids.join(',')}`);
   assert.deepEqual(screened(fx, new Date(NOW.getTime() + 8 * store.DAY_MS)), []);
 
   const strong = fixture(t);
@@ -401,7 +416,7 @@ test('the commands report status, history, review decisions and bounded evidence
   assert.equal(status.code, 0);
   const [candidate] = JSON.parse(status.text).data.candidates;
   assert.equal(candidate.skill, 'demo-skill');
-  assert.match(run(['status']).text, /review: \/skill:ak-dogfood --skill demo-skill --evidence sie_/);
+  assert.match(run(['status']).text, /review: \/skill:dogfood --skill demo-skill --evidence sie_/);
   assert.equal(status.text.includes(fx.root), false, 'no install path in the output');
 
   assert.equal(run(['history', '--skill', 'demo-skill', '--limit', '1', '--json']).data.data.events.length, 1);

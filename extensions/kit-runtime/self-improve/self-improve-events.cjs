@@ -18,7 +18,9 @@ const SCHEMA_VERSION = 1;
 const RUNTIME = 'pi';
 const MAX_EVIDENCE_REFS = 8;
 const MAX_SKILL_FILE_BYTES = 1024 * 1024;
-const DOGFOOD_SKILL_ID = 'ak-dogfood';
+const DOGFOOD_SKILL_ID = 'dogfood';
+// Sessions recorded before the skill was renamed still name it this way.
+const DOGFOOD_SKILL_IDS = new Set([DOGFOOD_SKILL_ID, 'ak-dogfood']); // crossref-guard: ignore
 
 const SKILL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,48}$/;
@@ -417,7 +419,7 @@ function extractSessionEvents(input) {
 
   const sessionReference = sessionRef(sessionId);
   const projectReference = projectRef(projectDir);
-  const dogfoodRan = [...skills.values()].some((skill) => skill.id === DOGFOOD_SKILL_ID);
+  const dogfoodRan = [...skills.values()].some((skill) => DOGFOOD_SKILL_IDS.has(skill.id));
   const byEventId = new Map();
   const skillFiles = new Map();
   for (const skill of skills.values()) {
@@ -428,7 +430,7 @@ function extractSessionEvents(input) {
       skillFiles.get(versionKey).push(skill.file);
     }
     const signals = [...skill.signals.values()];
-    if (dogfoodRan && skill.id !== DOGFOOD_SKILL_ID) signals.push({ type: 'explicit_dogfood', errorClass: 'none', count: 1, refs: [] });
+    if (dogfoodRan && !DOGFOOD_SKILL_IDS.has(skill.id)) signals.push({ type: 'explicit_dogfood', errorClass: 'none', count: 1, refs: [] });
     if (!signals.length) signals.push({ type: 'none', errorClass: 'none', count: 0, refs: [] });
     for (const signal of signals) {
       const fingerprint = fingerprintOf(skill.id, digest, signal.type, signal.errorClass);

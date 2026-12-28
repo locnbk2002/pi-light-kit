@@ -1,0 +1,14 @@
+# Ultra Verifier Mode (`--ultra`)
+
+<!-- pi-light-kit: ak-optional -->
+If `ak` is not on PATH, create and edit `plan.md` and `phase-NN-*.md` directly with the same templates; the files are the source of truth.
+
+Best-of-5 independent candidate plans → single strongest-model verifier selection → materialize winner unchanged.
+
+Follows the shared Ultra Verifier protocol in `../../brainstorm/references/ultra-verifier-mode.md` (evidence packet, usable-candidate gate, anonymization, reject-all, receipt). Plan-specific steps:
+
+1. **Scaffold and read**: Scaffold with `ak plan` and run the generated-file read pass per `cli-integration.md`.
+2. **Dispatch 5 parallel `planner` subagents**: Each prompt carries the identical evidence packet and writes to `{plan-dir}/reports/planner-ultra-candidate-{N}.md`.
+3. **Verify**: `kongming` scores the anonymized candidates against the rubric.
+4. **Materialize winner**: Write the winning candidate into `plan.md` + `phase-*.md` unchanged; record the ranking appendix in the report.
+5. **Run Red-Team & Validation gates** before task hydration.

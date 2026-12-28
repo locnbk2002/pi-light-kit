@@ -23,7 +23,7 @@ Use a skill by reading its `SKILL.md` and following it, because your tool list h
 path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
 runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
 (`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
-find in none of them: kits ship different skills. The `ak-journal` skill owns where entries are saved.
+find in none of them: kits ship different skills. The `journal` skill owns where entries are saved.
 
 ## Core Responsibilities
 

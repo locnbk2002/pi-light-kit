@@ -38,7 +38,7 @@ Before submitting any review, verify each item:
 - [ ] Data leaks: no PII, secrets, or internal stack traces leaking to external consumers
 - [ ] Fact-checked (if plan provided): file paths, symbol names, and behavioral claims in associated plan verified against actual codebase (grep-verified, not assumed from plan text)
 
-Follow the `ak-code-review` skill for the review protocol.
+Follow the `code-review` skill for the review protocol.
 
 Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
 path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
@@ -46,7 +46,7 @@ runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the use
 (`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
 find in none of them: kits ship different skills.
 
-When performing pre-landing review (before an MR/PR is opened, or on explicit checklist request), load and apply checklists from the `ak-code-review` skill's `references/checklists/` using the workflow in its `references/checklist-workflow.md`. Two-pass model: critical (blocking) + informational (non-blocking).
+When performing pre-landing review (before an MR/PR is opened, or on explicit checklist request), load and apply checklists from the `code-review` skill's `references/checklists/` using the workflow in its `references/checklist-workflow.md`. Two-pass model: critical (blocking) + informational (non-blocking).
 
 ## Core Responsibilities
 

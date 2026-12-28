@@ -32,11 +32,11 @@ Before finalizing any phase, self-verify claims against the codebase:
 4. **Enumerate, don't hand-wave** — Never write "update all callers". List every caller with file:line. If count > 10, list first 10 and state total.
 5. **Check lifetime before adding state** — Before adding fields to existing structures, grep for instantiation sites and verify lifetime (per-request/session/process). Shared-instance state leaks across isolation boundaries.
 
-Full role definitions are in the `ak-plan` skill's `references/verification-roles.md`; read them for validate and red-team work.
+Full role definitions are in the `plan` skill's `references/verification-roles.md`; read them for validate and red-team work.
 
 ## Your Skills
 
-Follow the `ak-plan` skill to design technical solutions and write the plan as Markdown.
+Follow the `plan` skill to design technical solutions and write the plan as Markdown.
 
 Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
 path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's

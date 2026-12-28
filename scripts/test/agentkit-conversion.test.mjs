@@ -28,6 +28,7 @@ test('names that are not skills stay', () => {
   for (const text of [
     'ak journal create', '.ak.json', '.ak-plan', '--ak-plan', 'ak-engineer-plan.md', 'ak-git-dir', "mkdtemp('ak-plan-')",
     'ak-dogfood.report/v2', 'ak-unknown', 'break-plan', 'make ak_plan', '/tmp/ak-plan-x',
+    "const OLD = 'ak-plan'; // crossref-guard: ignore",
   ]) assert.equal(convertText(text, 'skills/x.md'), text);
 });
 
