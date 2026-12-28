@@ -2,11 +2,12 @@
 # Sync pi-light-kit with the latest AgentKit engineer beta.
 #
 # Usage: scripts/sync-agentkit.sh [--to <version>] [--no-self-update]
+#        scripts/sync-agentkit.sh --dry-run [--from <version>] [--to <version>]
 #        scripts/sync-agentkit.sh --no-branch [--from <version>] [--to <version>] [--skip-checks]
 #
 # Reads the last synced version from .agentkit-upstream, finds the newest beta
-# engineer release, builds both Pi projections with `ak`, applies the change
-# (scripts/sync-agentkit-apply.mjs), rewrites mentions of non-shipped skills,
+# engineer release, builds both Pi projections with `ak`, converts both to the
+# kit's names and wording and merges the change (scripts/sync-agentkit-apply.mjs),
 # then runs the cross-reference guard, tests and typecheck. Work happens on a
 # sync/agentkit-<version> branch cut from the current branch, whose
 # .agentkit-upstream is the baseline. When that sync branch already exists
@@ -14,6 +15,11 @@
 # --from (replay an older baseline) and --skip-checks (tests of this script)
 # need --no-branch, which works in the current tree. Nothing is committed or
 # pushed; the report is written to sync-report.md at the repo root (untracked).
+#
+# --dry-run prints the file report and leaves the checkout and the `ak` CLI as
+# they are: no sign-in, branch, baseline, report file or checks. It needs `ak`
+# to be signed in already. For two builds on disk no sign-in is needed:
+#   node scripts/sync-agentkit-apply.mjs <old .pi dir> <new .pi dir> --dry-run
 #
 # Auth: an existing `ak` sign-in, or AGENTKIT_API_KEY in the environment.
 # Exit codes: 0 synced cleanly, already current, or sync branch already open;
@@ -29,6 +35,7 @@ FROM=""
 BRANCH=1
 SELF_UPDATE=1
 CHECKS=1
+DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --to) TO="$2"; shift 2 ;;
@@ -36,7 +43,8 @@ while [ $# -gt 0 ]; do
     --no-branch) BRANCH=0; shift ;;
     --no-self-update) SELF_UPDATE=0; shift ;;
     --skip-checks) CHECKS=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -45,10 +53,11 @@ die() { echo "sync-agentkit: $*" >&2; exit 1; }
 command -v ak >/dev/null || die "ak CLI not found (install: curl -fsSL https://agentkit.best/install.sh | AK_CHANNEL=beta sh)"
 command -v git >/dev/null || die "git not found"
 
+if [ "$DRY_RUN" = 1 ]; then BRANCH=0; SELF_UPDATE=0; CHECKS=0; fi
 if [ "$BRANCH" = 1 ] && { [ -n "$FROM" ] || [ "$CHECKS" = 0 ]; }; then
   die "--from and --skip-checks need --no-branch"
 fi
-[ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has uncommitted changes"
+[ "$DRY_RUN" = 1 ] || [ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree has uncommitted changes"
 FROM="${FROM:-$(tr -d '[:space:]' < .agentkit-upstream)}"
 [ -n "$FROM" ] || die ".agentkit-upstream is empty"
 
@@ -80,7 +89,7 @@ if [ "$BRANCH" = 1 ]; then
 fi
 echo "sync-agentkit: $FROM -> $TO"
 
-if ! ak whoami >/dev/null 2>&1; then
+if [ "$DRY_RUN" = 0 ] && ! ak whoami >/dev/null 2>&1; then
   [ -n "${AGENTKIT_API_KEY:-}" ] || die "not signed in to AgentKit and AGENTKIT_API_KEY is unset"
   ak login --no-interactive >/dev/null || die "ak login with AGENTKIT_API_KEY failed"
 fi
@@ -90,7 +99,6 @@ if [ "$BRANCH" = 1 ]; then
 fi
 
 WORK="$(mktemp -d)"
-export SYNC_WORK_DIR="$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
 for version in "$FROM" "$TO"; do
@@ -102,18 +110,21 @@ done
 
 STATUS=0
 APPLY=0
+APPLY_ARGS=()
+[ "$DRY_RUN" = 0 ] || APPLY_ARGS+=(--dry-run)
 node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engineer/.pi" \
-  --report "$WORK/files.md" >/dev/null 2>"$WORK/apply.err" || APPLY=$?
+  --report "$WORK/files.md" "${APPLY_ARGS[@]}" >/dev/null 2>"$WORK/apply.err" || APPLY=$?
 case "$APPLY" in
   0) ;;
   3) STATUS=2 ;;
   *) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
-     die "applying $FROM -> $TO failed (exit $APPLY); the tree is partly updated, see the errors above" ;;
+     die "applying $FROM -> $TO failed (exit $APPLY); no file was changed, see the errors above" ;;
 esac
 
-mapfile -t TOUCHED < "$WORK/sync-touched-files.txt"
-if [ "${#TOUCHED[@]}" -gt 0 ]; then
-  node scripts/rewrite-nonshipped-refs.mjs "${TOUCHED[@]}" >"$WORK/rewrite.log" || true
+if [ "$DRY_RUN" = 1 ]; then
+  cat "$WORK/files.md"
+  echo "sync-agentkit: dry run, nothing was changed"
+  exit "$STATUS"
 fi
 printf '%s\n' "$TO" > .agentkit-upstream
 
@@ -151,12 +162,6 @@ CONFLICTS="$(git grep --untracked -l -e '^<<<<<<< pi-light-kit' -- . ':!node_mod
   echo
   if [ -n "$CONFLICTS" ]; then printf -- '- %s\n' $CONFLICTS; else echo "- none"; fi
   echo
-  if [ -s "$WORK/rewrite.log" ]; then
-    echo "## Rewritten non-shipped mentions"
-    echo
-    sed 's/^/- /' "$WORK/rewrite.log"
-    echo
-  fi
   sed 's/^# AgentKit sync: file changes$/## File changes/; s/^## /### /; s/^### File changes$/## File changes/' "$WORK/files.md"
 } > sync-report.md
 

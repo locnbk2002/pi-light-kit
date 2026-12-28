@@ -2,11 +2,16 @@
 """Validate installed AgentKit skill references from the live skill tree.
 
 The script discovers skills and aliases from current ``SKILL.md`` files. It
-does not carry a production skill inventory or expected workflow chain.
+does not carry a production skill inventory or expected workflow chain. It
+checks ``/skill:<name>`` and ``/ak-<name>`` commands, the frontmatter lists
+``requires``, ``related``, ``follows`` and ``precedes``, and file paths into
+another skill (``../<name>/references/x.md`` or ``<name>/references/x.md``).
 
 With ``--mentions`` it also scans the given roots for any ``ak-<name>`` token
-(backticked, bare or a ``../ak-<name>/`` path, in or out of code fences) that
-names a skill the tree does not ship. Tokens matching an ``allow`` pattern in
+(backticked, bare or a ``../ak-<name>/`` path, in or out of code fences) and
+any ``/skill:<name>`` command that names a skill the tree does not ship. A
+plain word such as ``plan`` cannot be told from prose, so only these forms are
+checked. Tokens matching an ``allow`` pattern in
 ``--allow-file`` (a JSON object with an ``allow`` list of fnmatch patterns) are
 not skills; a line holding ``crossref-guard: ignore`` is skipped.
 
@@ -28,12 +33,18 @@ from pathlib import Path
 
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 CODE_FENCE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
-# Body references use /ak-<slug>; the legacy /ak:<slug> alias still resolves.
-BODY_REF_RE = re.compile(r"(?<![\w./-])/ak[-:]([a-z0-9][a-z0-9-]*)")
+# Body references use /skill:<name> or /ak-<slug>; the legacy /ak:<slug> alias still resolves.
+BODY_REF_RE = re.compile(r"(?<![\w./-])/(?:skill:(?:ak-)?|ak[-:])([a-z0-9][a-z0-9-]*)")
+COMMAND_RE = re.compile(r"(?<![\w./-])/skill:([a-z0-9][a-z0-9-]*)")
+# A path into a skill's own folders, from inside another skill or by skill name.
+PATH_RE = re.compile(
+    r"(?<![\w./${}<>-])((?:\.\./)*[a-z0-9][a-z0-9-]*/(?:references|scripts|assets)/[\w./-]*\w|(?:\.\./)+[a-z0-9][a-z0-9-]*/SKILL\.md)"
+)
 NAME_RE = re.compile(r"^name:\s*[\"']?([^\"'\n]+)[\"']?\s*$", re.MULTILINE)
-LIST_FIELD_RE = re.compile(r"^(requires|related):\s*\[(.*?)\]\s*$", re.MULTILINE)
+LIST_FIELD_RE = re.compile(r"^\s*(requires|related|follows|precedes):\s*\[(.*?)\]\s*$", re.MULTILINE)
 SKIP_PARTS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
-MENTION_RE = re.compile(r"(?<![\w-])ak-[a-z][a-z0-9-]*[a-z0-9]")
+# `ak-x.report/v2` is a schema id, not a mention.
+MENTION_RE = re.compile(r"(?<![\w-])ak-[a-z][a-z0-9-]*[a-z0-9](?![a-z0-9]|\.[a-z-]+/v\d)")
 MENTION_SUFFIXES = frozenset({".md", ".cjs", ".mjs", ".js", ".ts", ".py", ".sh", ".json", ".yaml", ".yml"})
 IGNORE_MARKER = "crossref-guard: ignore"
 
@@ -76,6 +87,20 @@ def _aliases(relative_dir: str, name: str) -> set[str]:
     }
 
 
+def _broken_paths(skill_dir: Path, skills_dir: Path) -> list[dict[str, str]]:
+    """Paths into a sibling skill, in one skill's Markdown, that lead nowhere."""
+    broken: list[dict[str, str]] = []
+    for document in sorted(skill_dir.rglob("*.md")):
+        if any(part in SKIP_PARTS for part in document.parts):
+            continue
+        for raw in PATH_RE.findall(document.read_text(encoding="utf-8", errors="replace")):
+            # SKILL.md paths start at the skill folder, references often at their own.
+            bases = [document.parent, skill_dir] if raw.startswith("../") else [skills_dir, document.parent, skill_dir]
+            if not any((base / raw).exists() for base in bases):
+                broken.append({"from": document.relative_to(skills_dir).as_posix(), "ref": raw})
+    return broken
+
+
 def scan_skills(skills_dir: Path) -> dict[str, dict[str, object]]:
     """Return the discovered skill nodes keyed by repository-relative folder."""
     skills: dict[str, dict[str, object]] = {}
@@ -90,6 +115,7 @@ def scan_skills(skills_dir: Path) -> dict[str, dict[str, object]]:
             "name": name,
             "aliases": _aliases(key, name),
             "refs": _body_refs(content) | _metadata_refs(content),
+            "broken_paths": _broken_paths(skill_file.parent, skills_dir),
         }
     return skills
 
@@ -108,6 +134,7 @@ def validate_references(skills: dict[str, dict[str, object]]) -> dict[str, objec
     edges: dict[str, list[str]] = {}
     broken: list[dict[str, str]] = []
     for key, data in skills.items():
+        broken.extend(data["broken_paths"])  # type: ignore[arg-type]
         targets: set[str] = set()
         own_aliases = data["aliases"]
         for ref in data["refs"]:  # type: ignore[union-attr]
@@ -133,7 +160,7 @@ def validate_references(skills: dict[str, dict[str, object]]) -> dict[str, objec
 def scan_mentions(
     roots: list[Path], shipped: set[str], allow: list[str]
 ) -> list[dict[str, object]]:
-    """Return every ak-<name> token under roots that is neither shipped nor allowed."""
+    """Return every ak-<name> token and /skill: command under roots that is neither shipped nor allowed."""
     found: list[dict[str, object]] = []
     for root in roots:
         files = [root] if root.is_file() else sorted(root.rglob("*"))
@@ -146,7 +173,7 @@ def scan_mentions(
             for number, line in enumerate(lines, 1):
                 if IGNORE_MARKER in line:
                     continue
-                for token in MENTION_RE.findall(line):
+                for token in dict.fromkeys(MENTION_RE.findall(line) + COMMAND_RE.findall(line)):
                     if token in shipped or any(fnmatch.fnmatchcase(token, p) for p in allow):
                         continue
                     found.append({"file": path.as_posix(), "line": number, "name": token})
@@ -160,7 +187,7 @@ def print_report(result: dict[str, object]) -> None:
     print(f"Broken references: {len(result['broken'])}")
     print(f"Ambiguous aliases: {len(result['ambiguous_aliases'])}")
     for item in result["broken"]:  # type: ignore[union-attr]
-        print(f"  {item['from']} -> /ak-{item['ref']}")
+        print(f"  {item['from']} -> {item['ref']}")
     for alias, owners in result["ambiguous_aliases"].items():  # type: ignore[union-attr]
         print(f"  alias {alias}: {', '.join(owners)}")
     if "unshipped_mentions" in result:
@@ -173,32 +200,40 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
         fixtures = {
-            "ak-build": "---\nname: ak-build\nrelated: [ak-review]\n---\nRun /ak-review, see skills/ak-gone.\n",  # crossref-guard: ignore
-            "ak-review": "---\nname: ak-review\n---\nReview output.\n```\n/ak-not-real\n```\n",  # crossref-guard: ignore
-            "ak-broken": "---\nname: ak-broken\n---\nRun /ak-missing.\n",  # crossref-guard: ignore
-            "ak-legacy": "---\nname: ak:legacy\n---\nRun /ak:build.\n",  # crossref-guard: ignore
+            "build": "---\nname: build\nmetadata:\n  workflow:\n    follows: [review]\n---\nRun /skill:review, read `../review/references/x.md`.\n",  # crossref-guard: ignore
+            "review": "---\nname: review\n---\nReview output; see `build/SKILL.md`.\n```\n/skill:not-real\n```\n",  # crossref-guard: ignore
+            "broken": "---\nname: broken\n    precedes: [gone]\n---\nRun /skill:missing, read ../review/references/no.md, `absent/references/x.md` and /tmp/x.\n",  # crossref-guard: ignore
+            "ak-legacy": "---\nname: ak:legacy\nrelated: [build]\n---\nRun /ak:build.\n",  # crossref-guard: ignore
+            "ak-prefixed": "---\nname: ak-prefixed\n---\nRun /ak-legacy or /skill:ak-legacy.\n",  # crossref-guard: ignore
         }
         for name, content in fixtures.items():
             folder = root / name
             folder.mkdir()
             (folder / "SKILL.md").write_text(content, encoding="utf-8")
+        (root / "review" / "references").mkdir()
+        (root / "review" / "references" / "x.md").write_text("See ../../build/SKILL.md.\n", encoding="utf-8")
         result = validate_references(scan_skills(root))
         assert result["skills"] == len(fixtures)
-        assert result["edges"] == {"ak-build": ["ak-review"], "ak-legacy": ["ak-build"]}  # crossref-guard: ignore
-        assert result["broken"] == [{"from": "ak-broken", "ref": "missing"}]  # crossref-guard: ignore
+        assert result["edges"] == {"build": ["review"], "ak-legacy": ["build"], "ak-prefixed": ["ak-legacy"]}, result  # crossref-guard: ignore
+        assert sorted((item["from"], item["ref"]) for item in result["broken"]) == [  # type: ignore[union-attr]
+            ("broken", "gone"),
+            ("broken", "missing"),
+            ("broken/SKILL.md", "../review/references/no.md"),
+            ("broken/SKILL.md", "absent/references/x.md"),
+        ], result["broken"]
         assert result["ambiguous_aliases"] == {}
 
         docs = root / "docs"
         docs.mkdir()
         (docs / "guide.md").write_text(
-            "Use `ak-review`, then `ak-gone` and ../ak-vanished/x.md.\n"  # crossref-guard: ignore
-            "Temp dir ak-tmp-1 is fine.\n"  # crossref-guard: ignore
+            "Use `ak-legacy`, then `ak-gone` and ../ak-vanished/x.md, or /skill:build and /skill:absent.\n"  # crossref-guard: ignore
+            "Temp dir ak-tmp-1 and schema ak-legacy.report/v2 are fine.\n"  # crossref-guard: ignore
             "ak-skipped here crossref-guard: ignore\n",
             encoding="utf-8",
         )
         shipped = {str(key) for key in scan_skills(root)}
         mentions = scan_mentions([docs], shipped, ["ak-tmp-*"])  # crossref-guard: ignore
-        assert [(m["line"], m["name"]) for m in mentions] == [(1, "ak-gone"), (1, "ak-vanished")], mentions  # crossref-guard: ignore
+        assert [(m["line"], m["name"]) for m in mentions] == [(1, "ak-gone"), (1, "ak-vanished"), (1, "absent")], mentions  # crossref-guard: ignore
     print("[OK] source-derived cross-reference self-test")
 
 
