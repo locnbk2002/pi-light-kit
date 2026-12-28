@@ -261,10 +261,13 @@ module.exports = {{
         try:
             config_content = self.generate_config_string()
 
-            self.output_path.write_text(config_content, encoding='utf-8')
+            with self.output_path.open("x", encoding="utf-8") as output:
+                output.write(config_content)
 
             return True, f"Configuration written to {self.output_path}"
 
+        except FileExistsError:
+            return False, f"{self.output_path} already exists. Preview with --validate-only or choose a new --output path."
         except OSError as e:
             return False, f"Failed to write config: {e}"
 

@@ -102,7 +102,10 @@ const { context: sessionContext, reason } = describeSessionStateContext({
 
 if (!sessionContext) {
   fail(`no bound session state (${reason}); the active plan was not changed. ` +
-    'Run this from a Pi session started in the project (Pi sets PI_SESSION_ID for bash commands).');
+    (reason === 'runtime-marker-missing'
+      ? 'No runtime marker was found; reinstall pi-light-kit. ' +
+        'Pass the plan path to subagents explicitly.'
+      : 'Run this from a Pi session started in the project (Pi sets PI_SESSION_ID for bash commands).'));
 }
 
 // The session belongs to the project it was bound in. Invoking the script from

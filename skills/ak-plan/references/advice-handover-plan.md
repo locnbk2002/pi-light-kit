@@ -80,7 +80,8 @@ Do not improvise a fix, retry blindly, or reason around the failure.
 Spawn the `kongming` subagent for next-step counsel and pass:
 - the phase and task id,
 - what you attempted (the steps you ran),
-- the exact command and its full output,
+- the exact command and its full output, with secrets, tokens and personal
+  data redacted and each redaction named,
 - the pass condition it failed to meet.
 Apply kongming's guidance, then re-run the Verify step.
 If `kongming` cannot be spawned in this environment, STOP and report the same

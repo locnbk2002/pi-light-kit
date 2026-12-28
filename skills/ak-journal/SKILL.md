@@ -61,12 +61,10 @@ Created files use `YYYY-MM-DD-<slug>.md` with `-2`, `-3`, … collision suffixes
 ## Workflow Position
 
 **Typically follows:** `/ak-cook` (journal after implementation), `/ak-fix` (journal after bug fix)
-**Related:** `the engineer ship skill` (journal after shipping, engineer tier)
+**Related:** the repository's `create-mr` skill (journal after shipping, engineer kit)
 **Terminal skill** — no typical successor.
 
 ## Journal step — opt-out
-
-## Automatic vs explicit invocation
 
 Explicit `/ak-journal` and `ak journal create` are always available and are
 unaffected by any preference or flag.

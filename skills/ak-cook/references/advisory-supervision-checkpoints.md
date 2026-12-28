@@ -7,7 +7,8 @@ identity, host detection, and model routing.
 Spawn `kongming` at these checkpoints:
 
 - **After each phase completes**: pass the phase goal, what changed, and the
-  evidence; ask for a go/no-go and the next risk to watch before the next phase.
+  evidence; ask for an advisory verdict (GO / CONDITIONAL / NO-GO) and the next
+  risk to watch before the next phase.
 - **When stuck**: repeated failures, a blocked step, or contradictory evidence;
   pass everything already tried and the exact obstacle.
 - **On a failed verification**: any test, build, lint, type-check, or a plan
@@ -36,6 +37,7 @@ on any failed Verify.
 **When the workflow reaches a PR** (e.g. handed off to the installed ship
 skill): pass `--advice` to the downstream skill so supervision persists across
 the handoff. Watch and fix CI until every required check is green, then spawn
-`kongming` to review the whole implementation and post its assessment plus
-concrete next steps as a comment directly on the PR and the source issue (when
-one exists).
+`kongming` to review the whole implementation. Kongming is read-only and returns
+its assessment plus concrete next steps; you post that assessment as a comment
+on the PR and the source issue (when one exists), following the evidence and
+posting rules in the shared protocol.

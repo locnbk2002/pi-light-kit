@@ -42,7 +42,8 @@
     "extensions/kit-runtime/scripts/worktree.test.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.cjs",
     "extensions/kit-runtime/sidecars/scripts/worktree.test.cjs",
-    "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py"
+    "extensions/kit-runtime/sidecars/scripts/validate-skill-crossrefs.py",
+    "skills/ak-dogfood/scripts/background-feedback.cjs"
   ],
   "allow": [
     "ak-optional",
@@ -54,7 +55,10 @@
     "ak-engineer-*",
     "ak-journal-*",
     "ak-wt-*",
-    "ak-code-review-shards"
+    "ak-code-review-shards",
+    "ak-git-dir",
+    "ak-commit-scope",
+    "ak-playwright"
   ],
   "pathMap": [
     [

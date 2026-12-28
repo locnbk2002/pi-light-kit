@@ -49,7 +49,7 @@ try {
   const { formatBlockedError } = require('./scout-block/error-formatter.cjs');
   const { formatBroadPatternError } = require('./scout-block/broad-pattern-detector.cjs');
 
-  const { createHookTimer, logHookCrash } = require('./lib/hook-logger.cjs');
+  const { commandLogLabel, createHookTimer, logHookCrash } = require('./lib/hook-logger.cjs');
   const { blockToolUse } = require('./lib/hook-block.cjs');
   const { RUNTIME_MARKER_FILE, readRuntimeMarker } = require('./lib/runtime-state-identity.cjs');
 
@@ -167,7 +167,8 @@ try {
         tool: toolName,
         status: 'block',
         exit: exitCode,
-        target: displayPath || '',
+        // A whole command can carry tokens: log its program name only.
+        target: result.nextStep ? commandLogLabel(toolInput.command) : (displayPath || ''),
         note: 'uninspectable-path'
       });
       process.exit(exitCode);

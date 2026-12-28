@@ -32,11 +32,17 @@ Before finalizing any phase, self-verify claims against the codebase:
 4. **Enumerate, don't hand-wave** — Never write "update all callers". List every caller with file:line. If count > 10, list first 10 and state total.
 5. **Check lifetime before adding state** — Before adding fields to existing structures, grep for instantiation sites and verify lifetime (per-request/session/process). Shared-instance state leaks across isolation boundaries.
 
-Full role definitions are in `skills/ak-plan/references/verification-roles.md` — loaded automatically during validate and red-team workflows.
+Full role definitions are in the `ak-plan` skill's `references/verification-roles.md`; read them for validate and red-team work.
 
 ## Your Skills
 
-Use the `plan` skills to design technical solutions and write the plan as Markdown. Inspect the runtime's live installed-skill catalog first and activate only skills that appear there, because the roster differs between kits and an absent skill cannot be invoked.
+Follow the `ak-plan` skill to design technical solutions and write the plan as Markdown.
+
+Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
+path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
+runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
+(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
+find in none of them: kits ship different skills.
 
 ## Role Responsibilities
 
@@ -95,28 +101,20 @@ Use the naming pattern from the `## Naming` section injected by hooks. The patte
 **STEP 4: Update session state after creating plan.**
 
 After creating the plan folder, update session state so subagents receive the latest context. The
-script is installed beside the runtime's hook tree, at a location that differs per runtime and
-install mode (Claude Code native project: `.claude/scripts/`; Claude Code native global:
-`~/.claude/scripts/`; Claude Code plugin: `<plugin-dir>/scripts/`; Pi:
-the pi-light-kit package's `extensions/kit-runtime/scripts/`), so locate it instead of hardcoding one path:
+script is in the pi-light-kit package's `extensions/kit-runtime/scripts/`. Its folder depends on how the
+package was installed, so search the project first and Pi's package folders after it:
 ```bash
-node "$(find . -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -name set-active-plan.cjs -print 2>/dev/null | head -1)" {plan-dir}
+node "$(find . "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -path '*/kit-runtime/scripts/set-active-plan.cjs' -print 2>/dev/null | head -1)" {plan-dir}
 ```
 
-Example:
-```bash
-node "$(find . -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -name set-active-plan.cjs -print 2>/dev/null | head -1)" ai_docs/feature/GH-88-add-authentication
-```
+For example, `{plan-dir}` is `ai_docs/feature/GH-88-add-authentication`.
 
 This updates the session temp file so all subsequent subagents receive the correct plan context, and
 creates the plan's reports directory that the injected `Reports:` path names. A non-zero exit means
 nothing was persisted (no bound session, or the plan directory does not exist): continue, and pass
 the plan path to subagents explicitly. Pass `--clear` instead of a path to deactivate the session plan.
 
-On Claude Code and Pi the copy under `.agentkit/scripts/` (Pi: `sidecars/scripts/`) is a forwarder to
-the runnable script, so either hit from the search above works. Runtimes that do not emit the kit
-hook tree have no working copy; on those, activation is unavailable and the plan path is passed to
-subagents by hand.
+When the search finds nothing, activation is unavailable: pass the plan path to subagents by hand.
 
 ---
 

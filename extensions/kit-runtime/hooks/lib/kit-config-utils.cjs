@@ -676,11 +676,15 @@ function extractIssueFromBranch(branch) {
 /**
  * Format date according to dateFormat config
  * Supports: YYMMDD, YYMMDD-HHmm, YYYYMMDD, etc.
+ *
+ * pi-light-kit: the stamp is local time, like the DateTime the session context
+ * shows. Upstream uses UTC to match `ak plan create`, which this kit does not use.
+ *
  * @param {string} format - Date format string
+ * @param {Date} [now] - Instant to format (defaults to the current time)
  * @returns {string} Formatted date
  */
-function formatDate(format) {
-  const now = new Date();
+function formatDate(format, now = new Date()) {
   const pad = (n, len = 2) => String(n).padStart(len, '0');
 
   const tokens = {

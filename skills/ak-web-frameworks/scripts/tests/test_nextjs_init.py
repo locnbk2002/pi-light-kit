@@ -1,6 +1,8 @@
 """Tests for nextjs-init.py script."""
 
 import json
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +12,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from nextjs_init import NextJSInitializer
+
+
+def test_skill_quick_start_creates_typescript_app_router(tmp_path):
+    skill_dir = Path(__file__).resolve().parents[2]
+    example = next(line for line in (skill_dir / "SKILL.md").read_text().splitlines()
+                   if line.startswith("python scripts/nextjs_init.py "))
+    _, script, *args = shlex.split(example)
+    subprocess.run([sys.executable, skill_dir / script, *args], cwd=tmp_path, check=True)
+    assert (tmp_path / "my-app" / "app" / "page.tsx").is_file()
+    assert (tmp_path / "my-app" / "tsconfig.json").is_file()
 
 
 class TestNextJSInitializer:

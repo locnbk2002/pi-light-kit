@@ -31,7 +31,9 @@ behind as orphans.
 - Reconcile periodically: list your running dev processes (`ps`, `lsof`) and
   stop the ones that no longer map to an active task or worktree.
 - Stop cleanly first (`SIGTERM` / `pkill -f <pattern>`; `taskkill /PID` on
-  Windows), escalating to a hard kill only if it ignores the signal.
+  Windows), escalating to a hard kill only if it ignores the signal. Prefer the
+  recorded PID or `lsof -ti :PORT`. With `pkill`/`pgrep`, put every option
+  before the pattern: macOS reads `pkill -f name -P 0` as three patterns.
 
 ## Safety
 

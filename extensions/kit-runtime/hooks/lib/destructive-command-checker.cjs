@@ -3,7 +3,7 @@
 /**
  * destructive-command-checker.cjs - Decide whether a shell command would
  * destroy a home directory, a filesystem or drive root, a system directory or
- * a whole disk, before it runs.
+ * a whole disk, or signal nearly every running process, before it runs.
  *
  * Commands are read as shell words, never as raw text, so a destructive
  * command that is only printed, searched for or quoted in a commit message
@@ -164,6 +164,19 @@ function protectedLabel(target, homes) {
 // It is never empty and never matches a protected name.
 const SET = '\u0001set';
 const POSIX_VARIABLE = /\$(?:\{([A-Za-z_]\w*|[0-9@*#?$!-])([^}]*)\}|([A-Za-z_]\w*)|([0-9@*#?$!-]))/g;
+// A braced variable with no other braced variable inside it, so a nested
+// default (`${a:-${b:-~}}`) expands from the inside out.
+const POSIX_INNER_BRACED = /\$\{([A-Za-z_]\w*|[0-9@*#?$!-])((?:[^}$]|\$(?!\{))*)\}/g;
+// Rounds of inside-out expansion; deeper nesting is left as text.
+const MAX_NESTED_EXPANSIONS = 64;
+// Stands for a `$` in text an expansion produced. The shell never expands its
+// own result again, and reading it again would let a value that names itself
+// (`a='${a}${a}'`) double on every round.
+const EXPANDED_DOLLAR = '\u0002';
+const EXPANDED_BRACE = '\u0003';
+// A longer remembered value is kept as "set": re-assigning a value to itself
+// would otherwise double it until the guard runs out of memory.
+const MAX_VALUE_LENGTH = 4096;
 const POWERSHELL_VARIABLE = /\$(?:\{(env:)?([A-Za-z_]\w*)\}|(env:)?([A-Za-z_]\w*))/gi;
 const CMD_VARIABLE = /%([A-Za-z_]\w*)%/g;
 const HOME_VARIABLES = new Set(['home', 'userprofile']);
@@ -223,18 +236,32 @@ function expandWord(word, context) {
     return { text, unguarded };
   }
   if (!word.readings) return { text, unguarded };
-  text = text.replace(POSIX_VARIABLE, (match, braceName, operation, name, special) => {
+  const expand = (match, braceName, operation, name, special) => {
     const variable = braceName || name || special;
     if (/^[$?#!-]$/.test(variable)) return SET;
     const value = /^[0-9@*]$/.test(variable) ? null : variableValue(variable, context, true);
     const op = operation || '';
     // `${VAR:?}` / `${VAR?msg}` stop the shell when VAR is unset or empty.
     if (/^:?\?/.test(op)) return value === null ? SET : value;
-    if (/^:?[-=]/.test(op)) return value === null ? op.replace(/^:?[-=]/, '') : value;
-    if (/^:?\+/.test(op)) return value === null ? '' : op.replace(/^:?\+/, '');
+    // A default or alternate value is itself expanded (`${a:-$HOME}`).
+    const inner = (rest) => {
+      if (!rest.includes('$')) return rest;
+      const nested = expandWord({ ...word, text: rest }, context);
+      unguarded.push(...nested.unguarded);
+      return nested.text;
+    };
+    if (/^:?[-=]/.test(op)) return value === null ? inner(op.replace(/^:?[-=]/, '')) : value;
+    if (/^:?\+/.test(op)) return value === null ? '' : inner(op.replace(/^:?\+/, ''));
     if (value === null) unguarded.push(match);
     return value === null ? '' : value;
-  });
+  };
+  for (let round = 0; round < MAX_NESTED_EXPANSIONS && /\$\{[^}]*\$\{/.test(text); round++) {
+    const next = text.replace(POSIX_INNER_BRACED, (match, braceName, operation) => (
+      expand(match, braceName, operation).replaceAll('$', EXPANDED_DOLLAR).replaceAll('}', EXPANDED_BRACE)));
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(POSIX_VARIABLE, expand).replaceAll(EXPANDED_DOLLAR, '$').replaceAll(EXPANDED_BRACE, '}');
   return { text, unguarded };
 }
 
@@ -255,7 +282,7 @@ function assign(name, valueWords, context) {
   }
   const { text, unguarded } = expandWord(valueWords[0], context);
   if (unguarded.length) context.vars.delete(key);
-  else context.vars.set(key, text || SET);
+  else context.vars.set(key, text && text.length <= MAX_VALUE_LENGTH ? text : SET);
 }
 
 /**
@@ -287,7 +314,7 @@ function recordAssignments(words, context) {
     return true;
   }
   if (words[0]?.text === 'for' && words[1] && words[2]?.text === 'in') {
-    const values = words.slice(3);
+    const values = words.slice(3).flatMap(loopReadings);
     const risky = values.find(value => classifyTarget(value, context));
     context.vars.set(words[1].text, risky ? expandWord(risky, context).text : SET);
     return true;
@@ -300,12 +327,41 @@ function recordAssignments(words, context) {
 }
 
 /**
+ * The words a brace word expands to, or the word itself. The words a command
+ * substitution prints are not among them: they are its body, not targets.
+ */
+function braceReadings(word) {
+  if (!word.braceWords) return [word];
+  return word.braceWords.map(text => ({ ...word, text, braceWords: null }));
+}
+
+/** The words a `for` list value may give the loop variable. */
+function loopReadings(word) {
+  if (!word.echoWords) return braceReadings(word);
+  return word.echoWords.map(text => ({ ...word, text, quoted: false, echoWords: null, braceWords: null }));
+}
+
+/**
  * Classify one target of a destructive command.
  * @param {{text: string, readings?: string[]}} word
  * @param {object} context
  * @returns {{label: string, unguarded?: string[], resolved?: string}|null}
  */
 function classifyTarget(word, context) {
+  // `{/tmp/x,~}` and `/{tmp,usr}` reach every word the shell expands them to.
+  // `$(echo ~)` hands the command the text the echo prints.
+  if (word.echoWords) {
+    for (const text of word.echoWords) {
+      const hit = classifyTarget({ ...word, text, quoted: false, echoWords: null, braceWords: null }, context);
+      if (hit) return hit;
+    }
+  }
+  if (word.braceWords) {
+    for (const reading of braceReadings(word)) {
+      const hit = classifyTarget(reading, context);
+      if (hit) return hit;
+    }
+  }
   if (!word.text) return null;
   const expanded = expandWord(word, context);
   let text = expanded.text;
@@ -359,6 +415,8 @@ function splitPipelines(tokens, dialect) {
   const endCommand = () => {
     if (command.words.length || command.writes.length) pipeline.push(command);
     command = { words: [], writes: [] };
+    // A redirect target never crosses a control operator.
+    redirect = null;
   };
   const endPipeline = () => {
     endCommand();
@@ -369,7 +427,20 @@ function splitPipelines(tokens, dialect) {
     if (token.type === 'op') {
       if (token.text === '\n') inComment = false;
       if (inComment) continue;
-      if (/^&?>>?$|^>\|$|^>&$/.test(token.text)) {
+      const last = command.words[command.words.length - 1];
+      if (/^[<>]/.test(token.text) && last && !last.quoted && /^\d+$/.test(last.text)) {
+        // `2>/dev/null` reaches the tokenizer as the word 2 and the operator >.
+        // The word may also be an argument written before a spaced redirect,
+        // so only rules that would read it as a pattern skip it.
+        command.words[command.words.length - 1] = { ...last, redirectFd: true };
+      }
+      if (token.heredoc) {
+        // The tokenizer has already read the delimiter word and the body, so
+        // no target word follows. The body is what the command reads.
+        command.stdin = typeof token.heredoc.body === 'string' ? token.heredoc.body : null;
+      } else if (token.text === '<<<') {
+        redirect = 'herestring';
+      } else if (/^&?>>?$|^>\|$|^>&$/.test(token.text)) {
         redirect = 'write';
       } else if (/^</.test(token.text)) {
         redirect = 'read';
@@ -392,6 +463,7 @@ function splitPipelines(tokens, dialect) {
     }
     if (redirect) {
       if (redirect === 'write') command.writes.push(token.text);
+      if (redirect === 'herestring') command.stdin = token.text;
       redirect = null;
       continue;
     }
@@ -449,6 +521,8 @@ function splitOptions(args) {
     if (!ended && word.text === '--') {
       ended = true;
     } else if (!ended && word.text.startsWith('-') && word.text.length > 1) {
+      // The shell removes quotes before the command reads its options, so
+      // `rm '-rf'` and `rm -"rf"` still recurse.
       options.push(word.text);
     } else {
       operands.push(word);
@@ -504,6 +578,220 @@ function readRemoveItem(args) {
   return { recurse, whatIf, targets };
 }
 
+// ─── Process termination ────────────────────────────────────────────────────
+
+// Short options of pkill/pgrep (BSD and procps) and killall (BSD and psmisc)
+// whose value is the next word or the rest of the bundle.
+const PKILL_VALUE_LETTERS = new Set(['d', 'D', 'F', 'g', 'G', 'j', 'M', 'N', 'O', 'P', 'r', 's', 't', 'u', 'U']);
+const PKILL_VALUE_LONG = /^--(?:delimiter|pgroup|group|parent|session|terminal|euid|uid|pidfile|runstates|older|ns|nslist|signal|cgroup|env)$/;
+const KILLALL_VALUE_LETTERS = new Set(['c', 'j', 'n', 'o', 's', 't', 'u', 'y', 'Z']);
+const KILLALL_VALUE_LONG = /^--(?:signal|user|older-than|younger-than|ns|context)$/;
+// Options that only pick processes by owner, which select everything the user runs.
+const OWNER_LETTERS = new Set(['u', 'U']);
+// Value options that change how matches are reported or signalled, not which processes match.
+const NOT_SELECTING = {
+  pkill: new Set(['d', 'D', 'M', 'N', 'O', 'r', '--delimiter', '--signal', '--ns', '--nslist', '--older', '--runstates']),
+  killall: new Set(['n', 'o', 's', 'y', 'Z', '--signal', '--ns', '--older-than', '--younger-than', '--context']),
+};
+const SIGNAL_WORD = /^-(?:\d+|(?:SIG)?[A-Z]{2,}[A-Z0-9+-]*)$/;
+
+const SAFE_KILL = 'stop only the process you started: its recorded PID (kill <pid>), or lsof -ti :PORT for '
+  + 'the port your own dev server listens on. If you match by name, put every option before one specific '
+  + 'pattern, for example pkill -f -P <your-pid> next-server';
+
+/**
+ * Read pkill, pgrep or killall words the way BSD/macOS reads them: options
+ * end at the first pattern, so an option-shaped word after it is one more
+ * pattern. Linux reads such a word as an option, so the same text means
+ * something much narrower there.
+ * @param {Array<object>} args
+ * @param {boolean} killall
+ * @returns {{options: Array<{letter: string, value: string|null}>, patterns: Array<object>, misplaced: object|null}}
+ */
+function readProcessMatch(args, killall) {
+  const valueLetters = killall ? KILLALL_VALUE_LETTERS : PKILL_VALUE_LETTERS;
+  const valueLong = killall ? KILLALL_VALUE_LONG : PKILL_VALUE_LONG;
+  const options = [];
+  const patterns = [];
+  let misplaced = null;
+  let ended = false;
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index];
+    const text = word.text;
+    const optionShaped = !word.quoted && text.startsWith('-') && text.length > 1;
+    // A redirect's fd number is skipped where it would be a pattern, but an
+    // option before it still takes it as its value (`pkill -P 1 >/dev/null`).
+    if (word.redirectFd) continue;
+    if (ended) {
+      // After `--` every platform reads each word as a pattern.
+      patterns.push(word);
+      continue;
+    }
+    if (patterns.length) {
+      if (optionShaped && !misplaced) misplaced = word;
+      patterns.push(word);
+      continue;
+    }
+    if (!optionShaped) {
+      patterns.push(word);
+      continue;
+    }
+    if (text === '--') {
+      ended = true;
+      continue;
+    }
+    if (SIGNAL_WORD.test(text) && (killall || index === 0)) continue;
+    if (text.startsWith('--')) {
+      const [long, attached] = text.split(/=(.*)/s);
+      const takes = valueLong.test(long);
+      const value = takes ? (attached !== undefined ? attached : args[++index]?.text ?? '') : null;
+      const letter = { '--parent': 'P', '--uid': 'U', '--euid': 'u', '--user': 'u' }[long] || long;
+      options.push({ letter, value });
+      continue;
+    }
+    const letters = text.slice(1);
+    for (let at = 0; at < letters.length; at++) {
+      const letter = letters[at];
+      if (valueLetters.has(letter)) {
+        const rest = letters.slice(at + 1);
+        options.push({ letter, value: rest || (args[++index]?.text ?? '') });
+        break;
+      }
+      options.push({ letter, value: null });
+    }
+  }
+  return { options, patterns, misplaced };
+}
+
+/**
+ * Whether a pattern matches almost every process name or command line.
+ * @param {object} word - The pattern
+ * @param {boolean} exact - The pattern must equal the whole name, so a short name is specific
+ * @returns {boolean}
+ */
+function broadPattern(word, exact) {
+  // The value of a variable or substitution is not known here. The tokenizer
+  // drops a substitution from the text and marks the word instead.
+  if (word.substituted || /\$[\w{(@*#?!-]|`/.test(word.text)) return false;
+  const trimmed = word.text.trim();
+  // `\w+` holds a letter but names nothing.
+  if (!/\p{L}/u.test(trimmed.replace(/\\[A-Za-z]/g, ''))) return true;
+  return !exact && trimmed.length < 3;
+}
+
+/**
+ * Whether kill's own words ask for signal 0, which only checks that a process
+ * exists.
+ * @param {Array<object>} args
+ * @returns {boolean}
+ */
+function killSendsNothing(args) {
+  const first = args[0]?.text;
+  return first === '-0' || ((first === '-s' || first === '-n') && args[1]?.text === '0');
+}
+
+/**
+ * The same for pkill and killall. Any other signal in the command wins, so an
+ * unclear mix is still checked.
+ * @param {Array<object>} args
+ * @param {Array<{letter: string, value: string|null}>} options
+ * @param {boolean} killall
+ * @returns {boolean}
+ */
+function matchSendsNothing(args, options, killall) {
+  if (args.some(word => SIGNAL_WORD.test(word.text) && word.text !== '-0')) return false;
+  const named = options.filter(option => option.letter === '--signal' || (killall && option.letter === 's'));
+  if (named.some(option => option.value !== '0')) return false;
+  return named.length > 0 || args[0]?.text === '-0';
+}
+
+/**
+ * Whether a process id certainly names one process other than init: a plain
+ * number above 1, or the shell's own or last started process.
+ * @param {string} pid
+ * @returns {boolean}
+ */
+function specificPid(pid) {
+  return /^\$(?:[$!]|BASHPID)$/.test(pid) || (/^\d+$/.test(pid) && Number(pid) > 1);
+}
+
+/**
+ * Check a pkill, killall, or `pgrep | xargs kill` command.
+ * @returns {object|null}
+ */
+function checkProcessMatch(name, args, source) {
+  const killall = name === 'killall';
+  const { options, patterns, misplaced } = readProcessMatch(args, killall);
+  if (matchSendsNothing(args, options, killall)) return null;
+  if (misplaced) {
+    const first = patterns[0].text;
+    return block('process-kill-misplaced-option',
+      `It puts the option '${misplaced.text}' after the pattern '${first}'. macOS and BSD ${name} stop reading options at the first pattern, so '${misplaced.text}' and every word after it become more patterns, which can match unrelated apps and system processes`,
+      `${SAFE_KILL}.`, source);
+  }
+  const init = options.find(option => option.letter === 'P' && String(option.value).split(',').some(pid => /^\s*[-+]?0*[01]\s*$/.test(pid)));
+  if (init) {
+    return block('process-kill-all', `It signals the children of PID ${init.value.trim()} (init or launchd), which are nearly every app and service running`,
+      `${SAFE_KILL}.`, source);
+  }
+  const has = (...letters) => options.some(option => letters.includes(option.letter));
+  // killall reads -v as verbose; pkill and pgrep select what does not match.
+  if (!killall && has('v', '--inverse')) {
+    return block('process-kill-all', 'It signals every process that does not match the pattern',
+      `${SAFE_KILL}.`, source);
+  }
+  // killall compares whole names unless told to read a regular expression.
+  const exact = killall ? !has('m', 'r', '--regexp') : has('x', '--exact');
+  // The oldest or newest match is a single process, and -P keeps the match to
+  // the children of one parent (init was refused above), whatever the pattern.
+  const single = !killall && has('n', 'o', '--newest', '--oldest');
+  const parents = killall ? [] : options.filter(option => option.letter === 'P');
+  const ofParent = parents.length > 0 && parents.every(option => String(option.value).split(',').every(specificPid));
+  for (const pattern of single || ofParent ? [] : patterns) {
+    if (broadPattern(pattern, exact)) {
+      return block('process-kill-broad-pattern', `It signals every process whose name or command line matches '${pattern.text}', which matches almost every process`,
+        `${SAFE_KILL}.`, source);
+    }
+  }
+  const ignored = NOT_SELECTING[killall ? 'killall' : 'pkill'];
+  const selectors = options.filter(option => option.value !== null && !ignored.has(option.letter));
+  if (!single && !patterns.length && selectors.length && selectors.every(option => OWNER_LETTERS.has(option.letter))) {
+    return block('process-kill-all', 'It signals every process of a user, with no pattern to narrow it',
+      `${SAFE_KILL}.`, source);
+  }
+  return null;
+}
+
+/**
+ * Check `kill` for -1, which signals every process the user may signal, and
+ * for 0, which signals the caller's whole process group.
+ * @returns {object|null}
+ */
+function checkKill(words, source) {
+  const args = words.filter(word => !word.redirectFd);
+  let index = 0;
+  const first = args[0]?.text;
+  // -l lists signal names and signal 0 only checks that a process exists.
+  if (first === '-l' || first === '-L' || killSendsNothing(args)) return null;
+  // A signal word is read as one only when a process operand follows it.
+  if ((first === '-s' || first === '-n') && args.length > 2) index = 2;
+  else if (first && /^-(?:s|n)\S+$|^-(?:\d+|(?:SIG)?[A-Za-z][A-Za-z0-9+-]*)$/.test(first) && args.length > 1 && first !== '--') index = 1;
+  if (args[index]?.text === '--') index++;
+  const operands = args.slice(index);
+  if (operands.some(word => /^\s*-0*1\s*$/.test(word.text))) {
+    return block('process-kill-all', 'It signals PID -1, which is every process you may signal, including your apps and desktop',
+      `${SAFE_KILL}.`, source);
+  }
+  // PID 0 (or -0, +0) is the caller's own process group: the shell and every
+  // process started alongside it, not one specific process.
+  const group = operands.find(word => /^\s*[-+]?0+\s*$/.test(word.text));
+  if (group) {
+    return block('process-kill-all', `It signals PID ${group.text}, which is your whole process group: this shell, every process started with it, and the agent too when it shares that group`,
+      `${SAFE_KILL}.`, source);
+  }
+  return null;
+}
+
 // ─── Rules ──────────────────────────────────────────────────────────────────
 
 function block(rule, what, next, command) {
@@ -518,6 +806,12 @@ function describe(hit) {
 function targetBlock(rule, verb, word, hit, source) {
   return block(rule, `It ${verb} '${word.text}', ${describe(hit)}`, `${SAFE_DELETE}.`, source);
 }
+
+// GNU getopt_long accepts any unambiguous prefix of a long option. For rm
+// every prefix from `--r` is `--recursive`; chmod, chown and chgrp also have
+// `--reference`, so they need at least `--rec`.
+const RM_RECURSIVE_LONG = /^--r(?:e(?:c(?:u(?:r(?:s(?:i(?:v(?:e)?)?)?)?)?)?)?)?$/;
+const PERMISSION_RECURSIVE_LONG = /^--rec(?:u(?:r(?:s(?:i(?:v(?:e)?)?)?)?)?)?$/;
 
 const SAFE_DELETE = 'delete only the folder you mean with a full literal path inside the project or a temp '
   + 'directory (for example ./build or "$(mktemp -d)"), and guard variables as "${DIR:?}"';
@@ -556,7 +850,13 @@ function checkCommand(command, previous, context, depth, source) {
   // never reach the caller; `eval` and `iex` run in the current shell.
   if (POSIX_SHELLS.has(name) || name === 'eval') {
     const body = name === 'eval' ? args.map(word => word.text).join(' ') : executorBody(args);
+    // eval runs in this shell; a child shell's cd and variables stay in the child.
     if (body !== null) return checkLine(body, POSIX, name === 'eval' ? context : childContext(context), depth + 1);
+    if (name === 'eval' || !shellReadsStdin(args)) return null;
+    for (const script of stdinScripts(command, previous)) {
+      const result = checkLine(script, POSIX, childContext(context), depth + 1);
+      if (result) return result;
+    }
     return null;
   }
   if (POWERSHELL_HOSTS.has(name) || name === 'invoke-expression' || name === 'iex') {
@@ -573,7 +873,7 @@ function checkCommand(command, previous, context, depth, source) {
 
   if (name === 'rm' && !powershell) {
     const { options, operands } = splitOptions(args);
-    const recursive = options.some(option => option === '--recursive' || /^-[^-]*[rR]/.test(option));
+    const recursive = options.some(option => RM_RECURSIVE_LONG.test(option) || /^-[^-]*[rR]/.test(option));
     if (!recursive) return null;
     for (const operand of operands) {
       const hit = label(operand);
@@ -633,7 +933,22 @@ function checkCommand(command, previous, context, depth, source) {
     return null;
   }
 
+  if (!powershell && (name === 'pkill' || name === 'killall')) return checkProcessMatch(name, args, source);
+  if (!powershell && name === 'kill') return checkKill(args, source);
+
   if (name === 'xargs' && previous) {
+    if (!powershell) {
+      let at = 0;
+      while (at < args.length && args[at].text.startsWith('-')) at += wrapperOptionTakesNext('xargs', args[at].text) ? 2 : 1;
+      const feeder = previous.words.slice(commandIndex(previous.words));
+      const runs = args.slice(at);
+      const runsAt = commandIndex(runs);
+      const runsName = runs[runsAt];
+      if (runsName && commandName(runsName.text) === 'kill' && commandName(feeder[0]?.text || '') === 'pgrep') {
+        if (killSendsNothing(runs.slice(runsAt + 1))) return null;
+        return checkProcessMatch('pgrep', feeder.slice(1), source);
+      }
+    }
     const runs = args.find(word => !word.text.startsWith('-'));
     if (runs && commandName(runs.text) === 'rm') {
       const feeder = previous.words.slice(commandIndex(previous.words));
@@ -654,8 +969,10 @@ function checkCommand(command, previous, context, depth, source) {
 
   if ((name === 'chmod' || name === 'chown' || name === 'chgrp') && !powershell) {
     const { options, operands } = splitOptions(args);
-    if (!options.some(option => option === '--recursive' || /^-[^-]*R/.test(option))) return null;
-    for (const word of operands.slice(1)) {
+    if (!options.some(option => PERMISSION_RECURSIVE_LONG.test(option) || /^-[^-]*R/.test(option))) return null;
+    // `chmod -R '-w' dir` gives the mode as a dash word, so no operand is it.
+    const dashMode = name === 'chmod' && options.some(option => /^-[rwxXst]/.test(option));
+    for (const word of dashMode ? operands : operands.slice(1)) {
       const hit = label(word);
       if (hit) {
         return block('recursive-permission-protected-path', `It recursively changes ownership or permissions of '${word.text}', ${describe(hit)}`,
@@ -735,6 +1052,68 @@ function executorBody(args) {
     if (args[index].text === '-o' || args[index].text === '+o') index++;
   }
   return null;
+}
+
+/**
+ * Whether a POSIX shell started without `-c` reads its script from standard
+ * input: it has no script operand, or `-s` makes the operands arguments.
+ * @param {Array<object>} args
+ * @returns {boolean}
+ */
+function shellReadsStdin(args) {
+  const operands = args.filter(word => !word.redirectFd);
+  for (let index = 0; index < operands.length; index++) {
+    const text = operands[index].text;
+    if (text === '--' || text === '-') {
+      const script = operands[index + 1]?.text;
+      return script === undefined || script === '/dev/stdin';
+    }
+    const flags = /^[-+][A-Za-z]+$/.test(text) ? text.slice(1) : '';
+    if (flags.includes('s')) return true;
+    // `-o pipefail`, `-euo pipefail`, `-O extglob`, `--rcfile f` take the next word.
+    if (/[oO]/.test(flags) || text === '--rcfile' || text === '--init-file') {
+      index++;
+      continue;
+    }
+    if (!text.startsWith('-') && !text.startsWith('+')) return text === '/dev/stdin';
+  }
+  return true;
+}
+
+// What printf, and echo -e, print for the common escapes.
+function printEscapes(text) {
+  return text.replace(/\\([ntr\\])/g, (match, letter) => ({ n: '\n', t: '\t', r: '\r', '\\': '\\' })[letter]);
+}
+
+/**
+ * The scripts a shell reads from standard input that can be known: a heredoc
+ * body or here-string on the shell itself, or the literal output of an
+ * `echo`, `printf` or `cat <<EOF` that feeds it through a pipe.
+ * @returns {string[]}
+ */
+function stdinScripts(command, previous) {
+  if (typeof command.stdin === 'string') return [command.stdin];
+  if (!previous) return [];
+  const feeder = previous.words.slice(commandIndex(previous.words));
+  const feederName = commandName(feeder[0]?.text || '');
+  const args = feeder.slice(1);
+  if (feederName === 'cat' && typeof previous.stdin === 'string' && args.every(word => word.text === '-')) return [previous.stdin];
+  if (feederName === 'echo') {
+    let at = 0;
+    let escapes = false;
+    while (at < args.length && /^-[neE]+$/.test(args[at].text)) {
+      if (args[at].text.includes('e')) escapes = true;
+      at++;
+    }
+    const text = args.slice(at).map(word => word.text).join(' ');
+    return escapes ? [printEscapes(text)] : [text];
+  }
+  if (feederName === 'printf') {
+    // The format may print every argument or only some, so read each one.
+    const texts = args.map(word => printEscapes(word.text));
+    return [texts.join(' '), ...texts];
+  }
+  return [];
 }
 
 function powerShellBody(args) {
@@ -829,6 +1208,50 @@ function checkGitClean(args, context, source) {
     'run git clean inside the repository you mean, and preview it with git clean -nxd first.', source);
 }
 
+const DELETE_COMMANDS = new Set(['rmdir', 'unlink', 'shred', 'dd', 'wipefs', 'truncate', 'mke2fs', 'srm']);
+
+/**
+ * Whether a command, read from its own words, deletes recursively or can
+ * destroy files. A shell, eval or xargs body is judged by its text.
+ * @param {Array<object>} words
+ * @param {string} text
+ * @returns {boolean}
+ */
+function commandMayDestroy(words, text) {
+  const start = commandIndex(words);
+  if (start >= words.length) return false;
+  const nameWord = words[start];
+  const name = commandName(nameWord.quoted ? nameWord.text : unescapeShellWord(nameWord.text));
+  const args = words.slice(start + 1);
+  const options = () => splitOptions(args).options;
+  if (name === 'rm') return options().some(option => RM_RECURSIVE_LONG.test(option) || /^-[^-]*[rR]/.test(option));
+  if (name === 'chmod' || name === 'chown' || name === 'chgrp') {
+    return options().some(option => PERMISSION_RECURSIVE_LONG.test(option) || /^-[^-]*R/.test(option));
+  }
+  if (DELETE_COMMANDS.has(name) || /^mkfs(?:\.|$)/.test(name)) return true;
+  if (name === 'find') return args.some(word => /^-(?:delete|exec|execdir|ok|okdir)$/.test(word.text));
+  if (name === 'git') return args.some(word => word.text === 'clean');
+  if (POSIX_SHELLS.has(name) || name === 'eval' || name === 'xargs' || name === 'wsl') return MAY_DELETE.test(text);
+  return false;
+}
+
+/**
+ * Whether one of a line's commands is too large to read and can delete
+ * recursively. Only that command is judged, so a brace-heavy `touch` next to
+ * a plain `rm -f` stays allowed.
+ * @param {{command: string, dialect: string, subCommands?: string[]}} entry
+ * @returns {boolean}
+ */
+function uninspectableDelete(entry) {
+  const commands = Array.isArray(entry.subCommands) && entry.subCommands.length ? entry.subCommands : [entry.command];
+  return commands.some((command) => {
+    const { tokens, tooDeep, tooMany } = tokenizeShell(command, entry.dialect === POWERSHELL);
+    if (!tooDeep && !tooMany) return false;
+    return splitPipelines(tokens, entry.dialect).some(pipeline => Array.isArray(pipeline)
+      && pipeline.some(simple => commandMayDestroy(simple.words, command)));
+  });
+}
+
 /**
  * Check the commands of one tokenized line in order, updating `state` as
  * they change variables and the working directory.
@@ -878,7 +1301,23 @@ function checkLine(line, dialect, context, depth) {
     const text = entry.dialect === POWERSHELL
       ? entry.command.replace(/\$\(\s*(\$(?:env:)?[A-Za-z_]\w*)\s*\)/gi, '$1')
       : entry.command;
-    const { tokens, substitutions } = tokenizeShell(text, entry.dialect === POWERSHELL);
+    const { tokens, substitutions, tooDeep, tooMany } = tokenizeShell(text, entry.dialect === POWERSHELL);
+    if ((tooDeep || tooMany) && uninspectableDelete(entry)) {
+      return block('uninspectable-delete',
+        'It can delete files, and its nesting or brace expansion is too large for the guard to read every word it expands to',
+        `split it into simpler commands with literal paths, or ${SAFE_DELETE}.`, entry.command);
+    }
+    if ((tooDeep || tooMany) && Array.isArray(entry.subCommands) && entry.subCommands.length > 1) {
+      // The expansion budget is shared by the whole line, so words after the
+      // large command lose their brace alternatives. Also read each command
+      // alone, in order, on a copy of the state, to recover them; the whole
+      // line is still read below for pipes, subshells, cd and assignments.
+      const recovery = childContext(lineContext);
+      for (const subCommand of entry.subCommands) {
+        const result = checkLine(subCommand, entry.dialect, recovery, depth + 1);
+        if (result) return result;
+      }
+    }
     // A POSIX `$(...)` runs in a subshell. A PowerShell `$(...)` runs in the
     // current scope, so its assignments and location changes persist; the
     // tokenizer does not say which command owns it, so the commands are

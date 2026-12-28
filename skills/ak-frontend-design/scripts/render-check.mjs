@@ -6,7 +6,8 @@
 // discovery; on macOS an installed Playwright Chromium Headless Shell is preferred
 // over a GUI browser so batches do not flash a Dock icon (no Playwright dependency: only its browser cache is read).
 //
-// Usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--verbose]
+// Usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--expect-title title] [--expect-selector css] [--expect-url url] [--verbose]
+// AK_RENDER_CHECK_LAUNCH_TIMEOUT_MS overrides how long the browser gets to start (default 20000).
 // Exit codes: 0 no errors found, 1 errors found, 2 could not run.
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -24,7 +25,11 @@ function parseArgs(argv) {
     if (argv[i] === '--out') opts.out = argv[++i];
     else if (argv[i] === '--verbose' || argv[i] === '-V') opts.verbose = true;
     else if (argv[i] === '--viewports') opts.viewports = argv[++i];
-    else if (!opts.target) opts.target = argv[i];
+    else if (argv[i].startsWith('--expect-')) {
+      const key = { '--expect-title': 'title', '--expect-selector': 'selector', '--expect-url': 'finalUrl' }[argv[i]];
+      if (!key || !argv[i + 1] || argv[i + 1].startsWith('--')) return {};
+      opts[key] = argv[++i];
+    } else if (!opts.target) opts.target = argv[i];
   }
   return opts;
 }
@@ -122,23 +127,67 @@ export function findBrowser({ env = process.env, platform = process.platform, ar
   return { path: null, source: '', warning };
 }
 
-function launch(browserPath, profileDir) {
+// Stops a browser this script spawned and waits for it to exit: SIGTERM first, SIGKILL if it is
+// still running after graceMs. A live child would keep this process waiting on its stderr pipe and
+// survive as an orphan holding the temporary profile.
+export async function stopBrowser(proc, { graceMs = 2000 } = {}) {
+  try { await stopProcess(proc, graceMs); } finally {
+    // A wrapper that started the browser without exec dies alone; its child would keep the pipe open.
+    proc.stderr?.destroy();
+  }
+}
+
+async function stopProcess(proc, graceMs) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise((r) => proc.once('exit', () => r(true)));
+  // The grace timer is cleared once the browser exits so it does not hold this process open.
+  const exitWithin = async (ms) => {
+    let timer;
+    const expired = new Promise((r) => { timer = setTimeout(() => r(false), ms); });
+    try { return await Promise.race([exited, expired]); } finally { clearTimeout(timer); }
+  };
+  proc.kill();
+  if (await exitWithin(graceMs)) return;
+  proc.kill('SIGKILL');
+  await exitWithin(graceMs);
+}
+
+function launchTimeoutMs(env = process.env) {
+  const value = Number(env.AK_RENDER_CHECK_LAUNCH_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : 20000;
+}
+
+// Starts the browser and resolves once it prints its DevTools endpoint. When that never happens
+// within timeoutMs, the browser is stopped before the promise rejects, so the caller, which has
+// no process handle yet, is not left with a running child.
+export function launch(browserPath, profileDir, { timeoutMs = launchTimeoutMs() } = {}) {
   const proc = spawn(browserPath, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   return new Promise((ok, fail) => {
     let buf = '';
-    const timer = setTimeout(() => fail(new Error('browser did not expose a DevTools endpoint within 20s')), 20000);
+    let settled = false;
+    const settle = (fn, value) => { if (!settled) { settled = true; clearTimeout(timer); fn(value); } };
+    const timer = setTimeout(() => {
+      settled = true;
+      stopBrowser(proc).then(() => fail(new Error(`browser did not expose a DevTools endpoint within ${timeoutMs / 1000}s`)));
+    }, timeoutMs);
     proc.stderr.on('data', (d) => {
+      if (settled) return;
       buf += d;
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) { clearTimeout(timer); ok({ proc, wsUrl: m[1] }); }
+      if (m) settle(ok, { proc, wsUrl: m[1] });
     });
-    proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`browser exited early (code ${code})`)); });
+    proc.on('exit', (code) => {
+      if (settled) return;
+      settle(fail, new Error(`browser exited early (code ${code})`));
+      // A wrapper that left a browser in the background would keep the pipe, and this process, open.
+      proc.stderr.destroy();
+    });
     // A spawn failure (EACCES, ENOENT) emits 'error' and no 'exit'; reject so main's
     // cleanup runs and the run ends with exit code 2.
-    proc.on('error', (err) => { clearTimeout(timer); fail(err); });
+    proc.on('error', (err) => settle(fail, err));
   });
 }
 
@@ -146,7 +195,7 @@ function connect(wsUrl) {
   const ws = new WebSocket(wsUrl);
   let nextId = 1;
   const pending = new Map();
-  const listeners = [];
+  const listeners = new Set();
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.id && pending.has(msg.id)) {
@@ -163,12 +212,14 @@ function connect(wsUrl) {
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
   return new Promise((ok, fail) => {
-    ws.onopen = () => ok({ send, on: (fn) => listeners.push(fn), close: () => ws.close() });
+    ws.onopen = () => ok({
+      send,
+      on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      close: () => ws.close(),
+    });
     ws.onerror = () => fail(new Error('could not connect to the browser'));
   });
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Runs inside the page. Returns { outline, findings }.
 function pageChecks() {
@@ -327,44 +378,111 @@ function pageChecks() {
   return { outline, findings, height: document.documentElement.scrollHeight };
 }
 
-async function checkViewport(cdp, sessionId, url, width, height, outDir) {
+function reportUrl(url) {
+  // Redirects can carry credentials, query tokens and fragments.
+  if (!URL.canParse(url)) return '(invalid URL)';
+  const parsed = new URL(url);
+  return parsed.protocol + '//' + parsed.host + parsed.pathname;
+}
+
+// Only the committed main document can prove which page we checked. Subresources,
+// child frames and earlier redirect responses can all have different statuses.
+async function verifyTarget(send, url, opts, statuses, target) {
+  const { frameTree: { frame } } = await send('Page.getFrameTree');
+  target.finalUrl = reportUrl(frame.url);
+  target.httpStatus = statuses.get(frame.loaderId) ?? null;
+  if (frame.unreachableUrl || !/^(https?|file):/.test(frame.url)) throw new Error('Browser error page or unreachable document');
+  if (frame.url.startsWith('http') && !(target.httpStatus >= 200 && target.httpStatus < 300)) {
+    throw new Error(target.httpStatus ? 'HTTP ' + target.httpStatus : 'Missing main document response');
+  }
+
+  // Serialize the selector as a string, never as executable page code.
+  const { result, exceptionDetails } = await send('Runtime.evaluate', {
+    expression: `({
+      url: document.URL, title: document.title, ready: document.readyState,
+      errorPage: !!document.querySelector('body.neterror #main-frame-error, #main-frame-error.interstitial-wrapper'),
+      matched: !!document.querySelector(${JSON.stringify(opts.selector || 'html')})
+    })`, returnByValue: true,
+  });
+  if (exceptionDetails) throw new Error('Could not inspect the document. Check --expect-selector syntax');
+  const page = result.value;
+  if (page.errorPage || page.ready !== 'complete' || page.url !== frame.url + (frame.urlFragment || '')) {
+    throw new Error('Browser error page, incomplete load or changed document');
+  }
+  if (opts.title && page.title !== opts.title) throw new Error('Page title does not match --expect-title');
+  if (!page.matched) throw new Error('Missing --expect-selector on the main page');
+  const expectedUrl = opts.finalUrl || (!opts.title && !opts.selector && url);
+  if (expectedUrl && page.url !== new URL(expectedUrl).href) {
+    throw new Error('Unexpected destination. Confirm an intended redirect with --expect-url, --expect-title or --expect-selector');
+  }
+  return frame.loaderId;
+}
+
+// Bound the navigation command itself too. A stalled server can withhold headers.
+// Clear the timer on success so a fast run does not keep Node alive for 30s.
+async function navigate(send, url, loaded) {
+  const request = send('Page.navigate', { url }).then(({ errorText, isDownload }) => {
+    if (errorText || isDownload) throw new Error(errorText || 'Target started a download');
+    return loaded;
+  });
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Page load timed out after 30s')), 30000);
+  });
+  try { await Promise.race([request, timeout]); } finally { clearTimeout(timer); }
+}
+
+async function checkViewport(cdp, sessionId, url, width, height, outDir, opts) {
   const errors = [];
-  const onEvent = (msg) => {
-    if (msg.sessionId !== sessionId) return;
-    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description?.split('\n')[0] || msg.params.exceptionDetails.text);
-    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
-    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') errors.push(msg.params.entry.text + (msg.params.entry.url ? ` (${msg.params.entry.url})` : ''));
-  };
-  cdp.on(onEvent);
+  const statuses = new Map();
+  const target = { viewport: `${width}x${height}`, finalUrl: null, httpStatus: null };
   const s = (m, p) => cdp.send(m, p, sessionId);
   // mobile: false keeps the layout width fixed; mobile emulation would zoom out to fit and hide overflow.
   await s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const { frameTree: { frame } } = await s('Page.getFrameTree');
   let loaded;
   const loadedP = new Promise((r) => { loaded = r; });
-  cdp.on((msg) => { if (msg.sessionId === sessionId && msg.method === 'Page.loadEventFired') loaded(); });
-  await s('Page.navigate', { url });
-  await Promise.race([loadedP, sleep(30000)]);
-  await s('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => true)', awaitPromise: true });
-  // Scroll through once so scroll-triggered reveals run, then return to the top.
-  await s('Runtime.evaluate', {
-    awaitPromise: true,
-    expression: `(async () => { const h = document.documentElement.scrollHeight;
-      for (let y = 0; y < h; y += Math.round(innerHeight / 2)) { scrollTo(0, y); await new Promise(r => setTimeout(r, 120)); }
-      scrollTo(0, 0); await new Promise(r => setTimeout(r, 700)); })()`,
+  const unsubscribe = cdp.on((msg) => {
+    if (msg.sessionId !== sessionId) return;
+    const p = msg.params;
+    if (msg.method === 'Page.loadEventFired') loaded();
+    if (msg.method === 'Network.responseReceived' && p.type === 'Document' && p.frameId === frame.id) {
+      statuses.set(p.loaderId, p.response.status);
+    }
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(p.exceptionDetails.exception?.description?.split('\n')[0] || p.exceptionDetails.text);
+    if (msg.method === 'Runtime.consoleAPICalled' && p.type === 'error') errors.push(p.args.map((a) => a.value ?? a.description ?? '').join(' '));
+    if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') errors.push(p.entry.text + (p.entry.url ? ` (${p.entry.url})` : ''));
   });
-  const { result } = await s('Runtime.evaluate', { expression: `(${pageChecks.toString()})()`, returnByValue: true });
-  const report = result.value;
-  const shotHeight = Math.min(report.height, MAX_SHOT_HEIGHT);
-  const shot = await s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: shotHeight, scale: 1 } });
-  const file = join(outDir, `${width}x${height}.png`);
-  writeFileSync(file, Buffer.from(shot.data, 'base64'));
-  for (const e of [...new Set(errors)].slice(0, 5)) report.findings.unshift({ severity: 'error', type: 'runtime-error', target: '', message: e });
-  return { viewport: `${width}x${height}`, screenshot: file, ...report };
+  try {
+    await navigate(s, url, loadedP);
+    await s('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => true)', awaitPromise: true });
+    // Scroll through once so scroll-triggered reveals run, then return to the top.
+    await s('Runtime.evaluate', {
+      awaitPromise: true,
+      expression: `(async () => { const h = document.documentElement.scrollHeight;
+        for (let y = 0; y < h; y += Math.round(innerHeight / 2)) { scrollTo(0, y); await new Promise(r => setTimeout(r, 120)); }
+        scrollTo(0, 0); await new Promise(r => setTimeout(r, 700)); })()`,
+    });
+    const loader = await verifyTarget(s, url, opts, statuses, target);
+    const { result } = await s('Runtime.evaluate', { expression: `(${pageChecks.toString()})()`, returnByValue: true });
+    const report = result.value;
+    if (!report) throw new Error('Layout inspection failed');
+    const shotHeight = Math.min(report.height, MAX_SHOT_HEIGHT);
+    const shot = await s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: shotHeight, scale: 1 } });
+    if (loader !== await verifyTarget(s, url, opts, statuses, target)) throw new Error('Document changed during capture');
+    const file = join(outDir, target.viewport + '.png');
+    writeFileSync(file, Buffer.from(shot.data, 'base64'));
+    for (const e of [...new Set(errors)].slice(0, 5)) report.findings.unshift({ severity: 'error', type: 'runtime-error', target: '', message: e });
+    return { ...target, verified: true, screenshot: file, ...report };
+  } catch (error) {
+    return { ...target, verified: false, screenshot: null, height: null, outline: [],
+      findings: [{ severity: 'error', type: 'unverified-target', target: '', message: error.message }] };
+  } finally { unsubscribe(); }
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  if (!opts.target) { console.error('usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--verbose]'); process.exit(2); }
+  if (!opts.target) { console.error('usage: node render-check.mjs <file.html|url> [--out dir] [--viewports 375x812,768x1024,1440x900] [--expect-title title] [--expect-selector css] [--expect-url url] [--verbose]'); process.exit(2); }
   if (typeof WebSocket === 'undefined') { console.error('render-check needs Node 22 or newer (global WebSocket).'); process.exit(2); }
   const browser = findBrowser();
   if (browser.warning) console.error(`render-check: warning: ${browser.warning}`);
@@ -387,8 +505,8 @@ async function main() {
     for (const [w, h] of viewports) {
       const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-      for (const d of ['Page.enable', 'Runtime.enable', 'Log.enable']) await cdp.send(d, {}, sessionId);
-      results.push(await checkViewport(cdp, sessionId, url, w, h, outDir));
+      for (const d of ['Page.enable', 'Network.enable', 'Runtime.enable', 'Log.enable']) await cdp.send(d, {}, sessionId);
+      results.push(await checkViewport(cdp, sessionId, url, w, h, outDir, opts));
       await cdp.send('Target.closeTarget', { targetId });
     }
     await cdp.send('Browser.close').catch(() => {});
@@ -397,18 +515,23 @@ async function main() {
     console.error(`render-check failed: ${e.message}`);
     process.exitCode = 2;
   } finally {
-    if (proc && proc.exitCode === null) proc.kill();
-    await sleep(300);
-    try { rmSync(profile, { recursive: true, force: true }); } catch { /* browser may still hold files */ }
+    if (proc) await stopBrowser(proc);
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* browser may still hold files */ }
   }
   if (!results.length) return;
 
   writeFileSync(join(outDir, 'render-report.json'), JSON.stringify(results, null, 2));
   let errors = 0, warns = 0;
-  console.log(`render-check: ${url}`);
+  console.log(`render-check: ${reportUrl(url)}`);
   for (const r of results) {
-    console.log(`\n[${r.viewport}] page height ${r.height}px, screenshot ${r.screenshot}`);
-    console.log('  outline:');
+    if (r.verified) {
+      console.log(`\n[${r.viewport}] ${r.finalUrl} page height ${r.height}px, screenshot ${r.screenshot}`);
+      console.log('  outline:');
+    } else {
+      process.exitCode = 2;
+      const hint = url.startsWith('file:') ? 'Serve the file over local HTTP and retry.' : 'Check the destination and retry.';
+      console.log(`\n[${r.viewport}] UNVERIFIED ${r.finalUrl || ''} ${hint}`);
+    }
     for (const line of r.outline) console.log('    ' + line);
     if (!r.findings.length) console.log('  no findings');
     for (const f of r.findings) {

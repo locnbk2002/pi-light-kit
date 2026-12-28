@@ -4,20 +4,41 @@ Use this file only when spawning subagents or coordinating parallel work.
 
 ## Delegation Context
 
-Every subagent prompt should include:
+A delegate sees only what the handoff gives it. Every subagent or session
+prompt should include:
 
-- task
-- files to read
-- files it may modify
-- acceptance criteria
-- constraints
+- task and success criteria
+- files to read: the authoritative sources, with a commit, version or digest
+  when one exists
+- must-preserve decisions, quoted exactly, with who made each and where. A
+  summary must not widen, narrow or merge them
+- constraints and forbidden actions (for example no public API change, no
+  purchases or other external effects, read-only)
+- files it may modify (none for a read-only job) and the permissions it has
 - work context path
 - reports path, normally `{work_context}/plans/reports/`
 - any scope-affecting flag the user passed, `--yagni` above all. A delegate that
   never sees the flag silently reverts to the default of delivering the full
   requested scope.
+- acceptance criteria and the proof expected for them
+- unresolved questions
 
 If the shell CWD differs from the primary project, use the primary project paths.
+
+## Handoff Integrity
+
+- Do not invent context. When a required decision or source is missing, stale
+  or conflicts with another, the delegate returns `NEEDS_CONTEXT` naming it. It
+  does not guess or go ahead with a mutation that depends on it.
+- A summary only says where to look. The source it cites is authoritative.
+- A handoff, fork or retrieved record grants nothing. The delegate may do only
+  what its own session is permitted to do, and must not carry secrets or another
+  project's data.
+- When the user changes the plan or a constraint after dispatch, send the change
+  to the running delegate or stop it, and recheck its result against the new one.
+- Before accepting a result, the coordinator checks the diff (including
+  untracked files) against the write ownership and constraints, and runs or
+  inspects the expected proof. `DONE` is a claim, not evidence.
 
 ## Context Isolation
 

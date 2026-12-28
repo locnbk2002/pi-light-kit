@@ -7,7 +7,8 @@ Supervisor identity, host detection and model routing live in
 Spawn `kongming` at these checkpoints:
 
 - **After each phase or step completes** (Steps 1-6) — pass the goal, what
-  changed, and the evidence; ask for a go/no-go and the next risk to watch.
+  changed, and the evidence; ask for an advisory verdict (GO / CONDITIONAL /
+  NO-GO) and the next risk to watch.
 - **When stuck** — the 3+ failed-attempt gate, a blocked step, or contradictory
   evidence; pass everything already tried and the exact obstacle before
   questioning the architecture.
@@ -33,6 +34,7 @@ on any failed Verify; it is the same rule travelling with the artifact.
 **When the workflow reaches a PR** (e.g. a CI-failure fix shipped for review):
 when handing off to a downstream skill, pass `--advice` along so supervision
 persists. Watch and fix CI until every required check is green, then spawn
-`kongming` to review the whole implementation and post its assessment plus
-concrete next steps as a comment directly on the PR and the source issue (when
-one exists).
+`kongming` to review the whole implementation. Kongming is read-only and returns
+its assessment plus concrete next steps; you post that assessment as a comment
+on the PR and the source issue (when one exists), following the evidence and
+posting rules in the shared protocol.

@@ -24,10 +24,9 @@ git checkout -b feature/new-feature
 ```
 
 ### During Development
-```bash
-# Regular commits
-git add <files> && git commit -m "feat(scope): description"
+Use the scoped staging and commit procedure in `workflow-commit.md`.
 
+```bash
 # Stay current with main
 git fetch origin
 git rebase origin/main

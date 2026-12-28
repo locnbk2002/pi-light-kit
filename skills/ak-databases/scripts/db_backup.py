@@ -10,6 +10,9 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
+import uuid
+from urllib.parse import quote
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -133,6 +136,26 @@ class BackupManager:
             print(f"Error creating MongoDB backup: {e}")
             return None
 
+    @staticmethod
+    def _publish_exclusively(staged: Path, target: Path) -> None:
+        """Give complete bytes their final name without replacing an existing file."""
+        try:
+            os.link(staged, target)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            pass  # exFAT and some network filesystems have no hard links
+        with staged.open("rb") as source, target.open("xb") as copy:
+            try:
+                shutil.copyfileobj(source, copy)
+                copy.flush()
+                os.fsync(copy.fileno())
+            except BaseException:
+                copy.close()
+                target.unlink(missing_ok=True)
+                raise
+
     def _backup_postgres(
         self,
         uri: str,
@@ -147,36 +170,40 @@ class BackupManager:
             return None
 
         ext = ".sql.gz" if compress else ".sql"
-        filename = f"postgres_{database}_{date_str}{ext}"
-        backup_path = self.backup_dir / filename
+        stem = f"postgres_{quote(database, safe='')}_{date_str}"
+        filename = f"{stem}{ext}"
 
         try:
-            cmd = ["pg_dump", uri]
+            with tempfile.TemporaryDirectory(dir=self.backup_dir, prefix=".pg-backup-") as temp:
+                staged = Path(temp) / "dump"
+                cmd = ["pg_dump", uri]
+                with staged.open("wb") as stream:
+                    if compress:
+                        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as dump:
+                            try:
+                                zipper = subprocess.run(["gzip"], stdin=dump.stdout, stdout=stream)
+                            finally:
+                                dump.stdout.close()
+                            dump_status = dump.wait()
+                        if dump_status or zipper.returncode:
+                            print("Error: pg_dump or gzip failed")
+                            return None
+                    else:
+                        result = subprocess.run(cmd, stdout=stream, stderr=subprocess.PIPE)
+                        if result.returncode:
+                            print("Error: pg_dump failed")
+                            return None
 
-            if compress:
-                # Use pg_dump with gzip
-                with open(backup_path, "wb") as f:
-                    dump_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-                    gzip_proc = subprocess.Popen(
-                        ["gzip"],
-                        stdin=dump_proc.stdout,
-                        stdout=f
-                    )
-                    dump_proc.stdout.close()
-                    gzip_proc.communicate()
-
-                    if dump_proc.returncode != 0:
-                        print("Error: pg_dump failed")
-                        return None
-            else:
-                with open(backup_path, "w") as f:
-                    result = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, text=True)
-
-                    if result.returncode != 0:
-                        print(f"Error: {result.stderr}")
-                        return None
-
-            size_bytes = backup_path.stat().st_size
+                size_bytes = staged.stat().st_size
+                if verify and not size_bytes:
+                    print("Error: empty PostgreSQL backup")
+                    return None
+                # Publish complete bytes exclusively, even for simultaneous same-second dumps.
+                try:
+                    self._publish_exclusively(staged, self.backup_dir / filename)
+                except FileExistsError:
+                    filename = f"{stem}_{uuid.uuid4().hex}{ext}"
+                    self._publish_exclusively(staged, self.backup_dir / filename)
 
             backup_info = BackupInfo(
                 filename=filename,

@@ -267,6 +267,14 @@ class TestTailwindConfigGenerator:
         assert output_path.exists()
         assert "written to" in message
 
+    def test_write_config_preserves_existing_file(self, tmp_path):
+        output = tmp_path / "tailwind.config.ts"
+        output.write_text("// custom theme")
+        success, message = TailwindConfigGenerator(output_path=output).write_config()
+        assert not success
+        assert "--output" in message
+        assert output.read_text() == "// custom theme"
+
     def test_write_config_creates_content(self, tmp_path):
         """Test that written config contains expected content."""
         output_path = tmp_path / "tailwind.config.ts"

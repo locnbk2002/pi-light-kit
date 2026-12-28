@@ -64,8 +64,11 @@ function providerHome(context, environment = process.env) {
   }
 }
 
+// Claude Code names a project's transcript folder by replacing every character
+// that is not an ASCII letter or digit with '-' (so `/work/my_app.v2` becomes
+// `-work-my-app-v2`).
 function claudeProjectSlug(projectRoot) {
-  return projectRoot.replace(/\\/g, '/').replace(/:/g, '-').replace(/\//g, '-');
+  return projectRoot.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
 function pathsEqual(left, right) {
@@ -272,6 +275,7 @@ module.exports = {
   TRANSCRIPT_MAX_LINES,
   extractSessionData,
   loadProjectCheckpoint,
+  claudeProjectSlug,
   ownedTranscriptPath,
   persistProjectCheckpoint,
   refreshStatuslineSnapshot,

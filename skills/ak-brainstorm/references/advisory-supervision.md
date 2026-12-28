@@ -8,9 +8,20 @@ checkpoint list, then defers here for supervisor identity and model routing.
 ## What this is
 
 `--advice` runs the skill under **`kongming` advisory supervision**. Kongming
-returns counsel only — never code, never file edits, never gate overrides. The
-main agent stays responsible for every decision, edit, test, review, and
-security policy.
+returns counsel only — never code, never file edits, never comments or posts,
+never gate overrides. Its agent definition grants read and search tools only and
+no shell, so it cannot collect a diff or log itself. The main agent stays
+responsible for every decision, edit, test, review, publication, and security
+policy.
+
+Read-only is enforced by the runtime only where the adapter supports it (the
+Claude Code tool allowlist, the Codex MCP route's `-s read-only` sandbox, the
+Pi runner, OpenCode 2.x permissions, and Cursor's `readonly` agent field, seen
+enforced for project agents in the `cursor-agent` CLI). Cursor still lets a
+`readonly` agent start another subagent that can write, so not delegating is a
+prompt-level rule there. On native Codex spawns, OMP, Grok and AGY hosts
+read-only as a whole is a prompt-level contract; never claim more for those
+hosts.
 
 ## Supervisor identity
 
@@ -36,6 +47,38 @@ and act on the advice only after its result message has arrived.
 Give enough redacted context for one reply. No secrets, credentials, personal
 data, or private environment values. Empty or error counsel is a non-fatal
 advisory failure; authoritative skill gates still decide whether to proceed.
+
+## Evidence the caller supplies
+
+Kongming judges only what it can read, so the caller collects the evidence:
+
+- **Bind it to a revision.** For a PR, record the head SHA before and after
+  fetching the diff and refetch when they differ. For local work, name the
+  base and HEAD, say whether staged, unstaged and untracked changes are
+  included, and pass a digest of the exact patch (for example
+  `git diff <base> | shasum -a 256`). A summary is context, not evidence.
+- **Redact, then say what was removed.** Strip secrets, tokens and personal
+  data from diffs, logs and command output, and state each omission so
+  Kongming does not mistake a gap for a clean result.
+- **Pass a file path the delegate can read, or inline content when small.**
+  Keep evidence files outside tracked paths (for example the reports
+  directory).
+- **Missing or changed evidence blocks GO.** When the evidence behind a
+  verdict is missing or the revision moved, ask again before acting on it.
+
+## Reading the advisory verdict
+
+For checkpoint questions Kongming leads with `Advisory verdict: GO |
+CONDITIONAL | NO-GO`. This label is separate from review verdicts such as
+`Verdict=Approve`; never copy one into the other.
+
+- **GO** means the counsel found no blocker for the named action. The skill's
+  own gates still decide.
+- **CONDITIONAL** lists prerequisites. Satisfy them, record how, and ask again
+  when a prerequisite changes behavior; never treat CONDITIONAL as GO.
+- **NO-GO** names a blocker. Resolve it, or stop and report it under the skill's
+  own failure branch.
+- **Empty, error, or no verdict line** is an advisory failure, never GO.
 
 ## Model routing (detect host, then pin)
 
@@ -71,9 +114,11 @@ auth mode), then apply exactly one row:
 
 When handing off to a downstream workflow skill, pass `--advice` so supervision
 persists. After required CI is terminal-green on a PR, spawn kongming once more
-to review the whole implementation and post assessment plus concrete next steps
-on the PR and source issue (when one exists) — unless a skill (e.g.
-`ak-code-review`) already owns that checkpoint.
+to review the whole implementation, unless a skill (e.g. `ak-code-review`)
+already owns that checkpoint. Kongming returns the assessment plus concrete
+next steps; the main agent posts it on the PR and source issue (when one
+exists), naming the revision it covers. Before posting, check for an existing
+assessment of the same scope and revision so a handoff does not post it twice.
 
 ## Non-negotiables
 

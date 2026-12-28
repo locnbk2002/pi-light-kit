@@ -1,13 +1,13 @@
 // Run: node --test scripts/tests/render-check-browser.test.mjs
-// Browser discovery only; launches nothing, so it runs on every platform.
+// Browser discovery and launch lifecycle; spawns only fake executables, never a real browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findBrowser, findMacHeadlessShell } from '../render-check.mjs';
+import { findBrowser, findMacHeadlessShell, launch, stopBrowser } from '../render-check.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'render-check.mjs');
@@ -198,4 +198,72 @@ test('headless shell discovery is macOS only', () => {
     const found = findBrowser({ env: { PLAYWRIGHT_BROWSERS_PATH: root }, platform: 'linux', arch: 'arm64', home: root });
     assert.notEqual(found.source, 'Playwright Chromium Headless Shell');
   });
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('a browser that never exposes DevTools is stopped before launch rejects', { skip: process.platform === 'win32' && 'POSIX shell fixture' }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'render-check-launch-'));
+  try {
+    const fake = join(root, 'fake browser');
+    const pidFile = join(root, 'pid');
+    writeFileSync(fake, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 300\n`);
+    chmodSync(fake, 0o755);
+    const pending = launch(fake, join(root, 'profile'), { timeoutMs: 1500 });
+    await assert.rejects(pending, (e) => {
+      assert.match(e.message, /did not expose a DevTools endpoint within 1\.5s/);
+      return true;
+    });
+    // launch keeps the handle private on failure, so the fake browser records its own pid.
+    assert.equal(alive(Number(readFileSync(pidFile, 'utf8'))), false, 'no fake browser is left running after the timeout');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a browser that never exposes DevTools exits 2 and leaves no profile, also when a wrapper leaves a child running', { skip: process.platform === 'win32' && 'POSIX shell fixture' }, () => {
+  // The wrapper keeps the browser as its child, which holds the stderr pipe after the wrapper is gone.
+  const child = 'sleep 30 &\necho $! > "$CHILD_PID_FILE"';
+  const timedOut = /did not expose a DevTools endpoint within 1\.5s/;
+  for (const [label, run, message] of [
+    ['browser', 'exec sleep 300', timedOut],
+    ['waiting wrapper', `${child}\nwait`, timedOut],
+    ['exiting wrapper', child, /browser exited early/],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'render-check-timeout-'));
+    const pidFile = join(root, 'pid');
+    const childPidFile = join(root, 'child-pid');
+    try {
+      const tmp = join(root, 'tmp');
+      mkdirSync(tmp);
+      const fake = join(root, 'fake browser');
+      writeFileSync(fake, `#!/bin/sh\necho $$ > '${pidFile}'\n${run}\n`);
+      chmodSync(fake, 0o755);
+      const env = { ...process.env, CHROME_PATH: fake, CHILD_PID_FILE: childPidFile, AK_RENDER_CHECK_LAUNCH_TIMEOUT_MS: '1500', TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+      const res = spawnSync(process.execPath, [script, join(here, 'fixtures', 'clean.html'), '--out', join(root, 'out')], { env, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+      assert.equal(res.status, 2, `${label}: ${res.stdout}${res.stderr}`);
+      assert.match(res.stderr, message, label);
+      assert.equal(alive(Number(readFileSync(pidFile, 'utf8'))), false, `${label}: the spawned process is stopped`);
+      assert.deepEqual(readdirSync(tmp), [], `${label}: no temporary profile is left behind`);
+    } finally {
+      try { process.kill(Number(readFileSync(childPidFile, 'utf8'))); } catch { /* no wrapper child */ }
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('stopBrowser escalates to SIGKILL when the browser ignores SIGTERM', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const proc = spawn('/bin/sh', ['-c', "trap '' TERM; echo ready; while :; do sleep 0.1; done"], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise((r) => proc.stdout.once('data', r));
+  await stopBrowser(proc, { graceMs: 200 });
+  assert.equal(proc.signalCode, 'SIGKILL');
+  assert.equal(alive(proc.pid), false);
+});
+
+test('stopBrowser returns at once for a browser that already exited', async () => {
+  const proc = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise((r) => proc.once('exit', r));
+  const t0 = Date.now();
+  await stopBrowser(proc, { graceMs: 5000 });
+  assert.ok(Date.now() - t0 < 1000);
 });

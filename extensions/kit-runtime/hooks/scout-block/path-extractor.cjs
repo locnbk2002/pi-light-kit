@@ -219,7 +219,7 @@ function extractFromToolInput(toolInput, options = {}) {
  * and never turn an allowed command into an uninspectable one. Empty for
  * PowerShell.
  * @param {string} command
- * @param {{dialect?: string, testCommandsRedefined?: boolean}} [options] -
+ * @param {{dialect?: string, testCommandsRedefined?: boolean, textCommandsRedefined?: boolean}} [options] -
  *   Only these are read: the reading keeps its own test-operand state and
  *   token count, so it cannot change what the default reading reads.
  * @returns {string[]}
@@ -231,6 +231,7 @@ function extractExtraCommandPaths(command, options = {}) {
   return extractFromCommand(command, {
     dialect: options.dialect,
     testCommandsRedefined: options.testCommandsRedefined,
+    textCommandsRedefined: options.textCommandsRedefined,
     extraReading: true
   }).filter(Boolean);
 }
@@ -270,6 +271,196 @@ const TEST_COMMAND_REDEFINITION = new RegExp([
   // rescan every later blank line from each one (quadratic time).
   String.raw`(?:^|[;&|(){}\n]|\bthen|\bdo|\belse)[ \t]*\.(?=\s|$)`
 ].join('|'));
+
+// echo and printf only print their operands, unless the command gives the
+// name another meaning: a function, an alias, or a builtin loaded or turned
+// off. Read where a command starts, with quotes and backslashes removed, so
+// the same words in a commit message define nothing; an `eval` string runs,
+// so with `eval` in the command quoted text counts too. Narrower than
+// TEST_COMMAND_REDEFINITION, because `source env.sh && echo "wrote dist/x"`
+// is ordinary: a definition hidden in a sourced file is not seen.
+// Unquoted characters commandParts() copies as they are.
+const PLAIN_RUN = /[^\\"'#;&|\n(){}<>]+/y;
+const QUOTED_BLANK = '\u0001';
+const REDIRECT = '\u0002';
+const TEXT_COMMAND_PREFIX = /^(?:[ \t!]|(?:then|do|else|elif|if|while|until|time|builtin|command|eval|exec)[ \t]|\w+=[^ \t]*[ \t]|\d*\u0002+[&|]?[ \t]*[^ \t]+[ \t])*/;
+const nameDefinition = names => new RegExp([
+  String.raw`(?:${names})[ \t]*\([ \t]*\)`,
+  String.raw`function[ \t]+(?:${names})(?![\w./-])`,
+  String.raw`(?:enable|disable|hash)[ \t](?:.*[ \t])?(?:${names})(?![\w./-])`,
+  String.raw`alias[ \t](?:.*[ \t])?(?:${names})=`,
+  String.raw`(?:(?:BASH_ALIASES|aliases)|\[.*)?\[(?:${names})\]\+?=`
+].map(pattern => `(?:${pattern})`).join('|'), 'y');
+const TEXT_COMMAND_DEFINITION = nameDefinition('echo|printf');
+
+/**
+ * `text` split where the shell ends a command, outside quotes: at `;`, `&`,
+ * `|`, a newline and a brace or parenthesis (`()` stays, as part of a function
+ * definition). Quotes and backslashes are removed from each part; a blank
+ * that was quoted becomes QUOTED_BLANK and an unquoted redirect REDIRECT.
+ * @param {string} text
+ * Heredoc bodies are left out: they are data here, and a body a shell runs is
+ * checked on its own.
+ * @param {boolean} [quotedToo] - Split inside quotes as well
+ * @returns {Array<{text: string, piped: boolean}>} `piped`: a `|` ends it
+ */
+function commandParts(text, quotedToo = false) {
+  const parts = [];
+  let part = '';
+  let quote = '';
+  let arithmetic = false; // inside (( )), where `<<` is a shift
+  let blank = true; // the last character was an unquoted, unescaped break
+  // Inside double quotes, after a `$(`: a heredoc may open there
+  // (`git commit -m "$(cat <<'EOF'`).
+  let substitution = false;
+  let quotedHeredoc = false;
+  const heredocs = [];
+  const lastLine = text.includes('<<') ? new Map() : null;
+  if (lastLine) text.split('\n').forEach((line, index) => lastLine.set(line.trim(), index));
+  let lineNumber = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (!quote) {
+      PLAIN_RUN.lastIndex = i;
+      const run = PLAIN_RUN.exec(text);
+      if (run) {
+        part += run[0];
+        i = PLAIN_RUN.lastIndex - 1;
+        blank = /\s/.test(text[i]);
+        continue;
+      }
+    }
+    const char = text[i];
+    const afterBlank = blank;
+    blank = !quote && /[\s;&|()]/.test(char);
+    if (char === '\n') lineNumber++;
+    if (quote === '"' && text.startsWith('$(', i)) substitution = true;
+    else if (!quote) substitution = false;
+    if (char === '\n' && (!quote || quotedHeredoc)) {
+      quotedHeredoc = false;
+      // Skip the bodies the finished line opened, up to their closing lines.
+      for (const name of heredocs.splice(0)) {
+        if (!(lastLine.get(name) >= lineNumber)) continue;
+        for (let closed = false; !closed && i < text.length;) {
+          const end = text.indexOf('\n', i + 1);
+          const next = end === -1 ? text.length : end;
+          closed = text.slice(i + 1, next).trim() === name;
+          i = next;
+          lineNumber++;
+        }
+      }
+    }
+    if ((!quote || substitution) && lastLine && !arithmetic && text.startsWith('<<', i)) {
+      const opener = /^<<(?:<|-?[ \t]*["'\\]?([\w.-]+)["']?)/.exec(text.slice(i, i + 200));
+      if (opener) {
+        if (opener[1]) {
+          heredocs.push(opener[1]);
+          quotedHeredoc = Boolean(quote);
+        }
+        part += REDIRECT;
+        i += opener[0].length - 1;
+        continue;
+      }
+    }
+    if (!quote && text.startsWith('((', i)) arithmetic = true;
+    else if (!quote && text.startsWith('))', i)) arithmetic = false;
+    if (char === '\\' && quote !== "'") {
+      i++;
+      // Between double quotes a backslash escapes only these.
+      if (quote && !/["$`\\\n]/.test(text[i] || '')) part += char;
+      if (i < text.length && text[i] !== '\n') part += text[i];
+    } else if (char === '#' && !quote && afterBlank) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i++; // a comment
+    } else if (quote ? char === quote : char === '"' || char === "'") {
+      quote = quote ? '' : char;
+    } else if ((!quote || quotedToo) && /[;&|\n(){}]/.test(char)) {
+      const call = char === '(' ? /^\([ \t]*\)/.exec(text.slice(i, i + 16)) : null;
+      if (call) {
+        part += '()';
+        i += call[0].length - 1;
+      } else {
+        parts.push({
+          text: part,
+          piped: char === '|' && text[i + 1] !== '|' && text[i - 1] !== '|',
+          opensProcess: char === '(' && !quote && !arithmetic && /[<>]/.test(text[i - 1] || '')
+        });
+        part = '';
+      }
+    } else if (quote && !quotedToo && /\s/.test(char)) {
+      part += QUOTED_BLANK;
+    } else {
+      part += !quote && (char === '<' || char === '>') ? REDIRECT : char;
+    }
+  }
+  parts.push({ text: part, piped: false });
+  return parts;
+}
+
+/**
+ * Whether a command may run something else under the name echo or printf.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function definesTextCommand(command) {
+  return definesName(command, TEXT_COMMAND_DEFINITION);
+}
+
+/**
+ * Whether a command defines a name `definition` (see nameDefinition) matches.
+ * @param {string} command
+ * @param {RegExp} definition
+ * @returns {boolean}
+ */
+function definesName(command, definition) {
+  if (typeof command !== 'string') return false;
+  // Most commands hold no word that could define a name: skip the full read.
+  const plain = command.replace(/["'\\]/g, '');
+  if (!/echo|printf/.test(plain) || !/alias|function|enable|disable|hash|\([ \t]*\)|\]\+?=/i.test(plain)) return false;
+  return commandParts(command, /\beval\b/.test(command)).some(({ text }) => {
+    definition.lastIndex = TEXT_COMMAND_PREFIX.exec(text)[0].length;
+    return definition.test(text);
+  });
+}
+
+/**
+ * Whether a command can hand printed text to a reader without a pipe: through a
+ * process substitution (`<(cmd)`, `>(cmd)`) or a coproc, outside quotes. One
+ * inside a quoted `$(...)` is seen when that body is read.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function holdsProcessSubstitution(command) {
+  return /[<>]\(|\bcoproc\b/.test(command) && commandParts(command).some(({ text, opensProcess }) => (
+    opensProcess || /^coproc(?:[ \t]|$)/.test(text.slice(TEXT_COMMAND_PREFIX.exec(text)[0].length))));
+}
+
+// Builtins that read their input into variables a later command can open.
+const INPUT_READERS = new Set(['read', 'mapfile', 'readarray']);
+// Commands that only print the words xargs hands them.
+const PRINT_ONLY_COMMANDS = new Set(['echo', 'printf', 'basename', 'dirname']);
+// Commands that only show or copy the text piped to them. sed, wc, sort, tar,
+// jq, git and curl are left out: an option or script of theirs can open a file the
+// text names.
+const TEXT_FILTERS = new Set([
+  ...PRINT_ONLY_COMMANDS, 'cat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'tr', 'cut', 'rev', 'tac', 'nl',
+  'fold', 'fmt', 'column', 'uniq', 'base64', 'less', 'more', 'xxd', 'od', 'wl-copy', 'xclip', 'pbcopy', 'logger',
+  'true', ':', 'exit', 'cd'
+]);
+const TEXT_FILTER_DEFINITION = nameDefinition([...TEXT_FILTERS].join('|'));
+
+/**
+ * Whether a command may run something else under the name of a text filter. Like
+ * definesTextCommand, a definition hidden in a sourced file is not seen.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function redefinesTextFilter(command) {
+  return definesName(command, TEXT_FILTER_DEFINITION);
+}
+// Reserved words that open a group of commands, with the word closing it.
+const GROUP_OPENERS = new Map([
+  ['{', '}'], ['if', 'fi'], ['case', 'esac'], ['while', 'done'], ['until', 'done'], ['for', 'done'], ['select', 'done']
+]);
+const GROUP_CLOSERS = new Set(GROUP_OPENERS.values());
 
 // PowerShell's Test-Path only reports whether a path exists, like test.
 // An alias or function takes precedence over the cmdlet, so a command that
@@ -1463,20 +1654,105 @@ function printedWords(body) {
   return words;
 }
 
+// The most text formattedText() builds before it returns the arguments alone.
+const MAX_FORMATTED_TEXT = 65536;
+// A `%` of a printf format that takes an argument, or `%%`. Any other `%` is
+// text (`80%.`).
+const PRINTF_CONVERSION = /%(?:%|[-+ #'0-9.*]*[a-zA-Z])/g;
+
+/**
+ * What printf prints for a format and its arguments: each conversion takes
+ * the next argument and the format repeats until none is left.
+ * @param {string[]} words - The format, then the arguments
+ * @returns {string}
+ */
+function formattedText([format = '', ...args]) {
+  const plain = format.replace(/\\[nt]/g, ' ');
+  if (!args.length || !(plain.match(PRINTF_CONVERSION) || []).some(conversion => conversion !== '%%')) return plain;
+  if (plain.length * args.length > MAX_FORMATTED_TEXT) return args.join(' ');
+  let out = '';
+  for (let next = 0; next < args.length;) {
+    out += plain.replace(PRINTF_CONVERSION, conversion => (conversion === '%%' ? '%' : args[next++] ?? ''));
+  }
+  return out;
+}
+
+/**
+ * What each literal echo or printf in a substitution body prints, quotes and
+ * backslashes removed and printf's arguments put into its format. Output
+ * another command of the pipeline rewrites is not known, so it is not included
+ * (`$(echo feat/build/x | tr / -)`).
+ * @param {string} body
+ * @returns {string[]}
+ */
+function echoedTexts(body) {
+  const texts = [];
+  for (const { text, piped } of commandParts(body)) {
+    const start = piped ? null : /^[ \t]*(?:(?:builtin|command)[ \t]+)?(echo|printf)[ \t]+/.exec(text);
+    if (!start) continue;
+    const words = text.slice(start[0].length).split(REDIRECT, 1)[0].split(/[ \t]+/)
+      .filter(Boolean).map(word => word.replaceAll(QUOTED_BLANK, ' '));
+    while (words.length && (start[1] === 'echo' ? /^-[neE]+$/ : /^--$/).test(words[0])) words.shift();
+    const printed = (start[1] === 'printf' ? formattedText(words) : words.join(' ')).trim();
+    if (printed) texts.push(printed);
+  }
+  return texts;
+}
+
+/**
+ * The texts in nested lists, in order, without recursion.
+ * @param {Array} lists
+ * @returns {Generator<string>}
+ */
+function* printedTexts(lists) {
+  const stack = [{ list: lists, next: 0 }];
+  while (stack.length) {
+    const top = stack[stack.length - 1];
+    if (top.next === top.list.length) stack.pop();
+    else {
+      const item = top.list[top.next++];
+      if (typeof item === 'string') yield item;
+      else stack.push({ list: item, next: 0 });
+    }
+  }
+}
+
+// Printed words the guard classifies one by one.
+const MAX_LITERAL_WORDS = 256;
+
+/**
+ * A word with each literal echo or printf substitution's output in its
+ * place. Null when there is none, or the copies would be too large.
+ * @param {{ text: string, literal?: Array<{at: number, words: string[]}> }} word
+ * @returns {(string[]|null)}
+ */
+function literalPrints(word) {
+  // Beside another substitution the word is more than this one's output.
+  if (!word.literal || word.printed.length !== 1) return null;
+  const count = word.literal.reduce((sum, entry) => sum + entry.words.length, 0);
+  if (count > MAX_LITERAL_WORDS || count * word.text.length > MAX_BRACE_TEXT) return null;
+  return word.literal.flatMap(({ at, words }) => words.map(
+    printed => word.text.slice(0, at) + printed + word.text.slice(at)));
+}
+
 /**
  * The words a word may stand for beyond its text: its brace expansion, and
  * for each unquoted substitution in it, the word with each of the body's
  * words in the substitution's place (`cat $(echo node_modules)` may read
- * `node_modules`). Null when there are none.
+ * `node_modules`). `braceWords` holds the brace expansion alone.
  * @param {{ text: string, braceText: string, braceOpen: boolean, printed: (Array<{at: number, words: string[]}>|null) }} word
  * @param {{ tooMany: boolean }} context
- * @returns {(string[]|null)}
+ * @returns {{ alternatives: (string[]|null), braceWords: (string[]|null) }}
  */
 function wordAlternatives(word, context) {
   const alternatives = [];
+  let braceWords = null;
   if (word.braceOpen && word.braceText.includes(BRACE_MARKERS[','])) {
     const expanded = braceExpansionWords(word.braceText, context);
-    if (expanded.length !== 1 || expanded[0] !== word.text) for (const text of expanded) alternatives.push(text);
+    if (expanded.length !== 1 || expanded[0] !== word.text) {
+      for (const text of expanded) alternatives.push(text);
+      braceWords = expanded;
+    }
   }
   if (word.printed) {
     // Each printed word is charged to the command's word budget; a word long
@@ -1490,7 +1766,7 @@ function wordAlternatives(word, context) {
       }
     }
   }
-  return alternatives.length ? alternatives : null;
+  return { alternatives: alternatives.length ? alternatives : null, braceWords };
 }
 
 /**
@@ -1555,8 +1831,13 @@ function tokenizeShell(command, powershell) {
         const extra = word.mixes.filter(text => !word.readings.includes(text));
         if (extra.length) token.readings = word.readings.concat(extra);
       }
-      const alternatives = wordAlternatives(word, readingContext);
+      const { alternatives, braceWords } = wordAlternatives(word, readingContext);
       if (alternatives) token.alternatives = alternatives;
+      // Brace expansion alone: the words the shell itself passes on.
+      if (braceWords) token.braceWords = braceWords;
+      if (word.echoed) token.echoed = true;
+      const echoWords = literalPrints(word);
+      if (echoWords) token.echoWords = echoWords;
       if (word.continues) token.continues = true;
       // Read only by the extra command-name reading (extractFromCommand's
       // extraReading): where a command substitution sits in the word, and
@@ -1637,7 +1918,28 @@ function tokenizeShell(command, powershell) {
   const notePrinted = (body, at) => {
     if (at < expansionEnd) return;
     const current = begin();
+    const texts = echoedTexts(body);
+    if (texts.length === 1 && !/\s/.test(texts[0])) current.echoed = true;
     (current.printed ||= []).push({ at: current.text.length, words: printedWords(body) });
+    // Unquoted output is split at blanks.
+    noteLiteral(current, body, texts.flatMap(text => text.split(/\s+/).filter(Boolean)));
+  };
+  // A double-quoted substitution prints one word, blanks included. Only the
+  // text of an echo or printf is known (`cat "$(echo node_modules/x)"`).
+  const noteQuotedPrint = (body, at) => {
+    const texts = at < expansionEnd || powershell ? [] : echoedTexts(body);
+    if (!texts.length) return;
+    const current = begin();
+    current.echoed = true;
+    (current.printed ||= []).push({ at: current.text.length, words: texts });
+    noteLiteral(current, body, texts);
+  };
+  // Printed text the checker knows exactly: nothing in it expands further.
+  // A redirect may send the text elsewhere, and a quoted `~` stays a `~`.
+  const noteLiteral = (current, body, texts) => {
+    if (/[<>]|['"]~/.test(body)) return;
+    const words = texts.filter(text => !text.includes('$'));
+    if (words.length) (current.literal ||= []).push({ at: current.text.length, words });
   };
   // At an unquoted or double-quoted `$` at `at`: a parameter expansion there
   // adds its value under each reading, its blanks splitting the word only
@@ -1775,6 +2077,7 @@ function tokenizeShell(command, powershell) {
           spliceSubstitution();
           const body = readParenBody(command, i + 2, powershell);
           substitutions.push(body.inner);
+          noteQuotedPrint(body.inner, i);
           i = body.end;
         } else if (!powershell && inner === '`') {
           // Bash removes the backslash of `\"` in a double-quoted backtick
@@ -1784,6 +2087,7 @@ function tokenizeShell(command, powershell) {
           const kept = readBacktickBody(command, i + 1).inner;
           substitutions.push(body.inner);
           if (kept !== body.inner) substitutions.push(kept);
+          noteQuotedPrint(body.inner, i);
           i = body.end;
         } else {
           const pairEnd = inner === '$' ? readDollar(i, true) : -1;
@@ -2070,6 +2374,13 @@ function extractFromCommand(command, options = {}) {
   // Whether the command (or the one holding this substitution) defines a
   // function named test, [ or [[: its operands are then checked as usual.
   const testCommandsRedefined = Boolean(options.testCommandsRedefined) || definesTestCommand(command, powershell);
+  // The same for a function or alias named echo or printf: its operands are
+  // then read like those of an unknown command.
+  const textCommandsRedefined = Boolean(options.textCommandsRedefined) || definesTextCommand(command);
+  const isTextCommand = name => !textCommandsRedefined && TEXT_ARG_COMMANDS.includes(name);
+  // Whether something outside this text may read what its echo or printf print.
+  const textMayBeRead = Boolean(options.textMayBeRead) || (!powershell && holdsProcessSubstitution(command));
+  const filtersRedefined = Boolean(options.filtersRedefined) || redefinesTextFilter(command);
   const ownsTestState = !options.testState;
   const testState = options.testState || createTestOperandState();
   const { tokens, substitutions, groupLast, tooDeep, tooMany } = tokenizeShell(command, powershell);
@@ -2090,6 +2401,9 @@ function extractFromCommand(command, options = {}) {
   // A command substitution runs as a command of its own. Past the nesting cap
   // its text is checked whole, so deep nesting cannot overflow the stack.
   const depth = options.substitutionDepth || 0;
+  // The output of a substitution lands in a word of this command. What its own
+  // echo prints there is read from the body (`printedWords`), but not what a
+  // pipe passes on (`$(echo x | cat)`), so there printed words are paths.
   const checkSubstitution = inner => {
     if (depth >= MAX_SUBSTITUTION_DEPTH) {
       for (const word of inner.split(/[\s;&|()<>'"$\x60]+/)) {
@@ -2097,7 +2411,7 @@ function extractFromCommand(command, options = {}) {
         if (word) addPath(word);
       }
     } else {
-      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, testCommandsRedefined, testState }));
+      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, textMayBeRead: textMayBeRead || inner.includes('|'), filtersRedefined, testCommandsRedefined, textCommandsRedefined, testState }));
     }
   };
   for (const inner of substitutions) checkSubstitution(inner);
@@ -2311,7 +2625,7 @@ function extractFromCommand(command, options = {}) {
         reading.push(tok);
         continue;
       }
-      for (const text of tok.alternatives) reading.push({ ...tok, text });
+      for (const text of tok.alternatives) reading.push({ ...tok, text, printedBySubstitution: tok.echoed });
     }
     tokenBudget.remaining -= reading.length;
     if (tokenBudget.remaining < 0) {
@@ -2348,27 +2662,174 @@ function extractFromCommand(command, options = {}) {
   let pipedChecked = 0;
   let hereStringNext = false;
   const checkedScripts = new Set();
-  const isShellCommand = () => commandName !== null
-    && SHELL_INTERPRETERS.has(commandName.replace(/^.*[\\/]/, '').replace(/\.exe$/, ''));
+  // Computed once per command word, like currentSearchName().
+  let shellNameFor = null;
+  let shellCommand = false;
+  const isShellCommand = () => {
+    if (commandName === null) return false;
+    if (shellNameFor !== commandName) {
+      shellNameFor = commandName;
+      shellCommand = SHELL_INTERPRETERS.has(commandName.replace(/^.*[\\/]/, '').replace(/\.exe$/, ''));
+    }
+    return shellCommand;
+  };
   const checkScript = script => {
     if (checkedScripts.has(script)) return;
     checkedScripts.add(script);
     checkSubstitution(script);
   };
-  const endStdinSegment = pipe => {
+  // What echo and printf print is text only until something reads it. The
+  // operands skipped as text in this command (`segmentPrinted`) and earlier
+  // in its pipeline (`pipedPrinted`) are checked when a later command of the
+  // pipeline is a shell that reads its script from stdin, or xargs or `read`
+  // (as paths). A `read` name is checked even when nothing visibly opens the
+  // variable: whether a later line does is not tracked, so it fails closed.
+  // Lists hold texts and earlier lists, joined by reference so that deep
+  // nesting stays linear; printedTexts() reads them in order.
+  let segmentPrinted = [];
+  let pipedPrinted = [];
+  // The group (`( )`, `{ }`, a loop, `if`, `case`) the word is in: `input` is
+  // what the pipeline fed the group, which each command in it may read, and
+  // `printed` what its commands print, which a later command of the group's
+  // own pipeline may read.
+  let group = null;
+  // Whether this command is xargs or a `read`, and whether the next word can
+  // still be its name (only reserved words, assignments and wrappers so far).
+  let readsInput = false;
+  let namePosition = true;
+  // Whether a shell command was given a script to run, so its stdin is data.
+  // Whether this command's stdout goes to a file or stderr, not to the pipe.
+  let stdoutElsewhere = false;
+  let stdoutRedirectNext = false;
+  // Text printed to stderr (`>&2`), and whether stderr joins the pipe
+  // (`2>&1`, `|&`).
+  let segmentErrors = [];
+  let stdoutToErrors = false;
+  let errorsPiped = false;
+  let redirectFd = '';
+  let shellOperand = false;
+  let shellReadsStdin = false;
+  let shellValueNext = false;
+  const noteShellWord = word => {
+    // The value of `-o`, or the fd of a redirect, is no script (`2>log`).
+    if (shellValueNext || /^\d+$/.test(word)) shellValueNext = false;
+    else if (/^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file)$/.test(word)) shellValueNext = true;
+    else if (/^(?:-[a-zA-Z]*s[a-zA-Z]*|-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) shellReadsStdin = true;
+    else if (!/^[-+]/.test(word) && !shellReadsStdin) shellOperand = true;
+  };
+  // How much of each list was already read, by whether a shell, a command
+  // that opens folders or another one read it, so many readers of one list
+  // stay linear.
+  const readTexts = { shell: new Map(), folders: new Map(), files: new Map(), programs: new Map() };
+  const unreadTexts = (texts, reader) => {
+    const from = readTexts[reader].get(texts) || 0;
+    readTexts[reader].set(texts, texts.length);
+    return printedTexts(from ? texts.slice(from) : texts);
+  };
+  // The unquoted words echo and printf printed (what printf makes of them too).
+  // They are text only while nothing but a filter reads them: any other command
+  // of the pipeline (`| python3 -c`, `| bash -c 'read p'`, a function) may open
+  // the file they name, and so may the reader of a process substitution
+  // (`done < <(echo x)`) or a reader the caller left out of `command`
+  // (`textMayBeRead`), so there the words are read as paths at once.
+  const plainPrinted = new Set();
+  let printfToVariable = false;
+  const checkPrinted = () => {
+    const texts = pipedPrinted.length || !group ? pipedPrinted : group.input;
+    if (!texts.length) return;
+    // The name as written: `./cat` is some other program.
+    const consumer = commandName;
+    if (!readsInput && consumer !== null && plainPrinted.size && !RESERVED_WORDS.has(consumer)
+      && (filtersRedefined || !TEXT_FILTERS.has(consumer))) {
+      for (const text of unreadTexts(texts, 'programs')) {
+        for (const word of text.split(/\s+/)) {
+          if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
+          if (plainPrinted.has(word) && looksLikePath(word)) addPath(word);
+        }
+      }
+    }
+    if (readsInput) {
+      // xargs without a command runs echo; these only print the words again.
+      const reader = commandName === null ? null : commandName.replace(/^.*\//, '');
+      if (!INPUT_READERS.has(reader) && (reader === null || PRINT_ONLY_COMMANDS.has(reader))) return;
+      const opensFolders = isFsCommand || INPUT_READERS.has(reader);
+      for (const text of unreadTexts(texts, opensFolders ? 'folders' : 'files')) {
+        for (const word of text.split(/\s+/)) {
+          if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
+          if (isBlockedDirName(word) ? opensFolders : looksLikePath(word)) addPath(word);
+        }
+      }
+    } else if (isShellCommand() && !shellOperand) {
+      const script = [...unreadTexts(texts, 'shell')].join(' ');
+      if (script) checkScript(script);
+    }
+  };
+  const openGroup = kind => {
+    group = { kind, outer: group, outerPiped: pipedPrinted, input: pipedPrinted.length || !group ? pipedPrinted : group.input, printed: [], errors: [] };
+    pipedPrinted = [];
+  };
+  // A closed group stands for one command that printed what its commands did.
+  const closeGroup = () => {
+    segmentPrinted = group.printed;
+    segmentErrors = group.errors;
+    pipedPrinted = group.outerPiped;
+    group = group.outer;
+  };
+  const endStdinSegment = (pipe, withErrors = false) => {
     if (!powershell && isShellCommand()) {
       for (const script of segmentStdin) checkScript(script);
       for (; pipedChecked < pipedStdin.length; pipedChecked++) checkScript(pipedStdin[pipedChecked]);
     }
+    if (!powershell) checkPrinted();
+    if (commandName === 'printf' && segmentPrinted.length) {
+      if (printfToVariable) {
+        // `printf -v NAME` prints nothing: it stores a value a later command
+        // can open, so its unquoted words are read as paths.
+        for (const word of segmentPrinted) if (plainPrinted.has(word) && looksLikePath(word)) addPath(word);
+        segmentPrinted = [];
+      } else {
+        const printed = formattedText(segmentPrinted);
+        const words = printed.split(/\s+/);
+        if (segmentPrinted.some(word => plainPrinted.has(word))) for (const word of words) plainPrinted.add(word);
+        segmentPrinted = [printed];
+      }
+    }
+    if (stdoutElsewhere) {
+      if (stdoutToErrors && segmentPrinted.length) segmentErrors = [segmentErrors, segmentPrinted];
+      segmentPrinted = [];
+    }
+    if (segmentErrors.length) {
+      if (errorsPiped || withErrors) segmentPrinted = [segmentPrinted, segmentErrors];
+      else if (group) group.errors.push(segmentErrors);
+    }
     if (pipe) {
+      if (segmentPrinted.length) pipedPrinted.push(segmentPrinted);
       for (const script of segmentStdin) pipedStdin.push(script);
     } else {
       pipedStdin = [];
       pipedChecked = 0;
+      if (group) {
+        if (pipedPrinted.length) group.printed.push(pipedPrinted);
+        if (segmentPrinted.length) group.printed.push(segmentPrinted);
+      }
+      pipedPrinted = [];
     }
     segmentStdin = [];
+    segmentPrinted = [];
+    printfToVariable = false;
+    readsInput = false;
+    namePosition = true;
+    shellOperand = false;
+    shellReadsStdin = false;
+    shellValueNext = false;
+    stdoutElsewhere = false;
+    stdoutToErrors = false;
+    errorsPiped = false;
+    segmentErrors = [];
     hereStringNext = false;
   };
+  // The last word or operator closed a group, whose output is still unread.
+  let groupClosed = false;
   for (const [wordIndex, tok] of words.entries()) {
     if (tok.type === 'op') {
       // A heredoc fed to a shell (`bash <<'E'`, `sh -s <<E`) is its script.
@@ -2385,11 +2846,22 @@ function extractFromCommand(command, options = {}) {
       } else if (/^&?[<>]/.test(tok.text)) {
         // A redirect target is a file the shell opens, whatever the command.
         if (tok.text !== '<<' && tok.text !== '<<-') nextIsRedirectTarget = true;
+        // `2>` arrives as the word `2` and the operator.
+        const fd = wordIndex > 0 && words[wordIndex - 1].type === 'word' ? words[wordIndex - 1].text : '';
+        redirectFd = fd;
+        stdoutRedirectNext = tok.text.includes('>') && !tok.text.includes('<') && !/^(?:0|[2-9]|\d\d+)$/.test(fd);
       } else if (inTestOperands && testCloser === ']]' && wordIndex < tokens.length && (tok.text === '&&' || tok.text === '||')) {
         // `[[ -d a && -d b ]]`: these join conditions inside [[ ]] and end
         // no command, so the operands continue until `]]`.
       } else {
-        endStdinSegment(tok.text === '|' || tok.text === '|&');
+        // A subshell or a line break right after the pipe keeps reading it
+        // (`echo x | (read f)`).
+        const opens = tok.text === '(' && (segmentWords === 0 || (namePosition && commandName === null));
+        const closes = tok.text === ')' && group && group.kind === ')';
+        endStdinSegment(tok.text === '|' || tok.text === '|&' || opens || (tok.text === '\n' && segmentWords === 0 && !groupClosed), tok.text === '|&');
+        if (opens && !powershell) openGroup(')');
+        if (closes) closeGroup();
+        groupClosed = Boolean(closes);
         resetSegment(); // command, pipe, and subshell boundaries
       }
       continue;
@@ -2424,10 +2896,39 @@ function extractFromCommand(command, options = {}) {
     }
     if (nextIsRedirectTarget) {
       nextIsRedirectTarget = false;
+      const toStdout = /^(?:1|\/dev\/stdout|\/dev\/fd\/1|\/proc\/self\/fd\/1)$/.test(rawToken);
+      if (stdoutRedirectNext && !toStdout) {
+        stdoutElsewhere = true;
+        stdoutToErrors = /^(?:2|\/dev\/stderr|\/dev\/fd\/2|\/proc\/self\/fd\/2)$/.test(rawToken);
+      } else if (redirectFd === '2' && toStdout) {
+        errorsPiped = true;
+      }
+      stdoutRedirectNext = false;
       if (isBlockedDirName(rawToken.trim()) || looksLikePath(rawToken)) {
         addPath(rawToken);
       }
       continue;
+    }
+    if (namePosition && !powershell) {
+      const name = rawToken.toLowerCase();
+      if (!tok.quoted && GROUP_CLOSERS.has(name)) {
+        if (group && group.kind === name) {
+          closeGroup();
+          groupClosed = true;
+        }
+        namePosition = false;
+      } else if (!tok.quoted && GROUP_OPENERS.has(name)) {
+        openGroup(GROUP_OPENERS.get(name));
+      }
+      const inputWrapper = tok.quoted ? null : wrapperName(rawToken);
+      if (INPUT_READERS.has(name) || inputWrapper === 'xargs') {
+        readsInput = true;
+        namePosition = false;
+      } else if (namePosition && !inputWrapper && !RESERVED_WORDS.has(name) && !/^(?:\w+=|-)/.test(rawToken)) {
+        namePosition = false;
+      }
+    } else if (!powershell && isShellCommand()) {
+      noteShellWord(rawToken);
     }
     // PowerShell Test-Path only asks whether a path exists, so its operands
     // are skipped like those of test (see testOperandPaths): as the first
@@ -2589,6 +3090,7 @@ function extractFromCommand(command, options = {}) {
     }
     // Flags: `--exclude node_modules`, `-m "message"`, `--body=text`, ...
     if (token.startsWith('-')) {
+      if (commandName === 'printf' && !segmentPrinted.length && token.startsWith('-v')) printfToVariable = true;
       // `env -S STRING` runs STRING as a command line, which the caller
       // checks on its own (see envSplitCommandLines); it is not a path here.
       const envSplit = commandName === null && wrapper === 'env' && !powershell ? envSplitOption(token) : null;
@@ -2633,7 +3135,9 @@ function extractFromCommand(command, options = {}) {
     // Environment assignments and wrappers (sudo, env, time, ...) come before the command.
     if (commandName === null && /^\w+=/.test(token)) {
       const value = token.slice(token.indexOf('=') + 1);
-      if (tok.quoted && looksLikePath(value)) addPath(value);
+      // An unquoted value is checked only when an echo or printf prints it as
+      // one word; more words are prose, not a path.
+      if ((tok.quoted || tok.printedBySubstitution) && looksLikePath(value)) addPath(value);
       continue;
     }
     // Extra reading: a command word built by an expansion names an unknown
@@ -2707,11 +3211,16 @@ function extractFromCommand(command, options = {}) {
       if (commandName === null) {
         commandName = token.toLowerCase();
         isFsCommand = isFilesystemCommand(commandName);
-        unknownCommand = Boolean(tok.readings) && !powershell;
+        unknownCommand = !powershell && (Boolean(tok.readings) || (textCommandsRedefined && TEXT_ARG_COMMANDS.includes(commandName)));
         if (isFsCommand) continue;
       } else {
         if (/^s[\/|@#,]/.test(token)) continue; // sed/awk substitution
-        if (isPatternArgCommand(commandName) || TEXT_ARG_COMMANDS.includes(commandName)) continue;
+        if (isPatternArgCommand(commandName)) continue;
+        if (isTextCommand(commandName)) {
+          if (commandName === 'printf' && !segmentPrinted.length && token.startsWith('-v')) printfToVariable = true;
+          segmentPrinted.push(token);
+          continue;
+        }
         if (afterPatternFlag) continue;
         const bare = token.trim();
         if ((isFsCommand || (unknownCommand && !isCommandKeyword(bare))) && isBlockedDirName(bare)) {
@@ -2732,10 +3241,24 @@ function extractFromCommand(command, options = {}) {
     if (commandName === null) {
       commandName = token.toLowerCase();
       isFsCommand = isFilesystemCommand(commandName);
-      unknownCommand = Boolean(tok.readings) && !powershell;
+      unknownCommand = !powershell && (Boolean(tok.readings) || (textCommandsRedefined && TEXT_ARG_COMMANDS.includes(commandName)));
       // Skip the command word itself
-      if (isCommandKeyword(token) || isFsCommand) continue;
+      if (isCommandKeyword(token) || isFsCommand || (isTextCommand(commandName) && !powershell)) continue;
       // Non-keyword command (e.g., ./script.sh) — fall through to path check
+    }
+
+    // An unquoted word echo or printf prints is text too (`echo created
+    // .venv`), unless the shell may expand it to file names: a glob
+    // (`echo .venv/*` lists the folder), an extglob (`echo .venv/@(*)`, whose
+    // `(` is a separate token) or a word with other readings. Only plain
+    // words skip the path reading; a backslash escape still goes through it,
+    // which refuses escape runs too long to check.
+    if (!powershell && commandName !== null && isTextCommand(commandName)
+      && !tok.readings && /^[A-Za-z0-9._\/~:,=%-]+$/.test(token)) {
+      segmentPrinted.push(token);
+      plainPrinted.add(token);
+      if (textMayBeRead && looksLikePath(token)) addPath(token);
+      continue;
     }
 
     // For filesystem commands, extract blocked dir names with priority.
@@ -3031,6 +3554,9 @@ module.exports = {
   extractExtraCommandPaths,
   extractFromCommand,
   definesTestCommand,
+  definesTextCommand,
+  redefinesTextFilter,
+  holdsProcessSubstitution,
   createTestOperandState,
   testOperandPaths,
   tokenizeShell,

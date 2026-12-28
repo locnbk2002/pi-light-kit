@@ -109,3 +109,23 @@ test('hook blocks a protected deletion and allows a safe command', () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('signal 0 only checks that a process exists', () => {
+  for (const command of [
+    'pkill -0 -f .', 'pkill --signal 0 -f .', 'pkill --signal=0 .', 'killall -0 -r .', 'killall -s 0 -r .',
+    'pgrep -f . | xargs kill -0', 'pgrep -f . | xargs kill -s 0', 'kill -0 -1',
+  ]) assert.equal(check(command).blocked, false, command);
+  for (const command of [
+    'pkill -9 -f .', 'pkill --signal KILL -f .', 'pkill -9 --signal 0 .', 'killall -9 -r .', 'pkill -P 0',
+    'pgrep -f . | xargs kill -9', 'pgrep -f . | xargs kill', 'pkill node -0',
+  ]) assert.equal(check(command).blocked, true, command);
+});
+
+test('a broad pattern is allowed when a single match or one parent bounds it', () => {
+  for (const command of ['pkill -n .', 'pkill -o -f .', 'pkill -P 12345 .', 'pkill -f -P $$ .', 'pgrep -n . | xargs kill']) {
+    assert.equal(check(command).blocked, false, command);
+  }
+  for (const command of ['pkill .', 'pkill -P 1 .', 'pkill -P 0,12345 .', 'pkill -P +1 .', 'pkill --parent=+1 .', 'pkill -P 2,+1 .', 'pkill -P $X .', 'pkill -n -v .', "pkill -P '' .", 'pkill -u alice .']) {
+    assert.equal(check(command).blocked, true, command);
+  }
+});

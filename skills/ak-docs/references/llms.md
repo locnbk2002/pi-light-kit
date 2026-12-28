@@ -15,7 +15,7 @@ documentation efficiently.
 
 1. Find the project's docs route via the Discovery Contract in the parent skill
    (`AGENTS.md`/`CLAUDE.md`, root `README.md`, docs index/nav, then `docs/`).
-2. Treat the discovered docs route as source of truth — by convention `docs/`.
+2. Identify the pages and project metadata approved for publication. For a mixed docs tree, record the exact public source-relative Markdown paths in a JSON array (for example `["intro.md", "guides/setup.mdx"]`). Apply the same selection to both outputs.
 3. Prefer stable public `.md` URL variants when the project serves a docs site
    (e.g. `page.html.md` or `page.md`). Otherwise use repo-relative paths to the
    markdown sources.
@@ -38,8 +38,8 @@ Place `llms.txt` and `llms-full.txt` side by side in that location.
 When either file already exists:
 
 1. Read the current file and the current docs tree.
-2. **Add** entries for new pages.
-3. **Drop** entries whose pages were deleted or relocated with no replacement.
+2. **Add** entries for approved new public pages.
+3. **Drop** entries for pages that are now private, or were deleted or relocated with no replacement.
 4. **Keep** curated section ordering and human-written notes unless evidence
    shows they are wrong.
 5. Reconcile titles, URLs, and one-line notes against current docs.
@@ -109,8 +109,10 @@ user explicitly requests them. Prefer essential, citation-worthy content.
 
 ## 6. Generation path
 
-Write both files from the discovered docs route, following sections 4–5. Curate
-section order, one-line notes and the `## Optional` split; drop noise.
+Compose both files from the reviewed public selection of the discovered docs
+route, following sections 4–5. Curate section order, one-line notes and the
+`## Optional` split; drop noise. Check the heading and summary against approved
+public metadata, then reconcile the result with any existing files per section 3.
 
 ## 7. Validate before finishing
 
@@ -122,7 +124,7 @@ Confirm all of the following:
 3. Every link resolves (public URL reachable, or repo-relative path exists).
 4. Every entry has a one-line note; no blank or multi-paragraph notes in
    `llms.txt`.
-5. No duplicate entries (same URL or same title repeated).
+5. Both exports contain only approved links, metadata and content, with no duplicate URL or title.
 6. `llms.txt` contains no inlined page bodies.
 7. `llms-full.txt` reading order matches the curated index; note if the file is
    large enough that agents may exceed context.

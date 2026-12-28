@@ -7,7 +7,7 @@ keywords: [documentation, init, update, summarize, audit, agent-context, claude-
 argument-hint: "init|update|summarize|agent-context|agents|llms|philosophy"
 metadata:
   author: agentkit
-  version: "1.13.0"
+  version: "1.13.1"
 ---
 
 # Documentation Management
