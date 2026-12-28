@@ -48,6 +48,8 @@ test('a printed path that something reads back is checked', () => {
     `echo ${FILE} | while true; do python3 x.py; done`,
     `cat() { read p; command cat "$p"; }; echo ${FILE} | cat`,
     `alias grep='xargs cat'\necho ${FILE} | grep`,
+    `function tee { xargs cat; }; echo ${FILE} | tee`,
+    `eval 'cat() { xargs head; }'; echo ${FILE} | cat`,
     `echo ${FILE} | ./cat`,
     `echo ${FILE} | tee >(xargs cat)`,
     `coproc P { echo ${FILE}; }; read p <&3`,
@@ -70,6 +72,15 @@ test('a printed path nothing reads back stays text', () => {
     `echo ${FILE}; echo 'use <(cmd) for process substitution'`,
     `echo ${FILE}; echo 'a | python3 b'; npm test`,
     `cat <<EOF\nhi\nEOF\necho ${FILE}`,
+    `printf '%s\\n' ignored_dir/functions/foo.js ${FILE} | grep '\\.js$'`,
+    `echo ${FILE} | cat # source paths only`,
+    `echo ${FILE} | grep function`,
+    `echo ${FILE} | grep 'alias cat='`,
+    `log() { date; }; echo ${FILE} | grep data`,
+    `source env.sh && echo ${FILE} | tee log`,
+    `export PATH="$HOME/bin:$PATH"; echo ${FILE} | tee log`,
+    `eval "$(ssh-agent)"; echo ${FILE} | tee log`,
+    `echo ${FILE}; for ((i=0;i<(3);i++)); do :; done`,
   ]) assert.equal(blocked(command), false, command);
 });
 

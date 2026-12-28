@@ -284,13 +284,14 @@ const PLAIN_RUN = /[^\\"'#;&|\n(){}<>]+/y;
 const QUOTED_BLANK = '\u0001';
 const REDIRECT = '\u0002';
 const TEXT_COMMAND_PREFIX = /^(?:[ \t!]|(?:then|do|else|elif|if|while|until|time|builtin|command|eval|exec)[ \t]|\w+=[^ \t]*[ \t]|\d*\u0002+[&|]?[ \t]*[^ \t]+[ \t])*/;
-const TEXT_COMMAND_DEFINITION = new RegExp([
-  String.raw`(?:echo|printf)[ \t]*\([ \t]*\)`,
-  String.raw`function[ \t]+(?:echo|printf)(?![\w./-])`,
-  String.raw`(?:enable|disable|hash)[ \t](?:.*[ \t])?(?:echo|printf)(?![\w./-])`,
-  String.raw`alias[ \t](?:.*[ \t])?(?:echo|printf)=`,
-  String.raw`(?:(?:BASH_ALIASES|aliases)|\[.*)?\[(?:echo|printf)\]\+?=`
+const nameDefinition = names => new RegExp([
+  String.raw`(?:${names})[ \t]*\([ \t]*\)`,
+  String.raw`function[ \t]+(?:${names})(?![\w./-])`,
+  String.raw`(?:enable|disable|hash)[ \t](?:.*[ \t])?(?:${names})(?![\w./-])`,
+  String.raw`alias[ \t](?:.*[ \t])?(?:${names})=`,
+  String.raw`(?:(?:BASH_ALIASES|aliases)|\[.*)?\[(?:${names})\]\+?=`
 ].map(pattern => `(?:${pattern})`).join('|'), 'y');
+const TEXT_COMMAND_DEFINITION = nameDefinition('echo|printf');
 
 /**
  * `text` split where the shell ends a command, outside quotes: at `;`, `&`,
@@ -380,7 +381,7 @@ function commandParts(text, quotedToo = false) {
         parts.push({
           text: part,
           piped: char === '|' && text[i + 1] !== '|' && text[i - 1] !== '|',
-          opensProcess: char === '(' && !quote && /[<>]/.test(text[i - 1] || '')
+          opensProcess: char === '(' && !quote && !arithmetic && /[<>]/.test(text[i - 1] || '')
         });
         part = '';
       }
@@ -400,38 +401,36 @@ function commandParts(text, quotedToo = false) {
  * @returns {boolean}
  */
 function definesTextCommand(command) {
+  return definesName(command, TEXT_COMMAND_DEFINITION);
+}
+
+/**
+ * Whether a command defines a name `definition` (see nameDefinition) matches.
+ * @param {string} command
+ * @param {RegExp} definition
+ * @returns {boolean}
+ */
+function definesName(command, definition) {
   if (typeof command !== 'string') return false;
   // Most commands hold no word that could define a name: skip the full read.
   const plain = command.replace(/["'\\]/g, '');
   if (!/echo|printf/.test(plain) || !/alias|function|enable|disable|hash|\([ \t]*\)|\]\+?=/i.test(plain)) return false;
   return commandParts(command, /\beval\b/.test(command)).some(({ text }) => {
-    TEXT_COMMAND_DEFINITION.lastIndex = TEXT_COMMAND_PREFIX.exec(text)[0].length;
-    return TEXT_COMMAND_DEFINITION.test(text);
+    definition.lastIndex = TEXT_COMMAND_PREFIX.exec(text)[0].length;
+    return definition.test(text);
   });
 }
 
 /**
- * Whether a command holds a process substitution (`<(cmd)`, `>(cmd)`) outside
- * quotes. One inside a quoted `$(...)` is seen when that body is read.
+ * Whether a command can hand printed text to a reader without a pipe: through a
+ * process substitution (`<(cmd)`, `>(cmd)`) or a coproc, outside quotes. One
+ * inside a quoted `$(...)` is seen when that body is read.
  * @param {string} command
  * @returns {boolean}
  */
 function holdsProcessSubstitution(command) {
-  return /[<>]\(/.test(command) && commandParts(command).some(part => part.opensProcess);
-}
-
-// Words that can give a filter's name another meaning (a function, an alias, a
-// sourced file, another PATH) or hand printed text on without a pipe (coproc).
-// Coarse on purpose: a match only means printed words are read as paths.
-const FILTER_REDEFINITION = /\([ \t]*\)|\b(?:functions?|alias|aliases|BASH_ALIASES|hash|enable|source|eval|coproc)\b|(?:^|[;&|({\n])[ \t]*\.[ \t]|\bpath\+?=/i;
-
-/**
- * Whether a command may run something else under the name of a text filter.
- * @param {string} command
- * @returns {boolean}
- */
-function redefinesTextFilter(command) {
-  return typeof command === 'string' && FILTER_REDEFINITION.test(command.replace(/["'\\]/g, ''));
+  return /[<>]\(|\bcoproc\b/.test(command) && commandParts(command).some(({ text, opensProcess }) => (
+    opensProcess || /^coproc(?:[ \t]|$)/.test(text.slice(TEXT_COMMAND_PREFIX.exec(text)[0].length))));
 }
 
 // Builtins that read their input into variables a later command can open.
@@ -446,6 +445,17 @@ const TEXT_FILTERS = new Set([
   'fold', 'fmt', 'column', 'uniq', 'base64', 'less', 'more', 'xxd', 'od', 'wl-copy', 'xclip', 'pbcopy', 'logger',
   'true', ':', 'exit', 'cd'
 ]);
+const TEXT_FILTER_DEFINITION = nameDefinition([...TEXT_FILTERS].join('|'));
+
+/**
+ * Whether a command may run something else under the name of a text filter. Like
+ * definesTextCommand, a definition hidden in a sourced file is not seen.
+ * @param {string} command
+ * @returns {boolean}
+ */
+function redefinesTextFilter(command) {
+  return definesName(command, TEXT_FILTER_DEFINITION);
+}
 // Reserved words that open a group of commands, with the word closing it.
 const GROUP_OPENERS = new Map([
   ['{', '}'], ['if', 'fi'], ['case', 'esac'], ['while', 'done'], ['until', 'done'], ['for', 'done'], ['select', 'done']
