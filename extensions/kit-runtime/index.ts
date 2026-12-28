@@ -576,12 +576,6 @@ function basePayload(eventName, ctx, sessionId) {
   return { hook_event_name: eventName, session_id: sessionId, cwd: ctx.cwd };
 }
 
-function sendContexts(pi, contexts) {
-  for (const content of contexts) {
-    if (content) pi.sendMessage({ customType: "pi-kit-hook", content, display: false }, { deliverAs: "steer" });
-  }
-}
-
 function boundedOption(value, fallback, maximum, name) {
   if (value === undefined) return fallback;
   if (!Number.isInteger(value) || value < 1 || value > maximum) throw new Error(`${name} is outside its approved bound`);
@@ -1049,7 +1043,35 @@ export function createAgentKitHookBridge(pi, supplied: Record<string, any> = {})
     if (omittedScoped.length) queuedScopedRules.set(sessionId, omittedScoped);
     return formatted.content;
   };
-  const applyScopedRules = (sessionId, event, ctx) => {
+  // Context from tool hooks travels on tool results, never as steering messages:
+  // Pi delivers those one per turn, so parallel calls would each buy an extra
+  // model turn after the work is done.
+  const callContexts = new Map();
+  const turnContexts = new Set();
+  const turnRules = new Map();
+  const holdCallContexts = (callId, contexts) => {
+    if (callId && contexts.length) callContexts.set(callId, [...(callContexts.get(callId) || []), ...contexts]);
+  };
+  const takeCallContexts = (callId) => {
+    const contexts = callContexts.get(callId) || [];
+    callContexts.delete(callId);
+    return contexts;
+  };
+  const unseenThisTurn = (contexts) => contexts.filter((text) => {
+    if (!text || turnContexts.has(text)) return false;
+    turnContexts.add(text);
+    return true;
+  });
+  // A blocked call gets no tool_result event, so its context joins the reason.
+  // The script that made a nested call may swallow the reason; tell the parent too.
+  const blockWithContexts = (event, reason, contexts) => {
+    if (event.parentToolCallId) {
+      holdCallContexts(event.parentToolCallId, contexts);
+      return { block: true, reason };
+    }
+    return { block: true, reason: [reason, ...unseenThisTurn(contexts)].filter(Boolean).join("\n\n") };
+  };
+  const applyScopedRules = (sessionId, event, ctx, contexts) => {
     if (!scopedRules.length) return;
     const toolName = String(event.toolName || "").toLowerCase();
     const target = toolTargetPath(event.input);
@@ -1065,13 +1087,25 @@ export function createAgentKitHookBridge(pi, supplied: Record<string, any> = {})
     queuedScopedRules.set(sessionId, queued);
     if (!MUTATING_RULE_TOOLS.has(toolName)) return;
     const formatted = formatRuleInjection(matches);
-    if (formatted.content) {
-      pi.sendMessage({ customType: "pi-kit-rules", content: formatted.content, display: false }, { deliverAs: "steer" });
+    turnRules.set(sessionId, [...(turnRules.get(sessionId) || []), ...formatted.included]);
+    return blockWithContexts(
+      event,
+      `pi-light-kit rule ${matches[0].fileName} applies to this path; retry after the rule is in context`,
+      [...contexts, formatted.content],
+    );
+  };
+  // Rules sent with this turn's results are in context from the next turn on.
+  // Sibling calls in the same turn stay blocked: the model has not read them yet.
+  const finishTurn = (ctx) => {
+    callContexts.clear();
+    turnContexts.clear();
+    if (!ctx.signal?.aborted) {
+      for (const [sessionId, rules] of turnRules) {
+        const injected = sessionRuleSet(injectedRuleIds, sessionId);
+        for (const rule of rules) injected.add(rule.id);
+      }
     }
-    return {
-      block: true,
-      reason: `pi-light-kit rule ${matches[0].fileName} applies to this path; retry after the rule is in context`,
-    };
+    turnRules.clear();
   };
   const optionsFor = (ctx, sessionId, extraSignal?) => ({
     root, cwd: ctx.cwd, sessionId, timeoutMs, pipelineTimeoutMs, maxOutputBytes,
@@ -1183,32 +1217,48 @@ export function createAgentKitHookBridge(pi, supplied: Record<string, any> = {})
         }
         return;
       }
+      let contexts = [];
       if (config.hooks.PreToolUse?.length) {
         const payload = { ...basePayload("PreToolUse", ctx, sessionId), tool_name: TOOL_NAMES[toolName], tool_input: event.input, tool_use_id: event.toolCallId };
         const outcome = await runPipeline(config, "PreToolUse", payload, toolName, optionsFor(ctx, sessionId));
         if (outcome.updatedInput) Object.assign(event.input, outcome.updatedInput);
-        sendContexts(pi, outcome.contexts);
-        if (outcome.block) return { block: true, reason: outcome.reason };
+        contexts = outcome.contexts;
+        if (outcome.block) return blockWithContexts(event, outcome.reason, contexts);
       }
       if (ruleLoadFailed && MUTATING_RULE_TOOLS.has(toolName)) {
-        return { block: true, reason: "pi-light-kit owned rules are unavailable because an owned rule file could not be loaded" };
+        return blockWithContexts(event, "pi-light-kit owned rules are unavailable because an owned rule file could not be loaded", contexts);
       }
-      return applyScopedRules(sessionId, event, ctx);
+      const blocked = applyScopedRules(sessionId, event, ctx, contexts);
+      if (blocked) return blocked;
+      holdCallContexts(event.toolCallId, contexts);
     });
+    pi.on("turn_end", (_event, ctx) => finishTurn(ctx));
   }
 
-  if (config.hooks.PostToolUse?.length) {
-    pi.on("tool_result", async (event, ctx) => {
+  {
+    const postToolContexts = async (event, ctx) => {
       const toolName = String(event.toolName || "").toLowerCase();
-      if (!TOOL_NAMES[toolName]) return;
+      if (!config.hooks.PostToolUse?.length || !TOOL_NAMES[toolName]) return [];
       let sessionId;
-      try { sessionId = boundedSessionID(ctx.sessionManager.getSessionId()); } catch { return; }
+      try { sessionId = boundedSessionID(ctx.sessionManager.getSessionId()); } catch { return []; }
       const payload = {
         ...basePayload("PostToolUse", ctx, sessionId), tool_name: TOOL_NAMES[toolName], tool_input: event.input,
         tool_use_id: event.toolCallId, tool_response: { content: event.content, details: event.details, is_error: event.isError },
       };
       const outcome = await runPipeline(config, "PostToolUse", payload, toolName, optionsFor(ctx, sessionId));
-      if (outcome.contexts.length) return { content: [...event.content, ...outcome.contexts.map((text) => ({ type: "text", text }))] };
+      return outcome.contexts;
+    };
+    pi.on("tool_result", async (event, ctx) => {
+      const contexts = [...takeCallContexts(event.toolCallId), ...await postToolContexts(event, ctx)];
+      // A nested call returns its value to a script, not to the model.
+      if (event.parentToolCallId) return holdCallContexts(event.parentToolCallId, contexts);
+      const unseen = unseenThisTurn(contexts);
+      if (!unseen.length) return;
+      return {
+        content: [...event.content, ...unseen.map((text) => ({ type: "text", text }))],
+        // Pi drops structured content when only the content is replaced.
+        ...(event.structuredContent === undefined ? {} : { structuredContent: event.structuredContent }),
+      };
     });
   }
 

@@ -14,8 +14,18 @@ try {
 
   try {
   const timer = createHookTimer('descriptive-name', { event: 'PreToolUse', tool: 'Write' });
+  // Markdown and plain text names are not covered by this guidance.
+  let target = '';
+  try {
+    const input = JSON.parse(require('fs').readFileSync(0, 'utf-8')).tool_input || {};
+    target = String(input.path || input.file_path || input.filePath || '');
+  } catch (_) { /* no readable payload: still give the guidance */ }
+  if (/\.(md|mdx|markdown|txt)$/i.test(target)) {
+    timer.end({ status: 'skip', exit: 0 });
+    process.exit(0);
+  }
+
   let injectedPrompt = `## File naming guidance:
-- Skip this guidance if you are creating markdown or plain text files
 - Prefer kebab-case for JS/TS/Python/shell (.js, .ts, .py, .sh) with descriptive names
 - Respect language conventions: C#/Java/Kotlin/Swift use PascalCase (.cs, .java, .kt, .swift), Go/Rust use snake_case (.go, .rs)
 - Other languages: follow their ecosystem's standard naming convention
