@@ -1,13 +1,22 @@
-# Delegation in pi-light
+# Tool map for the Pi CLI
 
-Skills describe delegation abstractly. In this harness, map it onto the real tools as follows.
+The kit's skills, rules and roles describe tools abstractly. In this harness, map them onto the real tools as follows.
+
+## Asking the user
+- "The question tool" and "ask the user" mean `ask_user`: one question per call, with `options` for a choice (an
+  'Other' answer is added automatically) or without them for free text. The call returns the answer.
+- `ask_user` exists only in a session with a user interface. Without it, follow the skill's non-interactive path or
+  return the question to the caller.
 
 ## Spawning
-- "delegate_agent capability(subagent_type=X, prompt=P)" means
-  `subagent({ agent: X, task: "solutionSpace: …\n" + P })`.
+- "delegate_agent capability(subagent_type=X, prompt=P)" and "start a subagent with role X" mean
+  `subagent({ agent: X, task: "solutionSpace: …\n" + P })`. `subagents_list` shows the roles; `cwd` sets the
+  working folder.
 - Start every task with a `solutionSpace:` line that states how open the solution is, for example
   `solutionSpace: fix given`, `solutionSpace: compare approaches`, or `solutionSpace: investigate only`.
 - There is no `Agent` tool. Use `subagent`.
+- To continue with a finished child, use `subagent_resume({ sessionPath, message })` with the session path from its
+  result. `subagent_interrupt` stops a stalled one.
 
 ## Waiting for results
 - In interactive sessions, `subagent` is fire-and-forget. Spawn every independent child first, then either
@@ -18,11 +27,15 @@ Skills describe delegation abstractly. In this harness, map it onto the real too
   as its tool result, so merge right away.
 
 ## Counsel and advice
-- `kongming` means `subagent({ agent: "counsel", … })`.
+- `kongming` means `subagent({ agent: "counsel", … })`. It runs on the model named in its role file.
 - When the checkpoint reviews work the controller produced, also pass the reviewer `model` that the
   `locbt_workflow` cross-family review line names, so the review comes from a different model family.
 - Interactive interviews use `agent: "advisor"`. Outside herdr that agent is refused;
   run the interview inline with `ask_user` instead.
+
+## Browser
+- "The browser tool" means `browser`. It opens its own tabs in the user's signed-in Chromium profile, so existing
+  logins apply without exporting them.
 
 ## Scope and safety
 - `subagent` works inside and outside herdr. Outside herdr it runs as a background process with no pane;

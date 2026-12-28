@@ -806,7 +806,9 @@ function kitNameFromExtensionRoot(_root?) {
   return "engineer";
 }
 
-const PACKAGE_RULES_DIR = fileURLToPath(new URL("../../rules/", import.meta.url));
+// rules/ holds the host-neutral rules; hosts/cli/ holds the one tool map that names the Pi CLI's
+// tools. hosts/roam/ is Pi Roam's and is never read here.
+const PACKAGE_RULE_DIRS = ["../../hosts/cli/", "../../rules/"].map((dir) => fileURLToPath(new URL(dir, import.meta.url)));
 
 export function isOwnedRuleFileName(kit, fileName) {
   if (typeof kit !== "string" || typeof fileName !== "string" || !kit || fileName.includes("\0")) return false;
@@ -895,9 +897,15 @@ export function scanOwnedRulesDir(dir, kit = kitNameFromExtensionRoot(), limit =
   return { rules, failures };
 }
 
-/** Rules shipped with the package; loaded in every session. */
-export function scanOwnedPackageRules(dir = PACKAGE_RULES_DIR) {
-  return scanOwnedRulesDir(dir);
+/** Rules shipped with the package, the tool map first; loaded in every session. */
+export function scanOwnedPackageRules(dirs = PACKAGE_RULE_DIRS) {
+  const found = { rules: [], failures: [] };
+  for (const dir of dirs) {
+    const { rules, failures } = scanOwnedRulesDir(dir, kitNameFromExtensionRoot(), MAX_RULE_FILES - found.rules.length);
+    found.rules.push(...rules);
+    found.failures.push(...failures);
+  }
+  return found;
 }
 
 /**
