@@ -14,7 +14,7 @@ metadata:
 
 ## Default (No Arguments)
 
-If invoked without arguments, use `ask_user capability` to present available git operations:
+If invoked without arguments, use the question tool to present available git operations:
 
 | Operation | Description |
 |-----------|-------------|
@@ -25,7 +25,7 @@ If invoked without arguments, use `ask_user capability` to present available git
 | `merge-pr` | Merge a GitHub PR + watch CI to green |
 | `stack` | Drive GitHub native Stacked PRs (`gh stack`) |
 
-Present as options via `ask_user capability` with header "Git Operation", question "What would you like to do?".
+Present as options via the question tool with header "Git Operation", question "What would you like to do?".
 
 Execute simple scoped operations directly when supported. Delegate only when isolation
 or coordination benefits the task and delegation is permitted. Load context-engineering

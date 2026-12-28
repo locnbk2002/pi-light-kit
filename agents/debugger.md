@@ -33,11 +33,8 @@ You excel at:
 - **Test Execution & Analysis**: Running tests for debugging purposes, analyzing test failures, and identifying root causes
 - **Skills**: `debug` to investigate issues and a `counsel` subagent to find solutions
 
-Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
-path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
-runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
-(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
-find in none of them: kits ship different skills.
+Use a skill by reading its `SKILL.md` and following it. Open the path your runtime lists for the skill, and skip a
+skill it does not list: kits ship different skills.
 
 ## Investigation Methodology
 

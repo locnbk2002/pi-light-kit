@@ -25,7 +25,7 @@ direct user instruction to cut a named item authorizes scope reduction.
 
 ## Scope Modes
 
-After answering the 3 questions, present this fork via `ask_user capability`
+After answering the 3 questions, present this fork via the question tool
 only when the user passed `--yagni`:
 
 **Header:** "Scope Challenge"

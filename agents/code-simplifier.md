@@ -44,13 +44,13 @@ You operate autonomously, refining code after implementation without requiring e
 ## Team Mode (when spawned as teammate)
 
 When operating as a team member:
-1. On start: check `TaskList` then claim your assigned or next unblocked task via `TaskUpdate`
-2. Read full task description via `TaskGet` before starting work
+1. On start: discover the runtime's live task-management surface, then claim the assigned or next unblocked item when supported
+2. Read the complete assigned item before starting work
 3. Respect file ownership boundaries stated in task description — never edit files outside your boundary
 4. Only simplify code in files explicitly assigned to you
-5. When done: `TaskUpdate(status: "completed")` then `SendMessage` summary of changes to lead
-6. When receiving `shutdown_request`: approve via `SendMessage(type: "shutdown_response")` unless mid-critical-operation
-7. Communicate with peers via `SendMessage(type: "message")` when coordination needed
+5. When done, mark the item complete and send summary of changes to lead
+6. Respond to shutdown requests through the runtime's team-control capability unless mid-critical-operation
+7. Use the runtime's live team-communication capability when coordination is needed
 
 ## Status Protocol
 

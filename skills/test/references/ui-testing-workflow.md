@@ -3,7 +3,7 @@
 <!-- pi-light-kit: ak-optional -->
 `ak eval` is optional; skip it when `ak` is not on PATH.
 
-Use the pi-light `browser` tool for live browser interaction; it opens Pi-owned tabs in the user's signed-in Chromium profile. Use `web-testing` or project-native Playwright/Vitest/k6 commands for repeatable test runs.
+Use the browser tool for live browser interaction. Use `web-testing` or project-native Playwright/Vitest/k6 commands for repeatable test runs.
 
 ## Purpose
 Verify the requested UI contracts with bounded browser work and report the
@@ -22,17 +22,13 @@ real customer data. Existing real-profile access must be necessary and authorize
 
 ### Step 2: Persist Auth State
 Prefer project-native auth helpers (for example Playwright `storageState`) for repeatable
-tests. For ad-hoc checks, the `browser` tool already runs in the user's signed-in profile:
-log in once by hand if needed, then reuse that session.
+tests. For ad-hoc checks with the browser tool, reuse a session that is already signed in, or
+have the user log in once by hand.
 
 ### Step 3: Run Tests
 
-```text
-browser open {url: "https://example.com/dashboard", name: "ui"}
-browser screenshot {tab: "ui"}
-browser console {tab: "ui"}
-browser close {tab: "ui"}
-```
+Open the protected page (for example `https://example.com/dashboard`) in a tab of your own,
+take a screenshot, read the console for errors, and close the tab.
 
 ## Workflow
 

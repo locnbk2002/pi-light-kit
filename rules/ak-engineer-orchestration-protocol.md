@@ -65,5 +65,4 @@ Handle `BLOCKED` and `NEEDS_CONTEXT` by changing context, scope, or approach. Do
 
 ## Model Escalation
 
-When the controller or a subagent hits a hard problem (repeated failed attempts, a high-stakes design fork, or fuzzy requirements), spawn the `counsel` agent instead of switching the session model. `counsel` runs autonomously on Mythos and returns full advice in one reply (no interview, no user round-trips). Give it the task, evidence gathered so far, approaches tried, and the specific question. It advises only; the caller stays responsible for the implementation. For an interview with the user, use the `advisor` agent (herdr only; outside herdr run the interview with `ask_user`). <!-- pi-light-kit: Phase 12 kept rule (2026-11-17) -->
-
+When the controller or a subagent hits a hard problem (repeated failed attempts, a high-stakes design fork, or fuzzy requirements), consult the `counsel` role instead of switching the session model. `counsel` works alone and returns full advice in one reply (no interview, no user round-trips). Give it the task, evidence gathered so far, approaches tried, and the specific question. It advises only; the caller stays responsible for the implementation. For an interview with the user, use the `advisor` role. The tool map says how to run both here.

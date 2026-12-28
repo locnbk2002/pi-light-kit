@@ -18,7 +18,7 @@ Check `## Plan Context` section for validation settings:
 
 1. **Read** `plan.md` and every `phase-*.md`; note decision points, assumptions, risks, and trade-offs.
 2. **Verify** plan claims per `verification-roles.md` at the tier for the plan's phase count, then try to resolve planner-tagged `[UNVERIFIED]` claims. If `plan.md` already has a `## Red Team Review` with verification evidence, only resolve remaining `[UNVERIFIED]` tags. Never auto-correct plan files: every FAILED claim becomes an interview question, with a search-suggested alternative as the "(Recommended)" option. Append the Verification Results block to `## Validation Log`.
-3. **Ask** via `ask_user capability`, using the categories and question format in `validate-question-framework.md`. Ask only about genuine decision points that could change implementation; group related questions (max 4 per call).
+3. **Ask** via the question tool, using the categories and question format in `validate-question-framework.md`. Ask only about genuine decision points that could change implementation; group related questions (max 4 per call).
 4. **Record** answers in `## Validation Log` in `plan.md` using the format in `validate-question-framework.md`.
 5. **Propagate** decisions to affected phase files with the marker `<!-- Updated: Validation Session N - {change} -->`.
 6. **Sweep** with the Whole-Plan Consistency Sweep in `verification-roles.md`, appended to the current `## Validation Log`.

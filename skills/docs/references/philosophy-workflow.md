@@ -112,7 +112,7 @@ Illustrative result, not a universal rule to paste:
 
 ## 4. Interview one question at a time
 
-Use the ask_user capability for exactly one unresolved decision, wait for the
+Use the question tool for exactly one unresolved decision, wait for the
 answer, then choose the next question. Reuse confirmed answers. Ask about meaning,
 scope, mandatory versus guiding authority, conflicts and the freedom retained by
 collaborators. Use concrete counterexamples: if speed conflicts with data ownership,

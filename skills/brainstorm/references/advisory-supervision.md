@@ -41,7 +41,7 @@ delegate_agent capability(
 ```
 
 <!-- pi-light-kit: subagent -->
-In pi-light the counsel call is fire-and-forget: end the turn or continue independent work,
+Counsel runs in the background: end the turn or continue independent work,
 and act on the advice only after its result message has arrived.
 
 Give enough redacted context for one reply. No secrets, credentials, personal
@@ -91,7 +91,7 @@ auth mode), then apply exactly one row:
 | **Claude Code with subscription / OAuth** (Claude Max or equivalent; not API-key-only) | Claude Fable via kit tier `fable` (Claude Code keeps `model: fable` on the agent) | Prefer subscription sessions — Fable is subscription-backed. If Fable is unavailable on the account, hard-stop the advice spawn and say so; do not silently fall back to Sonnet/Opus and claim `--advice` ran on Fable. |
 | **Codex** | **`gpt-6-astra`** | **`low`** reasoning effort. Prefer the emitted `.codex/agents/kongming.toml` override (`model` + `model_reasoning_effort`). When the host requires an explicit model/effort on the delegate call, pass those same values. |
 | **Cursor** | Emitted agent model for `fable` → **`claude-fable-5-high`** | When `delegate_agent` requires an explicit `model` argument, pass the emitted Cursor model ID. |
-| **Pi** | `anthropic/claude-mythos-5-2` (from the `counsel` frontmatter) | Spawn `counsel`; it runs on `anthropic/claude-mythos-5-2` from its frontmatter. For reviews of controller work pass `model: openai-codex/gpt-6-astra`. |
+| **Pi** (CLI or Roam) | The `model` in the `counsel` role file | Spawn `counsel`; the tool map says how that model reaches the call. For reviews of controller work use the cross-family reviewer model instead. |
 | **Other / single-model hosts** (e.g. Grok) | Strongest available session model | Tell the user in one sentence that `--advice` could not pin Fable/Astra and is same-model counsel. Still spawn the counsel agent for the protocol; do not invent unavailable IDs. |
 
 ### Detection rules (practical)

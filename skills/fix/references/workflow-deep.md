@@ -33,5 +33,5 @@ the delegation; every later phase starts only after the ones before it have thei
    commit only when authorized; run `/skill:journal` unless the shared "Journal step — opt-out"
    applies (see SKILL.md; skip when `--skip-journal` or `journal.auto=false`).
 
-For frontend fixes, verify with the pi-light `browser` tool or project-native browser tests
+For frontend fixes, verify with the browser tool or project-native browser tests
 (see `debug/references/frontend-verification.md`).

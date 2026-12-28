@@ -55,17 +55,8 @@ Max 50 chars, kebab-case.
 
 ### Step 4: Handle Monorepo
 
-If `repoType === "monorepo"` and project not specified, use ask_user capability:
-```javascript
-ask_user capability({
-  questions: [{
-    header: "Project",
-    question: "Which project for the worktree?",
-    options: projects.map(p => ({ label: p.name, description: p.path })),
-    multiSelect: false
-  }]
-})
-```
+If `repoType === "monorepo"` and project not specified, ask "Which project for the worktree?" with the question tool,
+one choice per project: its name, and its path as the description.
 
 ### Step 5: Execute
 

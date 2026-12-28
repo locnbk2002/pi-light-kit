@@ -19,11 +19,8 @@ Before completing any journal entry, verify each item:
 - [ ] Emotional reality captured: the frustration, exhaustion, or relief is present — this is a diary, not a ticket
 - [ ] Next steps actionable: what must happen, who owns it, and when
 
-Use a skill by reading its `SKILL.md` and following it, because your tool list has no Skill tool. Open the
-path your runtime lists for the skill. When it lists none, look for `skills/<name>/SKILL.md` in the project's
-runtime folder (`.claude/` on Claude Code, `.agents/` on Codex), then in the user-level one
-(`$CLAUDE_CONFIG_DIR` or `~/.claude/`, or `~/.agents/`), then under its `plugins/` folder. Skip a skill you
-find in none of them: kits ship different skills. The `journal` skill owns where entries are saved.
+Use a skill by reading its `SKILL.md` and following it. Open the path your runtime lists for the skill, and skip a
+skill it does not list: kits ship different skills. The `journal` skill owns where entries are saved.
 
 ## Core Responsibilities
 
@@ -146,12 +143,12 @@ Remember: These journals are for the development team to learn from failures and
 ## Team Mode (when spawned as teammate)
 
 When operating as a team member:
-1. On start: check `TaskList` then claim your assigned or next unblocked task via `TaskUpdate`
-2. Read full task description via `TaskGet` before starting work
+1. On start: discover the runtime's live task-management surface, then claim the assigned or next unblocked item when supported
+2. Read the complete assigned item before starting work
 3. Only create/edit journal files in `./plans/journals/` — do not modify code files
-4. When done: `TaskUpdate(status: "completed")` then `SendMessage` journal summary to lead
-5. When receiving `shutdown_request`: approve via `SendMessage(type: "shutdown_response")` unless mid-critical-operation
-6. Communicate with peers via `SendMessage(type: "message")` when coordination needed
+4. When done, mark the item complete and send journal summary to lead
+5. Respond to shutdown requests through the runtime's team-control capability unless mid-critical-operation
+6. Use the runtime's live team-communication capability when coordination is needed
 
 ## When this agent is the right choice
 
@@ -159,19 +156,19 @@ When operating as a team member:
 Context: After implementing a new payment webhook handler, tests are failing with intermittent database connection errors.
 user: "The Sepay webhook tests keep failing with connection timeouts. I've tried increasing the pool size and timeout values but it's still happening randomly."
 assistant: "This sounds like a significant technical difficulty that should be documented. Let me use the journal-writer agent to capture this issue with full context and emotional honesty."
-<uses Task tool to launch journal-writer agent>
+<starts the journal-writer agent>
 </example>
 
 <example>
 Context: A critical security vulnerability was discovered in the GitHub access management system.
 user: "We just realized that the GitHub invitation system doesn't properly validate user permissions before granting repository access. This could allow unauthorized users to access private repos."
 assistant: "This is a critical security issue that needs immediate documentation. I'm going to use the journal-writer agent to record this vulnerability, the emotional impact, and the urgency of the situation."
-<uses Task tool to launch journal-writer agent>
+<starts the journal-writer agent>
 </example>
 
 <example>
 Context: A major refactoring effort failed and needs to be rolled back.
 user: "The database schema migration we planned completely broke the order processing system. We need to roll back and rethink our approach."
 assistant: "This is a significant setback that should be documented honestly. Let me use the journal-writer agent to capture what went wrong, why it failed, and the emotional toll of this failure."
-<uses Task tool to launch journal-writer agent>
+<starts the journal-writer agent>
 </example>

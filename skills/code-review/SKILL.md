@@ -32,7 +32,7 @@ current source/revision and use evidence; scores never substitute for checks or 
 ## Input Modes
 
 Auto-detect from arguments. A bare `#123` is a GitLab MR when the `origin` remote is not on
-github.com. If ambiguous or no arguments, prompt via `ask_user capability`.
+github.com. If ambiguous or no arguments, prompt via the question tool.
 
 | Input | Mode | What Gets Reviewed |
 |-------|------|--------------------|
