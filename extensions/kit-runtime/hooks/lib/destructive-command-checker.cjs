@@ -680,12 +680,39 @@ function broadPattern(word, exact) {
 }
 
 /**
+ * Whether kill's own words ask for signal 0, which only checks that a process
+ * exists.
+ * @param {Array<object>} args
+ * @returns {boolean}
+ */
+function killSendsNothing(args) {
+  const first = args[0]?.text;
+  return first === '-0' || ((first === '-s' || first === '-n') && args[1]?.text === '0');
+}
+
+/**
+ * The same for pkill and killall. Any other signal in the command wins, so an
+ * unclear mix is still checked.
+ * @param {Array<object>} args
+ * @param {Array<{letter: string, value: string|null}>} options
+ * @param {boolean} killall
+ * @returns {boolean}
+ */
+function matchSendsNothing(args, options, killall) {
+  if (args.some(word => SIGNAL_WORD.test(word.text) && word.text !== '-0')) return false;
+  const named = options.filter(option => option.letter === '--signal' || (killall && option.letter === 's'));
+  if (named.some(option => option.value !== '0')) return false;
+  return named.length > 0 || args[0]?.text === '-0';
+}
+
+/**
  * Check a pkill, killall, or `pgrep | xargs kill` command.
  * @returns {object|null}
  */
 function checkProcessMatch(name, args, source) {
   const killall = name === 'killall';
   const { options, patterns, misplaced } = readProcessMatch(args, killall);
+  if (matchSendsNothing(args, options, killall)) return null;
   if (misplaced) {
     const first = patterns[0].text;
     return block('process-kill-misplaced-option',
@@ -705,7 +732,11 @@ function checkProcessMatch(name, args, source) {
   }
   // killall compares whole names unless told to read a regular expression.
   const exact = killall ? !has('m', 'r', '--regexp') : has('x', '--exact');
-  for (const pattern of patterns) {
+  // The oldest or newest match is a single process, and -P keeps the match to
+  // the children of one parent (init was refused above), whatever the pattern.
+  const single = !killall && has('n', 'o', '--newest', '--oldest');
+  const ofParent = !killall && options.some(option => option.letter === 'P' && String(option.value).trim());
+  for (const pattern of single || ofParent ? [] : patterns) {
     if (broadPattern(pattern, exact)) {
       return block('process-kill-broad-pattern', `It signals every process whose name or command line matches '${pattern.text}', which matches almost every process`,
         `${SAFE_KILL}.`, source);
@@ -713,8 +744,6 @@ function checkProcessMatch(name, args, source) {
   }
   const ignored = NOT_SELECTING[killall ? 'killall' : 'pkill'];
   const selectors = options.filter(option => option.value !== null && !ignored.has(option.letter));
-  // The oldest or newest match is a single process.
-  const single = !killall && has('n', 'o', '--newest', '--oldest');
   if (!single && !patterns.length && selectors.length && selectors.every(option => OWNER_LETTERS.has(option.letter))) {
     return block('process-kill-all', 'It signals every process of a user, with no pattern to narrow it',
       `${SAFE_KILL}.`, source);
@@ -732,7 +761,7 @@ function checkKill(words, source) {
   let index = 0;
   const first = args[0]?.text;
   // -l lists signal names and signal 0 only checks that a process exists.
-  if (first === '-l' || first === '-L' || first === '-0' || ((first === '-s' || first === '-n') && args[1]?.text === '0')) return null;
+  if (first === '-l' || first === '-L' || killSendsNothing(args)) return null;
   // A signal word is read as one only when a process operand follows it.
   if ((first === '-s' || first === '-n') && args.length > 2) index = 2;
   else if (first && /^-(?:s|n)\S+$|^-(?:\d+|(?:SIG)?[A-Za-z][A-Za-z0-9+-]*)$/.test(first) && args.length > 1 && first !== '--') index = 1;
@@ -902,8 +931,10 @@ function checkCommand(command, previous, context, depth, source) {
       while (at < args.length && args[at].text.startsWith('-')) at += wrapperOptionTakesNext('xargs', args[at].text) ? 2 : 1;
       const feeder = previous.words.slice(commandIndex(previous.words));
       const runs = args.slice(at);
-      const runsName = runs[commandIndex(runs)];
+      const runsAt = commandIndex(runs);
+      const runsName = runs[runsAt];
       if (runsName && commandName(runsName.text) === 'kill' && commandName(feeder[0]?.text || '') === 'pgrep') {
+        if (killSendsNothing(runs.slice(runsAt + 1))) return null;
         return checkProcessMatch('pgrep', feeder.slice(1), source);
       }
     }
