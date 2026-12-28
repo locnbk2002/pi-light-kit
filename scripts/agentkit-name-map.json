@@ -1,7 +1,7 @@
 {
   "$comment": [
     "How upstream AgentKit becomes pi-light-kit. Read by agentkit-conversion.mjs; both upstream builds are converted before each sync's merge.",
-    "skillNames: upstream skill name -> kit skill name; covers the folder, frontmatter, commands, paths and mentions. A skill without an entry keeps its upstream name.",
+    "skillNames: upstream skill name -> kit skill name; covers the folder, frontmatter, commands, paths and mentions, but not URLs or a plain name in code. A skill without an entry keeps its upstream name.",
     "replace: `name` in backticks of a skill the kit does not ship -> text.",
     "wording: [{ from, to, in? }], literal phrases applied in order after the names, so `from` is written in kit names; `in` limits a rule to kit path prefixes. After adding a rule run scripts/convert-kit.mjs.",
     "remove: non-shipped skills without a replacement; the cross-reference guard flags any mention for a hand edit.",

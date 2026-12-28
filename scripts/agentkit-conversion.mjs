@@ -29,34 +29,89 @@ const KEEP_NAMES = 'crossref-guard: ignore';
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function skillNameRules(skillNames) {
+/** URLs, with or without a scheme: a name inside one belongs to someone else. The cross-reference guard has the same pattern. */
+const URL_TEXT = /(?<![\w.+-])(?:[a-z][a-z0-9+.-]*:\/\/|(?:[\w-]+@)?(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|sh|app|best)[:/])[^\s<>"'`)\]]*/gi;
+
+const PROSE_FILE = /\.(md|mdx|txt)$/i;
+const COMMENT_LINE = /^\s*(?:\/\/|\/?\*|#(?!!)|<!--)/;
+const FENCE_LINE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * Renames skills in one line of text. What counts as a reference depends on where the line is:
+ * everywhere, forms that only a skill has (a command, a path into a skill, a skill field); in prose
+ * and comments also the plain name. A plain or quoted name in code (`spawn('ak-git')`) is a program,
+ * a package or a value, and stays. A kept name is not silent: the cross-reference guard lists it.
+ */
+function skillNameRenamer(skillNames) {
   const names = Object.entries(skillNames);
-  if (!names.length) return [];
+  if (!names.length) return (line) => line;
   for (const [from, to] of names) {
     if (!/^ak-[a-z0-9-]+$/.test(from) || !/^[a-z0-9][a-z0-9-]*$/.test(to)) throw new Error(`skillNames: invalid entry ${from} -> ${to}`);
   }
   const kitNames = new Map(names.map(([from, to]) => [from.slice(3), to]));
-  // The name must be the whole token: `ak-git-dir` or the temp prefix `ak-test-eval-` are other
-  // identifiers. So are `.ak-x` files and classes, `--ak-x` flags and schema ids (`ak-x.report/v2`).
-  const name = `ak[-:](${[...kitNames.keys()].map(escapeRegExp).join('|')})(?![\\w-]|\\.[a-z-]+/v\\d)`;
-  const kitName = (match, slug) => kitNames.get(slug);
-  return [
+  // The name must be the whole token: `ak-git-dir`, the temp prefix `ak-test-eval-`, the file
+  // `ak-git.service` and the schema id `ak-x.report/v2` are other identifiers.
+  const name = `ak[-:](?:${[...kitNames.keys()].map(escapeRegExp).join('|')})(?![\\w-]|\\.\\w)`;
+  const anyName = new RegExp(name, 'g');
+  const rename = (text) => text.replace(anyName, (match) => kitNames.get(match.slice(3)));
+  const rule = (source, replace = rename) => [new RegExp(source, 'g'), replace];
+
+  const always = [
     // `/ak-x` as a command, not as a path segment. `/skill:x` is the command Pi registers; a bare
     // `/plan` or `/debug` would reach another command of that name.
-    [new RegExp(`(?<![\\w.}\\])/-])/${name}(?!/)`, 'g'), (match, slug) => `/skill:${kitName(match, slug)}`],
-    [new RegExp(`(?<![\\w.-])${name}`, 'g'), kitName],
+    rule(`(?<![\\w.}\\])/-])/${name}(?!/)`, (match) => `/skill:${rename(match.slice(1))}`),
+    rule(`(?<=/skill:)${name}`),
+    // Paths: below a skills folder, beside another skill, or into a skill's own folders.
+    rule(`(?<=(?:\\bskills|\\.\\.)/)${name}`),
+    rule(`(?<![\\w.-])${name}(?=/(?:references|scripts|assets|evals|SKILL\\.md)\\b)`),
+    rule(`(?<=["']skills["']\\s*[,/]\\s*["'])${name}`),
+    // Fields and constants that hold a skill, the workflow lists, "the ak-x skill", the scope of a
+    // commit message and the tag that opens a log message.
+    rule(`(?<=(?:\\badjacent|skill(?:[_ ]?(?:name|id))?)["']?\\s*[:=]\\s*["'])${name}(?=["'])`),
+    rule(`(?<=SKILL(?:_NAME|_ID)?\\s*=\\s*["'])${name}(?=["'])`),
+    rule(`^\\s*(?:follows|precedes|requires|related):.*${name}.*$`),
+    rule(`(?<![\\w./-])${name}(?=["'\`]?\\s+skills?\\b)`),
+    rule(`(?<=\\b[Tt]he )${name}(?=\\s+[a-z])`),
+    rule(`(?<=\\b[a-z]+\\()${name}(?=\\)!?:)`),
+    rule(`(?<=["'\`]\\[)${name}(?=[\\]\\s])`),
   ];
+  const prose = [
+    rule(`(?<=(?<!\`)\`)${name}(?=[\`\\s'])`),
+    rule(`(?<![\\w./"'=@:\`-])ak[-:][a-z0-9-]+(?:/ak[-:][a-z0-9-]+)*(?![\\w/"=(\`-]|\\.\\w|'(?!s\\b))`),
+  ];
+
+  // In prose a code span is code: only a span that starts with the name is a mention.
+  const inSpan = (line, offset) => (line.slice(0, offset).split('`').length - 1) % 2 === 1;
+  return (line, isProse) => {
+    if (!line.includes('ak-') && !line.includes('ak:')) return line;
+    let out = line;
+    const apply = ([pattern, replace], plain) => {
+      const urls = [...out.matchAll(URL_TEXT)].map((match) => [match.index, match.index + match[0].length]);
+      const current = out;
+      out = out.replace(pattern, (match, ...rest) => {
+        const offset = rest.find((value) => typeof value === 'number');
+        if (urls.some(([start, end]) => offset >= start && offset < end) || (plain && inSpan(current, offset))) return match;
+        return replace(match);
+      });
+    };
+    for (const item of always) apply(item, false);
+    if (isProse) {
+      apply(prose[0], false);
+      apply(prose[1], true);
+    }
+    return out;
+  };
 }
 
 /**
  * @param {object} map parsed agentkit-name-map.json
  * @returns {{ convertPath: (rel: string) => string, convertText: (text: string, kitRel: string) => string,
- *   convertContent: (content: Buffer, kitRel: string) => Buffer }}
+ *   convertLines: (text: string, kitRel: string) => string[], convertContent: (content: Buffer, kitRel: string) => Buffer }}
  */
 export function createConversion(map) {
   const skillNames = map.skillNames ?? {};
   const wording = map.wording ?? [];
-  const nameRules = skillNameRules(skillNames);
+  const renameSkills = skillNameRenamer(skillNames);
   for (const rule of wording) {
     if (!rule.from || typeof rule.to !== 'string' || (rule.in && !Array.isArray(rule.in))) throw new Error(`wording: invalid rule ${JSON.stringify(rule)}`);
   }
@@ -74,15 +129,35 @@ export function createConversion(map) {
     return skill && Object.hasOwn(skillNames, skill) ? `skills/${skillNames[skill]}${mapped.slice(7 + skill.length)}` : mapped;
   }
 
-  function pass(text, kitRel) {
-    let out = nameRules.length === 0 ? text : text.split('\n').map((line) => line.includes(KEEP_NAMES) ? line
-      : nameRules.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), line)).join('\n');
+  function renameLines(text, kitRel) {
+    const proseFile = PROSE_FILE.test(kitRel);
+    let fence = null;
+    return text.split('\n').map((line) => {
+      let isProse = proseFile ? fence === null : COMMENT_LINE.test(line);
+      const mark = proseFile ? FENCE_LINE.exec(line)?.[1] : null;
+      if (mark && fence === null) {
+        fence = mark;
+        isProse = false;
+      } else if (mark && mark.startsWith(fence)) fence = null;
+      // Shell comments keep their mentions inside a fence.
+      if (fence !== null && !mark && COMMENT_LINE.test(line)) isProse = true;
+      return line.includes(KEEP_NAMES) ? line : renameSkills(line, isProse);
+    });
+  }
+
+  function reword(text, kitRel) {
+    let out = text;
     for (const [name, replacement] of Object.entries(map.replace ?? {})) out = out.split(`\`${name}\``).join(replacement);
     for (const { from, to, in: roots } of wording) {
       if (!roots || roots.some((root) => kitRel.startsWith(root))) out = out.split(from).join(to);
     }
     return out;
   }
+
+  const pass = (text, kitRel) => reword(renameLines(text, kitRel).join('\n'), kitRel);
+
+  /** The conversion of each line on its own, one result per input line; phrases that span lines are left alone. */
+  const convertLines = (text, kitRel) => renameLines(text, kitRel).map((line) => reword(line, kitRel));
 
   function convertText(text, kitRel) {
     const out = pass(text, kitRel);
@@ -98,7 +173,7 @@ export function createConversion(map) {
     return Buffer.from(convertText(text, kitRel), 'utf8');
   }
 
-  return { convertPath, convertText, convertContent };
+  return { convertPath, convertText, convertLines, convertContent };
 }
 
 /** Regular files below `dir`, as sorted `/`-separated relative paths. */
