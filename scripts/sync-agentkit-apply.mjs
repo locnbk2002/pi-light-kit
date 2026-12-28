@@ -102,33 +102,59 @@ function mergeText(ours, base, theirs) {
 }
 
 /**
- * What upstream changed in `target` that the conversion makes look unchanged, or null. A change the
- * kit already has word for word (upstream adopting the kit's own text) needs no review.
+ * Line diff: { pairs, removed, added }, where pairs holds [old index, new index] of every line the
+ * diff keeps. The options pin what `git merge-file` uses, whatever the user's Git settings are.
  */
-function hiddenChange(target, base, theirs, ours) {
-  const [oldRaw, newRaw] = [oldBuild.raw(target), newBuild.raw(target)];
-  if (oldRaw.equals(newRaw) || isBinary(newRaw)) return null;
-  const [oldText, newText, kitText, oldKit, newKit] = [oldRaw, newRaw, ours, base, theirs].map((content) => content.toString('utf8'));
-  // `ak:x` and `ak-x` are upstream's own two spellings of one skill; moving between them says nothing new.
-  const spelling = (line) => line.replace(/\bak:(?=[a-z])/g, 'ak-');
-  const oldLines = new Set(oldText.split('\n').map(spelling));
-  const oldConverted = new Set([...conversion.convertLines(oldText, target), ...oldKit.split('\n')]);
-  const newConverted = conversion.convertLines(newText, target);
-  const newKitLines = new Set(newKit.split('\n'));
-  const kitLines = new Set(kitText.split('\n'));
-  const lines = [];
-  let changed = false;
-  newText.split('\n').forEach((line, index) => {
-    if (oldLines.has(spelling(line))) return;
-    changed = true;
-    const result = newConverted[index];
-    if (line === result && kitLines.has(line)) return;
-    // Hidden when the old text already converts to this line, or when a phrase over several lines took it in.
-    if (oldConverted.has(result) || !newKitLines.has(result)) lines.push(index + 1);
+function diffLines(oldLines, newLines) {
+  const files = Object.entries({ old: oldLines, new: newLines }).map(([name, lines]) => {
+    const file = path.join(scratch, name);
+    fs.writeFileSync(file, `${lines.join('\n')}\n`);
+    return file;
   });
-  if (lines.length) return `${target} (upstream line${lines.length > 1 ? 's' : ''} ${lines.join(', ')})`;
-  // Lines only removed or moved: nothing to point at, but the whole file converts to the same text.
-  return !changed && base.equals(theirs) && spelling(oldText) !== spelling(newText) ? `${target} (whole file)` : null;
+  const result = spawnSync('git', ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--text', '--diff-algorithm=myers', '--no-indent-heuristic', '-U0', '--inter-hunk-context=0', ...files],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error(`git diff failed: ${result.error?.message ?? result.stderr}`);
+  const [pairs, removed, added] = [[], [], []];
+  let [oldAt, newAt] = [0, 0];
+  const keepUntil = (end) => { while (oldAt < end) pairs.push([oldAt++, newAt++]); };
+  for (const [, start, oldCount = '1', newCount = '1'] of result.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+    // A hunk that only adds names the line before it.
+    keepUntil(Number(start) - (oldCount === '0' ? 0 : 1));
+    for (let i = 0; i < Number(oldCount); i += 1) removed.push(oldAt++);
+    for (let i = 0; i < Number(newCount); i += 1) added.push(newAt++);
+  }
+  keepUntil(oldLines.length);
+  return { pairs, removed, added };
+}
+
+/**
+ * Upstream line numbers of changes the merge cannot see, because both texts convert to the same
+ * words. A line the merge takes as unchanged hides a change when it came from different upstream
+ * text; so does a line that moved and changed on the way. Unclear cases are reported.
+ */
+function hiddenChanges(target, ours) {
+  const [oldLines, newLines] = [oldBuild, newBuild].map((build) => conversion.traceLines(build.raw(target), target));
+  const texts = (lines) => lines.map(({ text }) => text);
+  const { pairs, removed, added } = diffLines(texts(oldLines), texts(newLines));
+  const hidden = pairs.filter(([before, after]) => oldLines[before].raw !== newLines[after].raw);
+
+  const found = [];
+  if (hidden.length) {
+    // Upstream adopting the kit's exact words needs no review where the kit still has that very line.
+    const inKit = new Set(diffLines(texts(oldLines), ours.toString('utf8').split('\n')).pairs.map(([before]) => before));
+    found.push(...hidden.filter(([before, after]) => newLines[after].raw !== newLines[after].text || !inKit.has(before)).map(([, after]) => after));
+  }
+  for (const text of new Set(added.map((index) => newLines[index].text))) {
+    const [from, to] = [removed.map((index) => oldLines[index]), added.map((index) => newLines[index])]
+      .map((lines) => lines.filter((line) => line.text === text).map((line) => line.raw));
+    const sameSource = new Set([...from, ...to]).size === 1;
+    if (from.length && !sameSource && JSON.stringify(from) !== JSON.stringify(to)) found.push(...added.filter((index) => newLines[index].text === text));
+  }
+  const numbers = new Set(found.flatMap((index) => {
+    const { first, last } = newLines[index];
+    return Array.from({ length: last - first + 1 }, (_, offset) => first + offset);
+  }));
+  return [...numbers].sort((a, b) => a - b);
 }
 
 const writes = []; // { target, content: Buffer | null (remove), mode? }
@@ -151,8 +177,8 @@ for (const target of [...new Set([...oldBuild.files(), ...newBuild.files()])].so
   if (kitOwned.has(target)) { report.kitOwned.push(`${target} (upstream ${inNew ? (inOld ? 'changed' : 'added') : 'removed'} ${rel}; review by hand)`); continue; }
   if (exists && !fs.statSync(kitPath(target)).isFile()) { report.errors.push(`${target}: kit path is not a regular file`); continue; }
   const ours = exists ? fs.readFileSync(kitPath(target)) : null;
-  const hidden = base && theirs ? hiddenChange(target, base, theirs, ours) : null;
-  if (hidden) report.hidden.push(hidden);
+  const hidden = base && theirs ? hiddenChanges(target, ours) : [];
+  if (hidden.length) report.hidden.push(`${target} (upstream line${hidden.length > 1 ? 's' : ''} ${hidden.join(', ')})`);
   if (unchanged) continue;
   if (ours && theirs && ours.equals(theirs)) continue; // the kit already has it
 
@@ -207,7 +233,7 @@ if (!dryRun && !report.errors.length) {
         fs.writeFileSync(kitPath(target), content, mode === undefined ? undefined : { mode });
       }
     } catch (error) {
-      failure = { error, target };
+      failure = error;
       break;
     }
     applied.push(write);
@@ -216,26 +242,26 @@ if (!dryRun && !report.errors.length) {
 
 const section = (title, items) => `## ${title} (${items.length})\n\n${items.length ? items.map((item) => `- ${item}`).join('\n') : '- none'}\n`;
 
-function failureText() {
+/** What was written and how to undo it, for a run that did not finish. */
+function stoppedText(reason) {
   const created = new Set(writes.filter(({ mode }) => mode !== undefined).map(({ target }) => target));
   const quote = (target) => `'${target.replaceAll("'", "'\\''")}'`;
+  const pending = writes.slice(applied.length).map(({ target }) => target);
   // The file whose write failed may be cut short, so it is restored as well.
-  const touched = [...applied.map(({ target }) => target), failure.target];
+  const touched = [...applied.map(({ target }) => target), ...pending.slice(0, 1)];
   const [added, edited] = [touched.filter((target) => created.has(target)), touched.filter((target) => !created.has(target))];
-  const pending = writes.slice(applied.length).map(({ target }) => target === failure.target ? `${target} (${failure.error.message}; check this file, it may be incomplete)` : target);
   return [
-    '# AgentKit sync: stopped, a file could not be written\n',
-    section('Applied before the failure', applied.map(({ target }) => target)),
-    section('Not applied', pending),
+    `# AgentKit sync: stopped, ${reason}\n`,
+    section('Applied', applied.map(({ target }) => target)),
+    section('Not applied', pending.map((target, index) => index === 0 ? `${target} (${failure.message}; check this file, it may be incomplete)` : target)),
     'To go back to the committed state (this also drops your own uncommitted edits in these files):\n',
     ...(edited.length ? [`    git restore -- ${edited.map(quote).join(' ')}\n`] : []),
     ...(added.length ? [`    rm -f -- ${added.map(quote).join(' ')}\n`] : []),
     'The lists below are the plan for the whole sync, not what was applied.\n',
-  ];
+  ].join('\n');
 }
 
-const text = [
-  ...(failure ? failureText() : []),
+const changes = [
   '# AgentKit sync: file changes\n',
   ...(failure ? [] : [section('Errors (nothing was applied)', report.errors)]),
   section('Conflicts to resolve', report.conflicts),
@@ -249,15 +275,17 @@ const text = [
   section('Shipped skills removed upstream', report.droppedSkills),
   section('Skipped', report.skipped),
 ].join('\n');
+let text = failure ? `${stoppedText('a file could not be written')}\n${changes}` : changes;
 let reportError = null;
 if (reportFile) {
   try { fs.writeFileSync(reportFile, text); } catch (error) { reportError = error; }
 }
-console.log(text);
 if (reportError) {
-  // Without its file the report may be lost to the caller, so what was applied goes to stderr too.
-  console.error(`sync-agentkit-apply: cannot write the report: ${reportError.message}\n${section('Applied', applied.map(({ target }) => target))}`);
+  // The caller reads the report file, so without it the whole report goes to stderr.
+  if (!failure && applied.length) text = `${stoppedText('the report could not be written')}\n${changes}`;
+  console.error(`sync-agentkit-apply: cannot write the report: ${reportError.message}\n\n${text}`);
 }
+console.log(text);
 if (failure || (reportError && applied.length)) process.exitCode = 4;
 else if (report.errors.length || reportError) process.exitCode = 1;
 else if (report.conflicts.length || report.keptRemoved.length || report.kitOwned.length || report.hidden.length) process.exitCode = 3;

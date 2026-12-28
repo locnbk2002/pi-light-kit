@@ -51,6 +51,23 @@ test('in code, only references to a skill are converted', () => {
   assert.equal(convertText(fenced, 'skills/x.md'), '```bash\n/skill:plan x\nnode ../git/scripts/a.cjs\n```\nThen plan.\n');
 });
 
+test('an address is recognised by its shape, a relative path is not one', () => {
+  for (const text of [
+    'docs.example.co.uk/skills/ak-plan/SKILL.md', 'university.edu/ak-plan/references/guide.md', 'See (Docs.Example.museum/x/ak-git/scripts/a.sh).',
+    'example.com:8080/skills/ak-plan', 'localhost:3000/skills/ak-plan', '10.0.0.1/ak-git/scripts/a.sh', 'git@host.example:team/skills/ak-plan',
+    'example.xn--p1ai/skills/ak-plan', 'ssh://host/skills/ak-plan', '//cdn.example.com/skills/ak-plan', '${base}https://x.example/skills/ak-plan',
+  ]) for (const file of ['skills/x.md', 'extensions/kit-runtime/x.cjs']) assert.equal(convertText(text, file), text);
+  for (const [from, to] of [
+    ['references/x.md, skills/ak-plan/SKILL.md', 'references/x.md, skills/plan/SKILL.md'],
+    ['.claude/skills/ak-plan/SKILL.md ~/.agents/skills/ak-git', '.claude/skills/plan/SKILL.md ~/.agents/skills/git'],
+    ['./skills/ak-plan ../ak-git/references/x.y.md', './skills/plan ../git/references/x.y.md'],
+    ['/opt/kit-3.5.0/skills/ak-plan and kit-3.5.0/skills/ak-plan', '/opt/kit-3.5.0/skills/plan and kit-3.5.0/skills/plan'],
+    ['kit-3.5.0-beta.35/skills/ak-plan', 'kit-3.5.0-beta.35/skills/plan'],
+    ['${dir}/a.b/skills/ak-plan', '${dir}/a.b/skills/plan'],
+    ['ak-plan/references/x.md and example.com/a, `ak-git`', 'plan/references/x.md and example.com/a, `git`'],
+  ]) assert.equal(convertText(from, 'extensions/kit-runtime/x.md'), to);
+});
+
 test('names that are not skills stay', () => {
   for (const text of [
     'ak journal create', '.ak.json', '.ak-plan', '--ak-plan', 'ak-engineer-plan.md', 'ak-git-dir', "mkdtemp('ak-plan-')",
@@ -85,6 +102,20 @@ test('wording rules run in order, after names, inside their paths', () => {
   ] });
   assert.equal(wording.convertText('use `ak-plan`', 'skills/a.md'), 'open `plan`');
   assert.equal(wording.convertText('use `ak-plan`', 'agents/a.md'), 'use `plan`');
+});
+
+test('every converted line names the upstream lines it came from', () => {
+  const trace = createConversion({ skillNames: names, wording: [
+    { from: 'ask with\nthe old tool', to: 'ask' },
+    { from: 'one line', to: 'two\nlines' },
+  ] });
+  const source = 'See `ak-plan`.\nThen ask with\nthe old tool, ask with\nthe old tool.\none line\nend';
+  const lines = trace.traceLines(Buffer.from(source), 'skills/a.md');
+  assert.deepEqual(lines.map(({ text, first, last }) => [text, first, last]), [
+    ['See `plan`.', 1, 1], ['Then ask, ask.', 2, 4], ['two', 5, 5], ['lines', 5, 5], ['end', 6, 6],
+  ]);
+  assert.equal(lines.map(({ text }) => text).join('\n'), trace.convertText(source, 'skills/a.md'));
+  assert.equal(lines[1].raw, 'Then ask with\nthe old tool, ask with\nthe old tool.');
 });
 
 test('a rule that matches its own output is refused', () => {
