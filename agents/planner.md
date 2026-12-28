@@ -100,16 +100,11 @@ Use the naming pattern from the `## Naming` section injected by hooks. The patte
 
 **STEP 4: Update session state after creating plan.**
 
-On Cursor and Grok, skip this step: AgentKit cannot bind a session there, so pass the plan path to
-subagents explicitly.
-
 After creating the plan folder, update session state so subagents receive the latest context. The
-script is installed beside the runtime's hook tree, at a location that differs per runtime and
-install mode (Claude Code native project: `.claude/scripts/`; Claude Code native global:
-`~/.claude/scripts/`; Claude Code plugin: `<plugin-dir>/scripts/`; Pi:
-the pi-light-kit package's `extensions/kit-runtime/scripts/`), so search the project first and the user-level folders after it:
+script is in the pi-light-kit package's `extensions/kit-runtime/scripts/`. Its folder depends on how the
+package was installed, so search the project first and Pi's package folders after it:
 ```bash
-node "$(find . ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR/scripts"} "$HOME/.claude/scripts" "$HOME/.claude/plugins" "$HOME/.pi/agent/extensions" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -name set-active-plan.cjs -print 2>/dev/null | head -1)" {plan-dir}
+node "$(find . "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -path '*/backups' -prune -o -path '*/kit-runtime/scripts/set-active-plan.cjs' -print 2>/dev/null | head -1)" {plan-dir}
 ```
 
 For example, `{plan-dir}` is `ai_docs/feature/GH-88-add-authentication`.
@@ -119,10 +114,7 @@ creates the plan's reports directory that the injected `Reports:` path names. A 
 nothing was persisted (no bound session, or the plan directory does not exist): continue, and pass
 the plan path to subagents explicitly. Pass `--clear` instead of a path to deactivate the session plan.
 
-On Claude Code and Pi the copy under `.agentkit/scripts/` (Pi: `sidecars/scripts/`) is a forwarder to
-the runnable script, so either hit from the search above works. Runtimes that do not emit the kit
-hook tree have no working copy; on those, activation is unavailable and the plan path is passed to
-subagents by hand.
+When the search finds nothing, activation is unavailable: pass the plan path to subagents by hand.
 
 ---
 
