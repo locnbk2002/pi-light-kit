@@ -677,9 +677,8 @@ function extractIssueFromBranch(branch) {
  * Format date according to dateFormat config
  * Supports: YYMMDD, YYMMDD-HHmm, YYYYMMDD, etc.
  *
- * The stamp is always UTC, the same clock `ak plan create` stamps plan folders
- * and plan store ids with. A local-time stamp would name a hook-suggested plan
- * folder differently from the id the CLI records for it in any non-UTC timezone.
+ * pi-light-kit: the stamp is local time, like the DateTime the session context
+ * shows. Upstream uses UTC to match `ak plan create`, which this kit does not use.
  *
  * @param {string} format - Date format string
  * @param {Date} [now] - Instant to format (defaults to the current time)
@@ -689,13 +688,13 @@ function formatDate(format, now = new Date()) {
   const pad = (n, len = 2) => String(n).padStart(len, '0');
 
   const tokens = {
-    'YYYY': now.getUTCFullYear(),
-    'YY': String(now.getUTCFullYear()).slice(-2),
-    'MM': pad(now.getUTCMonth() + 1),
-    'DD': pad(now.getUTCDate()),
-    'HH': pad(now.getUTCHours()),
-    'mm': pad(now.getUTCMinutes()),
-    'ss': pad(now.getUTCSeconds())
+    'YYYY': now.getFullYear(),
+    'YY': String(now.getFullYear()).slice(-2),
+    'MM': pad(now.getMonth() + 1),
+    'DD': pad(now.getDate()),
+    'HH': pad(now.getHours()),
+    'mm': pad(now.getMinutes()),
+    'ss': pad(now.getSeconds())
   };
 
   let result = format;
