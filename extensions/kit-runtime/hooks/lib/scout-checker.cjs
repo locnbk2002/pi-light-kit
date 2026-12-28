@@ -2888,6 +2888,23 @@ function countedTestOperands(seen, expansion, operandLines, unread) {
 }
 
 /**
+ * Whether a pipe feeds this sub-command anywhere in the line, or its place in
+ * the line cannot be found.
+ * @param {string} command
+ * @param {string} subCommand
+ * @returns {boolean}
+ */
+function isPipedInto(command, subCommand) {
+  const text = subCommand.trim();
+  let at = command.indexOf(text);
+  if (at === -1) return command.includes('|');
+  for (; at !== -1; at = command.indexOf(text, at + text.length)) {
+    if (/(?:^|[^|])\|&?$/.test(command.slice(Math.max(0, at - 200), at).trimEnd())) return true;
+  }
+  return false;
+}
+
+/**
  * One reading of checkScoutBlock.
  * @param {{toolName: string, toolInput: object, options?: object}} input
  * @param {Array<() => (object|null)>} [extraChecks] - When the default
@@ -2986,6 +3003,10 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
         ? line.command
         : nonAllowed.join('\n');
       line.checkedSubstitutions = substitutions;
+      // A reader dropped here (`echo x | python3 -c ...`) or outside a checked
+      // substitution (`python3 < <(echo x)`) is not in the text checked below.
+      line.textMayBeRead = line.command.includes('<(') || line.subCommands.some(
+        cmd => !nonAllowed.includes(cmd) && isPipedInto(line.command, cmd));
       if (nonAllowed.length > 0 && nonAllowed.length < line.subCommands.length) {
         seen.dropped.push({ dialect: line.dialect, command: line.command, parts: nonAllowed });
       }
@@ -3064,7 +3085,7 @@ function checkScoutBlockOnce({ toolName, toolInput, options = {} }, extraChecks 
       for (const checked of [line.checked, ...(line.checkedSubstitutions || [])]) {
         if (!checked) continue;
         // Appended one by one: spreading a huge array into push() overflows the stack.
-        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), textCommandsRedefined, testState })) {
+        for (const extracted of extractFromToolInput({ command: checked }, { dialect: line.dialect, testCommandsRedefined: redefinedFor(line.dialect), textCommandsRedefined, textMayBeRead: line.textMayBeRead, testState })) {
           extractedPaths.push(extracted);
         }
       }

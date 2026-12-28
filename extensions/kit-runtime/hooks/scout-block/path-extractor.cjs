@@ -410,6 +410,14 @@ function definesTextCommand(command) {
 const INPUT_READERS = new Set(['read', 'mapfile', 'readarray']);
 // Commands that only print the words xargs hands them.
 const PRINT_ONLY_COMMANDS = new Set(['echo', 'printf', 'basename', 'dirname']);
+// Commands that only show or copy the text piped to them. sed, wc, sort, tar,
+// git and curl are left out: an option or script of theirs can open a file the
+// text names.
+const TEXT_FILTERS = new Set([
+  ...PRINT_ONLY_COMMANDS, 'cat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'tr', 'cut', 'rev', 'tac', 'nl',
+  'fold', 'fmt', 'column', 'uniq', 'base64', 'jq', 'less', 'more', 'xxd', 'od', 'wl-copy', 'xclip', 'pbcopy', 'logger',
+  'true', ':', 'exit', 'cd'
+]);
 // Reserved words that open a group of commands, with the word closing it.
 const GROUP_OPENERS = new Map([
   ['{', '}'], ['if', 'fi'], ['case', 'esac'], ['while', 'done'], ['until', 'done'], ['for', 'done'], ['select', 'done']
@@ -2332,6 +2340,8 @@ function extractFromCommand(command, options = {}) {
   // then read like those of an unknown command.
   const textCommandsRedefined = Boolean(options.textCommandsRedefined) || definesTextCommand(command);
   const isTextCommand = name => !textCommandsRedefined && TEXT_ARG_COMMANDS.includes(name);
+  // Whether something outside this text may read what its echo or printf print.
+  const textMayBeRead = Boolean(options.textMayBeRead) || (!powershell && command.includes('<('));
   const ownsTestState = !options.testState;
   const testState = options.testState || createTestOperandState();
   const { tokens, substitutions, groupLast, tooDeep, tooMany } = tokenizeShell(command, powershell);
@@ -2359,7 +2369,7 @@ function extractFromCommand(command, options = {}) {
         if (word) addPath(word);
       }
     } else {
-      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, testCommandsRedefined, textCommandsRedefined, testState }));
+      addAll(extractFromCommand(inner, { ...options, tokenBudget, substitutionDepth: depth + 1, textMayBeRead, testCommandsRedefined, textCommandsRedefined, testState }));
     }
   };
   for (const inner of substitutions) checkSubstitution(inner);
@@ -2668,15 +2678,32 @@ function extractFromCommand(command, options = {}) {
   // How much of each list was already read, by whether a shell, a command
   // that opens folders or another one read it, so many readers of one list
   // stay linear.
-  const readTexts = { shell: new Map(), folders: new Map(), files: new Map() };
+  const readTexts = { shell: new Map(), folders: new Map(), files: new Map(), programs: new Map() };
   const unreadTexts = (texts, reader) => {
     const from = readTexts[reader].get(texts) || 0;
     readTexts[reader].set(texts, texts.length);
     return printedTexts(from ? texts.slice(from) : texts);
   };
+  // The unquoted words echo and printf printed (what printf makes of them too).
+  // They are text only while nothing but a filter reads them: any other command
+  // of the pipeline (`| python3 -c`, `| bash -c 'read p'`, a function) may open
+  // the file they name, and so may the reader of a process substitution
+  // (`done < <(echo x)`) or a reader the caller left out of `command`
+  // (`textMayBeRead`), so there the words are read as paths at once.
+  const plainPrinted = new Set();
+  let printfToVariable = false;
   const checkPrinted = () => {
     const texts = pipedPrinted.length || !group ? pipedPrinted : group.input;
     if (!texts.length) return;
+    const consumer = commandName === null ? null : commandName.replace(/^.*\//, '');
+    if (!readsInput && consumer !== null && plainPrinted.size && !TEXT_FILTERS.has(consumer) && !RESERVED_WORDS.has(consumer)) {
+      for (const text of unreadTexts(texts, 'programs')) {
+        for (const word of text.split(/\s+/)) {
+          if (--tokenBudget.remaining < 0) throw new Error('command has too many words to check');
+          if (plainPrinted.has(word) && looksLikePath(word)) addPath(word);
+        }
+      }
+    }
     if (readsInput) {
       // xargs without a command runs echo; these only print the words again.
       const reader = commandName === null ? null : commandName.replace(/^.*\//, '');
@@ -2710,7 +2737,19 @@ function extractFromCommand(command, options = {}) {
       for (; pipedChecked < pipedStdin.length; pipedChecked++) checkScript(pipedStdin[pipedChecked]);
     }
     if (!powershell) checkPrinted();
-    if (commandName === 'printf' && segmentPrinted.length) segmentPrinted = [formattedText(segmentPrinted)];
+    if (commandName === 'printf' && segmentPrinted.length) {
+      if (printfToVariable) {
+        // `printf -v NAME` prints nothing: it stores a value a later command
+        // can open, so its unquoted words are read as paths.
+        for (const word of segmentPrinted) if (plainPrinted.has(word) && looksLikePath(word)) addPath(word);
+        segmentPrinted = [];
+      } else {
+        const printed = formattedText(segmentPrinted);
+        const words = printed.split(/\s+/);
+        if (segmentPrinted.some(word => plainPrinted.has(word))) for (const word of words) plainPrinted.add(word);
+        segmentPrinted = [printed];
+      }
+    }
     if (stdoutElsewhere) {
       if (stdoutToErrors && segmentPrinted.length) segmentErrors = [segmentErrors, segmentPrinted];
       segmentPrinted = [];
@@ -2733,6 +2772,7 @@ function extractFromCommand(command, options = {}) {
     }
     segmentStdin = [];
     segmentPrinted = [];
+    printfToVariable = false;
     readsInput = false;
     namePosition = true;
     shellOperand = false;
@@ -3006,6 +3046,7 @@ function extractFromCommand(command, options = {}) {
     }
     // Flags: `--exclude node_modules`, `-m "message"`, `--body=text`, ...
     if (token.startsWith('-')) {
+      if (commandName === 'printf' && !segmentPrinted.length && token.startsWith('-v')) printfToVariable = true;
       // `env -S STRING` runs STRING as a command line, which the caller
       // checks on its own (see envSplitCommandLines); it is not a path here.
       const envSplit = commandName === null && wrapper === 'env' && !powershell ? envSplitOption(token) : null;
@@ -3132,6 +3173,7 @@ function extractFromCommand(command, options = {}) {
         if (/^s[\/|@#,]/.test(token)) continue; // sed/awk substitution
         if (isPatternArgCommand(commandName)) continue;
         if (isTextCommand(commandName)) {
+          if (commandName === 'printf' && !segmentPrinted.length && token.startsWith('-v')) printfToVariable = true;
           segmentPrinted.push(token);
           continue;
         }
@@ -3170,6 +3212,8 @@ function extractFromCommand(command, options = {}) {
     if (!powershell && commandName !== null && isTextCommand(commandName)
       && !tok.readings && /^[A-Za-z0-9._\/~:,=%-]+$/.test(token)) {
       segmentPrinted.push(token);
+      plainPrinted.add(token);
+      if (textMayBeRead && looksLikePath(token)) addPath(token);
       continue;
     }
 
