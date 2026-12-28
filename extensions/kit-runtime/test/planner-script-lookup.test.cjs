@@ -12,7 +12,7 @@ test('the planner finds the git-installed script and ignores a Claude plugin', {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'planner lookup ')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const planner = fs.readFileSync(path.join(__dirname, '../../../agents/planner.md'), 'utf8');
-  const lookup = /^node "\$\((find .*)\)" \{plan-dir\}$/m.exec(planner);
+  const lookup = /^script="\$\((find .*)\)"\n(test -n "\$script" && node "\$script" )\{plan-dir\}$/m.exec(planner);
   assert.ok(lookup, 'planner.md holds the lookup command');
   const project = path.join(root, 'project');
   const agentDir = path.join(root, '.pi/agent');
@@ -29,4 +29,9 @@ test('the planner finds the git-installed script and ignores a Claude plugin', {
   }).stdout.trim();
   assert.equal(find({ HOME: root }), kit);
   assert.equal(find({ HOME: '/nonexistent', PI_CODING_AGENT_DIR: agentDir }), kit);
+
+  // `node ""` exits 0, so an unfound script must fail before it, or it reads as an activated plan.
+  const whole = variables => spawnSync('sh', ['-c', `script="$(${lookup[1]})"\n${lookup[2]}plans/x`], { cwd: project, env: { PATH, ...variables } }).status;
+  assert.equal(whole({ HOME: root }), 0);
+  assert.notEqual(whole({ HOME: '/nonexistent' }), 0);
 });
