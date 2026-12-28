@@ -706,6 +706,16 @@ function matchSendsNothing(args, options, killall) {
 }
 
 /**
+ * Whether a process id certainly names one process other than init: a plain
+ * number above 1, or the shell's own or last started process.
+ * @param {string} pid
+ * @returns {boolean}
+ */
+function specificPid(pid) {
+  return /^\$(?:[$!]|BASHPID)$/.test(pid) || (/^\d+$/.test(pid) && Number(pid) > 1);
+}
+
+/**
  * Check a pkill, killall, or `pgrep | xargs kill` command.
  * @returns {object|null}
  */
@@ -719,7 +729,7 @@ function checkProcessMatch(name, args, source) {
       `It puts the option '${misplaced.text}' after the pattern '${first}'. macOS and BSD ${name} stop reading options at the first pattern, so '${misplaced.text}' and every word after it become more patterns, which can match unrelated apps and system processes`,
       `${SAFE_KILL}.`, source);
   }
-  const init = options.find(option => option.letter === 'P' && String(option.value).split(',').some(pid => /^\s*0*[01]\s*$/.test(pid)));
+  const init = options.find(option => option.letter === 'P' && String(option.value).split(',').some(pid => /^\s*[-+]?0*[01]\s*$/.test(pid)));
   if (init) {
     return block('process-kill-all', `It signals the children of PID ${init.value.trim()} (init or launchd), which are nearly every app and service running`,
       `${SAFE_KILL}.`, source);
@@ -735,7 +745,8 @@ function checkProcessMatch(name, args, source) {
   // The oldest or newest match is a single process, and -P keeps the match to
   // the children of one parent (init was refused above), whatever the pattern.
   const single = !killall && has('n', 'o', '--newest', '--oldest');
-  const ofParent = !killall && options.some(option => option.letter === 'P' && String(option.value).trim());
+  const parents = killall ? [] : options.filter(option => option.letter === 'P');
+  const ofParent = parents.length > 0 && parents.every(option => String(option.value).split(',').every(specificPid));
   for (const pattern of single || ofParent ? [] : patterns) {
     if (broadPattern(pattern, exact)) {
       return block('process-kill-broad-pattern', `It signals every process whose name or command line matches '${pattern.text}', which matches almost every process`,

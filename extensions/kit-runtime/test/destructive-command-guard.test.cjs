@@ -125,7 +125,7 @@ test('a broad pattern is allowed when a single match or one parent bounds it', (
   for (const command of ['pkill -n .', 'pkill -o -f .', 'pkill -P 12345 .', 'pkill -f -P $$ .', 'pgrep -n . | xargs kill']) {
     assert.equal(check(command).blocked, false, command);
   }
-  for (const command of ['pkill .', 'pkill -P 1 .', 'pkill -P 0,12345 .', 'pkill -n -v .', "pkill -P '' .", 'pkill -u alice .']) {
+  for (const command of ['pkill .', 'pkill -P 1 .', 'pkill -P 0,12345 .', 'pkill -P +1 .', 'pkill --parent=+1 .', 'pkill -P 2,+1 .', 'pkill -P $X .', 'pkill -n -v .', "pkill -P '' .", 'pkill -u alice .']) {
     assert.equal(check(command).blocked, true, command);
   }
 });
