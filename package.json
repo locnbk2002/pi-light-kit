@@ -16,7 +16,7 @@
     ]
   },
   "scripts": {
-    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/ak-worktree/scripts/*.test.cjs skills/ak-code-review/scripts/*.test.mjs skills/ak-frontend-design/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
+    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/ak-worktree/scripts/*.test.cjs skills/ak-code-review/scripts/*.test.mjs skills/ak-web-testing/scripts/*.test.cjs skills/ak-frontend-design/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json"
   },
   "peerDependencies": {
