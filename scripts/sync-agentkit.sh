@@ -114,13 +114,15 @@ APPLY=0
 APPLY_ARGS=()
 [ "$DRY_RUN" = 0 ] || APPLY_ARGS+=(--dry-run)
 node scripts/sync-agentkit-apply.mjs "$WORK/$FROM/engineer/.pi" "$WORK/$TO/engineer/.pi" \
-  --report "$WORK/files.md" "${APPLY_ARGS[@]}" >/dev/null 2>"$WORK/apply.err" || APPLY=$?
+  --report "$WORK/files.md" "${APPLY_ARGS[@]}" >/dev/null || APPLY=$?
 case "$APPLY" in
   0) ;;
   3) STATUS=2 ;;
-  4) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
-     die "applying $FROM -> $TO stopped while writing; some files were changed: see 'Applied before the failure' and 'Not applied' above, and undo with the git restore command shown there. The baseline is still $FROM" ;;
-  *) cat "$WORK/apply.err" "$WORK/files.md" >&2 2>/dev/null || true
+  # The script writes its errors, and the report when it cannot save it, straight to stderr: nothing
+  # here depends on another file that might not be writable.
+  4) cat "$WORK/files.md" >&2 2>/dev/null || true
+     die "applying $FROM -> $TO stopped; some files were changed: see 'Applied' and 'Not applied' above, and undo with the git restore command shown there. The baseline is still $FROM" ;;
+  *) cat "$WORK/files.md" >&2 2>/dev/null || true
      die "applying $FROM -> $TO failed (exit $APPLY); no file was changed, see the errors above" ;;
 esac
 

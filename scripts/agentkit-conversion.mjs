@@ -29,8 +29,13 @@ const KEEP_NAMES = 'crossref-guard: ignore';
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** URLs, with or without a scheme: a name inside one belongs to someone else. The cross-reference guard has the same pattern. */
-const URL_TEXT = /(?<![\w.+-])(?:[a-z][a-z0-9+.-]*:\/\/|(?:[\w-]+@)?(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|sh|app|best)[:/])[^\s<>"'`)\]]*/gi;
+/**
+ * Addresses: a name inside one belongs to someone else. Recognised by shape: a scheme, or a host (a
+ * dotted name that ends in a word, an IPv4 address or localhost) at the start of the token, followed
+ * by a path. A relative path has no dotted first folder; `kit-3.5.0/` ends in a number, not a word.
+ * The cross-reference guard has the same pattern.
+ */
+const URL_TEXT = /(?:[a-z][a-z0-9+.-]*:\/\/|(?<![\w.+/$}~-])(?:\/\/)?(?:[\w.-]+@)?(?:(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*[a-z0-9]|(?:\d{1,3}\.){3}\d{1,3}|localhost)(?::(?=[^\s]*\/)|\/))[^\s<>"'`)\]]*/gi;
 
 const PROSE_FILE = /\.(md|mdx|txt)$/i;
 const COMMENT_LINE = /^\s*(?:\/\/|\/?\*|#(?!!)|<!--)/;
@@ -106,7 +111,8 @@ function skillNameRenamer(skillNames) {
 /**
  * @param {object} map parsed agentkit-name-map.json
  * @returns {{ convertPath: (rel: string) => string, convertText: (text: string, kitRel: string) => string,
- *   convertLines: (text: string, kitRel: string) => string[], convertContent: (content: Buffer, kitRel: string) => Buffer }}
+ *   convertContent: (content: Buffer, kitRel: string) => Buffer,
+ *   traceLines: (content: Buffer, kitRel: string) => { text: string, raw: string, first: number, last: number }[] }}
  */
 export function createConversion(map) {
   const skillNames = map.skillNames ?? {};
@@ -129,7 +135,11 @@ export function createConversion(map) {
     return skill && Object.hasOwn(skillNames, skill) ? `skills/${skillNames[skill]}${mapped.slice(7 + skill.length)}` : mapped;
   }
 
-  function renameLines(text, kitRel) {
+  // `ak:x` and `ak-x` are upstream's own two spellings of one skill.
+  const spelling = (line) => line.replace(/\bak:(?=[a-z])/g, 'ak-');
+
+  /** The lines of a text as parts: `raw` is what upstream wrote, `text` what the kit says. */
+  function renameParts(text, kitRel) {
     const proseFile = PROSE_FILE.test(kitRel);
     let fence = null;
     return text.split('\n').map((line) => {
@@ -141,23 +151,47 @@ export function createConversion(map) {
       } else if (mark && mark.startsWith(fence)) fence = null;
       // Shell comments keep their mentions inside a fence.
       if (fence !== null && !mark && COMMENT_LINE.test(line)) isProse = true;
-      return line.includes(KEEP_NAMES) ? line : renameSkills(line, isProse);
+      if (line.includes(KEEP_NAMES)) return { raw: line, text: line };
+      const renamed = renameSkills(line, isProse);
+      // The other spelling counts as the same source only where both become the same kit text.
+      const spelled = spelling(line);
+      return { raw: spelled !== line && renameSkills(spelled, isProse) === renamed ? spelled : line, text: renamed };
     });
   }
 
-  function reword(text, kitRel) {
-    let out = text;
-    for (const [name, replacement] of Object.entries(map.replace ?? {})) out = out.split(`\`${name}\``).join(replacement);
-    for (const { from, to, in: roots } of wording) {
-      if (!roots || roots.some((root) => kitRel.startsWith(root))) out = out.split(from).join(to);
+  /** Replaces a phrase in the parts of a text. A phrase over several lines joins the parts it covers. */
+  function replacePhrase(parts, from, to) {
+    const whole = parts.map((part) => part.text).join('\n');
+    const ends = new Map(); // start offset -> end offset
+    for (let at = whole.indexOf(from); at >= 0; at = whole.indexOf(from, at + from.length)) ends.set(at, at + from.length);
+    if (!ends.size) return parts;
+    const groups = [];
+    let start = 0;
+    let coveredTo = -1;
+    for (const part of parts) {
+      // The line break before this part is at start - 1; a phrase that covers it joins the two.
+      if (groups.length && start <= coveredTo) groups.at(-1).push(part);
+      else groups.push([part]);
+      const next = start + part.text.length + 1;
+      for (const [at, end] of ends) if (at >= start && at < next) coveredTo = end;
+      start = next;
     }
-    return out;
+    return groups.map((group) => ({
+      raw: group.map((part) => part.raw).join('\n'),
+      text: group.map((part) => part.text).join('\n').split(from).join(to),
+    }));
   }
 
-  const pass = (text, kitRel) => reword(renameLines(text, kitRel).join('\n'), kitRel);
+  function convertParts(text, kitRel) {
+    let parts = renameParts(text, kitRel);
+    for (const [name, replacement] of Object.entries(map.replace ?? {})) parts = replacePhrase(parts, `\`${name}\``, replacement);
+    for (const { from, to, in: roots } of wording) {
+      if (!roots || roots.some((root) => kitRel.startsWith(root))) parts = replacePhrase(parts, from, to);
+    }
+    return parts;
+  }
 
-  /** The conversion of each line on its own, one result per input line; phrases that span lines are left alone. */
-  const convertLines = (text, kitRel) => renameLines(text, kitRel).map((line) => reword(line, kitRel));
+  const pass = (text, kitRel) => convertParts(text, kitRel).map((part) => part.text).join('\n');
 
   function convertText(text, kitRel) {
     const out = pass(text, kitRel);
@@ -165,15 +199,35 @@ export function createConversion(map) {
     return out;
   }
 
-  /** Converts UTF-8 text; binary and legal files pass through untouched. */
-  function convertContent(content, kitRel) {
-    if (LEGAL_FILE.test(kitRel) || content.includes(0)) return content;
+  /** The text of a file the conversion applies to, or null: binary, other encodings and legal files. */
+  function convertible(content, kitRel) {
+    if (LEGAL_FILE.test(kitRel) || content.includes(0)) return null;
     const text = content.toString('utf8');
-    if (!Buffer.from(text, 'utf8').equals(content)) return content;
-    return Buffer.from(convertText(text, kitRel), 'utf8');
+    return Buffer.from(text, 'utf8').equals(content) ? text : null;
   }
 
-  return { convertPath, convertText, convertLines, convertContent };
+  /** Converts UTF-8 text; binary and legal files pass through untouched. */
+  function convertContent(content, kitRel) {
+    const text = convertible(content, kitRel);
+    return text === null ? content : Buffer.from(convertText(text, kitRel), 'utf8');
+  }
+
+  /**
+   * The lines of convertContent with their origin: { text, raw, first, last }, where `raw` is the
+   * upstream text a line came from and `first` to `last` are its upstream line numbers.
+   */
+  function traceLines(content, kitRel) {
+    const text = convertible(content, kitRel);
+    const parts = text === null ? content.toString('utf8').split('\n').map((line) => ({ raw: line, text: line })) : convertParts(text, kitRel);
+    let next = 1;
+    return parts.flatMap((part) => {
+      const first = next;
+      next += part.raw.split('\n').length;
+      return part.text.split('\n').map((line) => ({ text: line, raw: part.raw, first, last: next - 1 }));
+    });
+  }
+
+  return { convertPath, convertText, convertContent, traceLines };
 }
 
 /** Regular files below `dir`, as sorted `/`-separated relative paths. */
