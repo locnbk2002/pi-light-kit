@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>River service</title>
+<style>
+  body { max-width: 48rem; margin: 12vh auto; padding: 0 1.25rem; font: 1rem/1.5 system-ui; color: #123d38; background: #f5f6ed }
+  nav { display: flex; gap: .5rem; margin-block: 2rem }
+  a { display: grid; place-items: center; flex: 1; min-height: 48px; text-align: center; color: inherit; border: 1px solid }
+  a[aria-current] { color: white; background: #123d38 }
+  a:focus-visible { outline: 3px solid #ab320b; outline-offset: 2px }
+  h1 { font: 500 clamp(2.5rem, 9vw, 5rem)/1.1 Georgia, serif; margin: .25em 0 }
+  time { color: #ab320b; font-weight: 700; font-variant-numeric: tabular-nums }
+  @media (prefers-reduced-motion: no-preference) {
+    h1 { animation: arrive 220ms ease-out }
+    @keyframes arrive { from { transform: translateY(.25em) } }
+  }
+</style>
+<main id="schedule">
+  <strong>River service</strong>
+  <nav aria-label="Stop"></nav>
+  <section aria-live="polite"></section>
+</main>
+<script>
+  const route = new URLSearchParams(location.search).has('late')
+    ? [['17:15', 'Bến Gỗ'], ['17:36', 'Chợ Đêm'], ['18:00', 'Bình An']]
+    : [['08:20', 'Orchard'], ['08:35', 'Bridge'], ['09:05', 'Quay']];
+  const nav = document.querySelector('nav');
+  for (const [i, [time]] of route.entries()) {
+    const link = document.createElement('a');
+    link.href = '#' + i;
+    link.textContent = time;
+    nav.append(link);
+  }
+  function select() {
+    const index = route.findIndex((_, i) => '#' + i === location.hash);
+    const current = Math.max(0, index);
+    for (const [i, link] of [...nav.children].entries()) {
+      if (i === current) link.setAttribute('aria-current', 'step');
+      else link.removeAttribute('aria-current');
+    }
+    const [departure, stop] = route[current];
+    const time = document.createElement('time');
+    const heading = document.createElement('h1');
+    time.textContent = departure;
+    heading.textContent = stop;
+    document.querySelector('section').replaceChildren(time, heading);
+  }
+  addEventListener('hashchange', select);
+  select();
+</script>
+</html>

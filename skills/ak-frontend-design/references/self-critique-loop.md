@@ -4,22 +4,32 @@ Judge the rendered pixels, not the code. Code that "should" look good often does
 
 ## Render and capture
 
-1. Run the bundled checker from a shell (Node 22+ and a local Chrome, Edge or
+1. Run the bundled checker on Windows, macOS or Linux (Node 22+ and a local Chrome, Edge or
    Chromium; `CHROME_PATH`, then the shared `AK_BROWSER_EXECUTABLE_PATH`, override
    discovery (a shared path that is missing, a directory or not executable stops the run), and on macOS an installed Playwright
    Chromium Headless Shell is used before a GUI browser so batches do not flash a Dock
    icon; `--verbose` prints the browser it picked):
 
    ```bash
-   node <skill-dir>/scripts/render-check.mjs index.html --out render-check
+   node <skill-dir>/scripts/render-check.mjs index.html --expect-selector "#schedule" --out render-check
    ```
 
-   It accepts a file or a URL (for a dev server), saves full-page screenshots at
+   Replace `#schedule` with a distinctive CSS selector in the main document, or
+   use `--expect-title "River service"` for the exact document title. Without
+   either marker the final URL must match the request. For an intended redirect
+   supply a marker or pin the exact destination with `--expect-url`. All supplied
+   expectations must match. URLs alone cannot identify a login wall served as 200.
+
+   The checker accepts a file or a dev server URL, saves full-page screenshots at
    375×812, 768×1024 and 1440×900, and prints a text report per viewport: runtime
    errors, horizontal overflow, a squeezed main column, empty grid items, low text
    contrast, text runs that touch, clipped text, closed dialogs that still show, small
    touch targets, broken images and fonts, plus an outline of the large boxes with
-   their positions. Exit code 1 means errors were found; 2 means it could not run.
+   their positions. Exit 1 means defects were found. Exit 2 means verification
+   could not finish. Read `render-report.json` for each viewport. A failed load,
+   browser interstitial, HTTP error or mismatch yields `verified: false`. Ignore
+   any older PNG and withhold scores for that viewport. If file access is blocked,
+   retry the page over the project's local HTTP server.
 2. Fix every ERROR and every WARN you cannot justify, then re-run until the report is
    clean. The report is the source of truth for layout; do not skip it because the
    code looks right.
@@ -33,6 +43,23 @@ Judge the rendered pixels, not the code. Code that "should" look good often does
 
 If the checker cannot run (no Node 22 or no browser), use the environment's browser
 automation or preview to capture the same viewports, and say which checks were skipped.
+
+## Check a state change separately
+
+Use a project test or the browser. Find a middle state from the start, go past
+it and return. Compare the visible result, selected control and URL at the same
+position. Verify focus with Tab and activation with Enter, then use touch.
+Resize and reload there. Check the intended restore or reset behavior. With
+reduced motion enabled, the same information and controls should remain available.
+Change the content and repeat. Record the input, expected state and observation.
+
+For an offline example use [route-card.html](../assets/route-card.html). The
+second stop is Bridge at 08:35 and becomes Chợ Đêm at 17:36 with `?late`. A stale
+label, misplaced focus or animated reduced-motion heading fails the check.
+Run `node --test scripts/tests/route-card.test.mjs` from the skill directory with
+Node 22+, local Chromium and `playwright@1.62.1` available to Node. This optional
+test serves the example on loopback. A skip leaves interaction unverified. The
+layout checker itself has no Playwright dependency.
 
 ## Score the rubric
 

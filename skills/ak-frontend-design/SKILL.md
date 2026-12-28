@@ -8,7 +8,7 @@ license: Proprietary
 argument-hint: "[prompt|image-path|component|url]"
 metadata:
   author: agentkit
-  version: "3.1.0"
+  version: "3.2.0"
 ---
 
 # Frontend design
@@ -84,11 +84,16 @@ with the matching pair in `references/taste-exemplars.md`.
 ## 5. Critique the rendered result, then fix
 
 Taste is judged on the rendered page, not on code. Follow `references/self-critique-loop.md`:
-run `scripts/render-check.mjs` on the page, fix every error it reports, then score the
+run `scripts/render-check.mjs` with a page-specific title or selector when known.
+Confirm each viewport loaded the intended page, fix reported errors, then score the
 rubric from the screenshots (375, 768 and 1440px) and the report, fix the three weakest
 items, and repeat up to three rounds. Run the report even without image input: it is
 text, so it catches layout defects that code review misses. Report the final scores
 and any item below 2; mark anything you could not render or see as unverified.
+
+For stateful UI, verify a key transition from both directions with a second content
+set. Check keyboard focus, touch, resize, reload and reduced motion as described in
+`references/self-critique-loop.md`. Only claim the interactions you exercised.
 
 ## Quality floor
 
