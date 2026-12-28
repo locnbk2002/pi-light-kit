@@ -24,6 +24,9 @@ export const loadNameMap = (root = ROOT) =>
 /** Licence and attribution files are legal text: never reworded. */
 const LEGAL_FILE = /(^|\/)(LICENSE|NOTICE)(\.[^/]*)?$/i;
 
+/** A line that names an old skill on purpose, for example to read old sessions. Shared with the cross-reference guard. */
+const KEEP_NAMES = 'crossref-guard: ignore';
+
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function skillNameRules(skillNames) {
@@ -72,8 +75,8 @@ export function createConversion(map) {
   }
 
   function pass(text, kitRel) {
-    let out = text;
-    for (const [pattern, replacement] of nameRules) out = out.replace(pattern, replacement);
+    let out = nameRules.length === 0 ? text : text.split('\n').map((line) => line.includes(KEEP_NAMES) ? line
+      : nameRules.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), line)).join('\n');
     for (const [name, replacement] of Object.entries(map.replace ?? {})) out = out.split(`\`${name}\``).join(replacement);
     for (const { from, to, in: roots } of wording) {
       if (!roots || roots.some((root) => kitRel.startsWith(root))) out = out.split(from).join(to);

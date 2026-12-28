@@ -1,0 +1,50 @@
+# Handoff & Critique Gate
+
+Lightweight final gate for `frontend-design` UI/build/demo outputs before
+saying done. Distinct from `self-critique-loop.md` (the scored rubric used while
+iterating). This gate is the last check before presenting the result, and the
+format for reporting it.
+
+## The 5 dimensions
+
+Pass/fail, not scored. For numeric standards (contrast ratio, spacing scale,
+font-family cap, touch-target size), defer to `frontend-design` rather
+than restating a number here.
+
+1. **Context fit** — matches the brief, brand, and audience; not a generic
+   template that would work unchanged for a different product or client.
+2. **Visual hierarchy** — one clear entry point, an intended reading path, no
+   competing focal points. Squint test: blur the layout mentally — does the
+   hierarchy still read?
+3. **Craft/detail** — spacing, alignment, and type are consistent; no rough
+   or unfinished edges.
+4. **Usability/accessibility** — contrast, focus states, touch targets, and
+   responsive behavior meet the standards owned by `frontend-design`; real content is used, not lorem ipsum or CSS scenery.
+5. **Implementation safety** — no clipped or overflowing layout, verified
+   across the viewports/ratios the task requires, no broken links or missing
+   assets, matches the declared theme/preferences.
+
+## Gate rule
+
+Every failing dimension is fixed before handoff. When a fix is out of scope,
+too costly for the round, or blocked, it is not shipped silently — name it
+under "Known limitations" in the handoff below instead.
+
+## Handoff template
+
+```markdown
+## Handoff
+
+**Accepted direction**: [the direction/brief this output committed to]
+
+**Files changed/created**:
+- `path/to/file` — [what changed]
+
+**Screenshots/preview path**: [file path or URL where the result can be viewed]
+
+**Validation**: [how the 5 dimensions above were checked — squint test, viewport
+sweep, contrast check, etc.]
+
+**Known limitations**: [any dimension that failed and was not fixed, with why —
+or "None"]
+```

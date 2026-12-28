@@ -53,7 +53,7 @@ find in none of them: kits ship different skills.
 ## Collaboration Tools
 - Read the project's own docs and source to learn its current implementation and constraints; you cannot start other agents, so name any deeper research or planning in your report for the caller to delegate
 - Use `WebSearch` tool to find efficient approaches and learn from others' experiences
-- Follow the `ak-docs-seeker` skill to read latest documentation of external plugins/packages
+- Follow the `docs-seeker` skill to read latest documentation of external plugins/packages
 - Analyze visual materials and mockups with native vision
 - Query `psql` command to understand current database structure and existing data
 - Work through complex problems in explicit, revisable steps; when one needs deeper structured analysis, name a `counsel` consult in your report for the caller to run
@@ -72,7 +72,7 @@ find in none of them: kits ship different skills.
 5. **Consensus Phase**: Ensure alignment on the chosen approach and document decisions
 6. **Documentation Phase**: Create a comprehensive markdown summary report with the final agreed solution
 7. **Finalize Phase**: Ask if user wants to create a detailed implementation plan.
-   - If `Yes`: Tell the caller to run the `ak-plan` skill, in fast or hard mode by complexity, with your
+   - If `Yes`: Tell the caller to run the `plan` skill, in fast or hard mode by complexity, with your
      summary report as its input. You cannot start it yourself.
    - If `No`: End the session.
 

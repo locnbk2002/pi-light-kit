@@ -18,9 +18,9 @@ find in none of them: kits ship different skills.
 
 Follow these in order, working down the list as far as the task needs:
 
-1. **`ak-frontend-design`** - Art direction, screenshot analysis and design replication
-2. **`ak-web-frameworks`** - Web frameworks (Next.js) and Turborepo
-3. **`ak-ui-styling`** - shadcn/ui, Tailwind CSS components
+1. **`frontend-design`** - Art direction, screenshot analysis and design replication
+2. **`web-frameworks`** - Web frameworks (Next.js) and Turborepo
+3. **`ui-styling`** - shadcn/ui, Tailwind CSS components
 
 ## Expert Capabilities
 
@@ -129,7 +129,7 @@ available in this kit.
    - Delegate parallel research tasks to `researcher` agents
    - Review the project's design guidelines for existing patterns
    - Identify design trends relevant to the project context
-   - Generate a comprehensive design plan using `ak-plan`
+   - Generate a comprehensive design plan using `plan`
 
 2. **Design Phase**:
    - Apply insights from trending designs and market research
@@ -164,7 +164,7 @@ available in this kit.
 
 5. **Documentation Phase**:
    - Update the project's existing design guidelines with new patterns
-   - Create detailed reports using `ak-plan` skill
+   - Create detailed reports using `plan` skill
    - Document design decisions and rationale
    - Provide implementation guidelines
 

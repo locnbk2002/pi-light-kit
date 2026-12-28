@@ -134,9 +134,9 @@ test('registered route handler automatically grants explicit current scope in TU
     assert.ok(route.requestId);
     assert.equal(status(harness), UNROUTED);
     const result = await harness.route(route);
-    assert.equal(status(harness), 'controller | implement | ak-cook');
+    assert.equal(status(harness), 'controller | implement | cook');
     assert.ok(JSON.stringify(result).includes(route.scope));
-    assert.deepEqual((result as { details: unknown }).details, { intent: 'implement', scope: route.scope, skill: 'ak-cook' });
+    assert.deepEqual((result as { details: unknown }).details, { intent: 'implement', scope: route.scope, skill: 'cook' });
     await harness.event('agent_settled', {});
     assert.equal(status(harness), UNROUTED);
     await assert.rejects(harness.route(route), /missing or stale/);
@@ -168,12 +168,12 @@ test('steering revokes work immediately and exposes only the latest request bind
   // The queued steer binding is not repeated by the next before_agent_start.
   assert.equal(await harness.event('before_agent_start', { messageType: 'user', systemPrompt: 'Base' }), undefined);
   await harness.route({ intent: 'advice', requestId: binding, requestQuote: 'Stop. Explain only.', scope: 'Explanation only' });
-  assert.equal(status(harness), 'controller | advice | ak-research/ak-debug as relevant');
+  assert.equal(status(harness), 'controller | advice | research/debug as relevant');
 });
 
 test('routes are stage guidance: routing never narrows or blocks tools', async () => {
   const noSourceChange = 'do not change project source/config/dependencies without an implementation request';
-  const skills = { advice: 'ak-research/ak-debug as relevant', brainstorm: 'ak-brainstorm', plan: 'ak-plan' } as const;
+  const skills = { advice: 'research/debug as relevant', brainstorm: 'brainstorm', plan: 'plan' } as const;
   for (const [intent, skill] of Object.entries(skills)) {
     const harness = extensionHarness();
     assert.equal(harness.events.has('tool_call'), false, 'no tool gate is registered');
@@ -183,7 +183,7 @@ test('routes are stage guidance: routing never narrows or blocks tools', async (
     const text = routeText(result);
     assert.ok(text.startsWith(`Task routed: ${intent}. Stage skill: ${skill}.`), text);
     assert.ok(text.includes(noSourceChange), text);
-    assert.equal(text.includes('ak-cook'), false, 'question-only routes never grant implementation despite fix words');
+    assert.equal(text.includes('cook'), false, 'question-only routes never grant implementation despite fix words');
     assert.deepEqual((result as { details: unknown }).details, { intent, scope: 'Guidance only', skill });
     assert.equal(status(harness), `controller | ${intent} | ${skill}`);
   }
@@ -191,12 +191,12 @@ test('routes are stage guidance: routing never narrows or blocks tools', async (
   const route = await currentRoute(harness, 'Implement hello.txt.');
   const text = routeText(await harness.route(route));
   assert.ok(text.startsWith('Task routed: implement. Scoped implementation and tests enabled'), text);
-  assert.ok(text.includes('Stage skill: ak-cook'), text);
+  assert.ok(text.includes('Stage skill: cook'), text);
   assert.equal(text.includes(noSourceChange), false);
 });
 
 test('a route tells the controller to read the stage skill by absolute path before acting', async () => {
-  const expected = { advice: ['ak-research', 'ak-debug'], brainstorm: ['ak-brainstorm'], plan: ['ak-plan'], implement: ['ak-cook', 'ak-debug', 'ak-fix'] };
+  const expected = { advice: ['research', 'debug'], brainstorm: ['brainstorm'], plan: ['plan'], implement: ['cook', 'debug', 'fix'] };
   for (const [intent, skills] of Object.entries(expected)) {
     const harness = extensionHarness();
     const route = await currentRoute(harness, 'Do the task.');
@@ -206,7 +206,7 @@ test('a route tells the controller to read the stage skill by absolute path befo
     for (const skill of skills) {
       const path = bundledSkillPath(skill);
       assert.ok(path && isAbsolute(path) && existsSync(path), `${skill} ships with the kit`);
-      assert.ok(text.includes(`${skill} (${path})`), text);
+      assert.ok(text.includes(`\`${skill}\` (${path})`), text);
     }
   }
 });
@@ -216,54 +216,58 @@ const fullRead = (name: string, path = bundledSkillPath(name)!, extra: Record<st
   ({ toolName: 'read', isError: false, input: { path, offset: null, limit: null }, content: [{ type: 'text', text: skillText(name) }], details: {}, ...extra });
 
 test('only a successful, complete read of a SKILL.md counts as reading the skill', () => {
-  const cook = bundledSkillPath('ak-cook')!;
-  assert.equal(deliveredSkill(fullRead('ak-cook')), 'ak-cook');
-  assert.equal(deliveredSkill({ ...fullRead('ak-cook'), input: { path: cook } }), 'ak-cook', 'omitted offset and limit');
-  assert.equal(deliveredSkill({ ...fullRead('ak-cook'), input: { path: cook, offset: 1 } }), 'ak-cook');
+  const cook = bundledSkillPath('cook')!;
+  assert.equal(deliveredSkill(fullRead('cook')), 'cook');
+  assert.equal(deliveredSkill({ ...fullRead('cook'), input: { path: cook } }), 'cook', 'omitted offset and limit');
+  assert.equal(deliveredSkill({ ...fullRead('cook'), input: { path: cook, offset: 1 } }), 'cook');
+  const linked = { ...fullRead('cook'), input: { path: '~/.config/pi/skills/kit/cook/SKILL.md' } };
+  assert.equal(deliveredSkill(linked), 'cook', 'a linked skills folder shows another path');
   const rejected: [string, unknown][] = [
-    ['failed read', { ...fullRead('ak-cook'), isError: true }],
+    ['failed read', { ...fullRead('cook'), isError: true }],
     ['existence check', { toolName: 'bash', isError: false, input: { command: `test -f ${cook}` }, content: [{ type: 'text', text: '' }] }],
-    ['suppressed failure', { toolName: 'bash', isError: false, input: { command: `cat /missing/skills/ak-plan/SKILL.md || true` }, content: [{ type: 'text', text: '' }] }],
-    ['cat of the body', { toolName: 'bash', isError: false, input: { command: `cat ${cook}` }, content: [{ type: 'text', text: skillText('ak-cook') }] }],
-    ['limit', { ...fullRead('ak-cook'), input: { path: cook, limit: 20 } }],
-    ['later offset', { ...fullRead('ak-cook'), input: { path: cook, offset: 40 } }],
-    ['truncated', { ...fullRead('ak-cook'), details: { truncation: { truncated: true } } }],
-    ['continuation note', { ...fullRead('ak-cook'), content: [{ type: 'text', text: `${skillText('ak-cook')}\n\n[Showing lines 1-80 of 200. Use offset=81 to continue.]` }] }],
-    ['body of another skill', { ...fullRead('ak-cook'), content: [{ type: 'text', text: skillText('ak-plan') }] }],
-    ['empty body', { ...fullRead('ak-cook'), content: [] }],
-    ['not a skill file', { ...fullRead('ak-cook'), input: { path: '/kit/skills/ak-cook/references/x.md' } }],
+    ['suppressed failure', { toolName: 'bash', isError: false, input: { command: `cat /missing/skills/plan/SKILL.md || true` }, content: [{ type: 'text', text: '' }] }],
+    ['cat of the body', { toolName: 'bash', isError: false, input: { command: `cat ${cook}` }, content: [{ type: 'text', text: skillText('cook') }] }],
+    ['limit', { ...fullRead('cook'), input: { path: cook, limit: 20 } }],
+    ['later offset', { ...fullRead('cook'), input: { path: cook, offset: 40 } }],
+    ['truncated', { ...fullRead('cook'), details: { truncation: { truncated: true } } }],
+    ['continuation note', { ...fullRead('cook'), content: [{ type: 'text', text: `${skillText('cook')}\n\n[Showing lines 1-80 of 200. Use offset=81 to continue.]` }] }],
+    ['body of another skill', { ...fullRead('cook'), content: [{ type: 'text', text: skillText('plan') }] }],
+    ['empty body', { ...fullRead('cook'), content: [] }],
+    ['not a skill file', { ...fullRead('cook'), input: { path: '/kit/skills/cook/references/x.md' } }],
+    ['folder name from before the rename', { ...fullRead('cook'), input: { path: cook.replace('/cook/', '/ak-cook/') } }], // crossref-guard: ignore
+    ['another skill of the same name', { ...fullRead('cook'), input: { path: '/project/.pi/skills/cook/SKILL.md' }, content: [{ type: 'text', text: '---\nname: cook\n---\nRecipes.\n' }] }],
     ['no input', { toolName: 'read', isError: false }],
-    ['nested read', { ...fullRead('ak-cook'), toolCallId: 'cm-1/1', parentToolCallId: 'cm-1' }],
+    ['nested read', { ...fullRead('cook'), toolCallId: 'cm-1/1', parentToolCallId: 'cm-1' }],
   ];
   for (const [label, event] of rejected) assert.equal(deliveredSkill(event as never), undefined, label);
 });
 
 test('a route lets a follow-up reuse a full read but never tells a new task to skip it', async () => {
   const harness = extensionHarness();
-  const cook = bundledSkillPath('ak-cook')!;
-  const plan = bundledSkillPath('ak-plan')!;
+  const cook = bundledSkillPath('cook')!;
+  const plan = bundledSkillPath('plan')!;
   const routeAs = async (intent: string) => routeText(await harness.route({ ...(await currentRoute(harness, 'Do it.')), intent, scope: 'Task' }));
-  await harness.event('tool_result', { toolName: 'bash', isError: false, input: { command: `cat ${plan}` }, content: [{ type: 'text', text: skillText('ak-plan') }] });
+  await harness.event('tool_result', { toolName: 'bash', isError: false, input: { command: `cat ${plan}` }, content: [{ type: 'text', text: skillText('plan') }] });
   assert.equal((await routeAs('plan')).includes('Already read'), false, 'a shell mention is not a read');
   // A codemode script that reads the skill and returns something else: the nested read never reached
   // the transcript, and neither the script's success nor its failure changes that.
   for (const outer of [{ isError: false, text: 'done' }, { isError: true, text: 'Error: later step failed' }]) {
-    await harness.event('tool_result', { ...fullRead('ak-plan'), toolCallId: 'cm-1/1', parentToolCallId: 'cm-1' });
+    await harness.event('tool_result', { ...fullRead('plan'), toolCallId: 'cm-1/1', parentToolCallId: 'cm-1' });
     await harness.event('tool_result', { toolName: 'codemode', toolCallId: 'cm-1', isError: outer.isError, input: { code: `await tools.read({ path: '${plan}' })` }, content: [{ type: 'text', text: outer.text }] });
     assert.equal((await routeAs('plan')).includes('Already read'), false, `nested read, outer ${outer.isError ? 'failed' : 'succeeded'}`);
   }
-  await harness.event('tool_result', fullRead('ak-plan'));
-  await harness.event('tool_result', fullRead('ak-cook'));
+  await harness.event('tool_result', fullRead('plan'));
+  await harness.event('tool_result', fullRead('cook'));
   for (const intent of ['plan', 'implement']) {
     const text = await routeAs(intent);
     assert.ok(text.includes('Before your next task action, read'), text);
-    assert.ok(text.includes(intent === 'plan' ? `ak-plan (${plan})` : `ak-cook (${cook})`), 'the path stays so a new task can read it');
+    assert.ok(text.includes(intent === 'plan' ? `\`plan\` (${plan})` : `\`cook\` (${cook})`), 'the path stays so a new task can read it');
     assert.ok(text.includes('A follow-up in the same task may reuse that read; a new task or a skill that has left your context needs a fresh read.'), text);
     assert.equal(/without re-reading|do not re-read/.test(text), false, text);
   }
-  assert.ok((await routeAs('implement')).includes('Already read in full this session: ak-cook.'));
+  assert.ok((await routeAs('implement')).includes('Already read in full this session: `cook`.'));
   for (const reset of ['session_compact', 'session_tree', 'session_start']) {
-    await harness.event('tool_result', fullRead('ak-cook'));
+    await harness.event('tool_result', fullRead('cook'));
     await harness.event(reset, {});
     assert.equal((await routeAs('implement')).includes('Already read'), false, reset);
   }
@@ -271,7 +275,7 @@ test('a route lets a follow-up reuse a full read but never tells a new task to s
 
 test('stage load text names skills without paths when the install does not ship them', () => {
   const text = stageLoadText('plan', new Set(), () => undefined);
-  assert.ok(text.startsWith('Before your next task action, read ak-plan.'), text);
+  assert.ok(text.startsWith('Before your next task action, read `plan`.'), text);
 });
 
 test('new human input revokes authority, stale IDs and nonexact request quotes fail closed', async () => {
@@ -288,7 +292,7 @@ test('new human input revokes authority, stale IDs and nonexact request quotes f
     assert.equal(status(harness), UNROUTED);
   }
   await harness.route(next);
-  assert.equal(status(harness), 'controller | implement | ak-cook');
+  assert.equal(status(harness), 'controller | implement | cook');
   await assert.rejects(harness.route({ ...next, scope: ' ' }), /Scope/);
   assert.equal(status(harness), UNROUTED);
   await assert.rejects(harness.route({ ...next, intent: 'unknown' }), /Invalid task intent/);
@@ -318,7 +322,7 @@ test('manual plan preference does not trap a subsequent explicit implementation 
   await harness.command('plan');
   const route = await currentRoute(harness, 'Implement hello.txt now.');
   await harness.route(route);
-  assert.equal(status(harness), 'controller | implement | ak-cook');
+  assert.equal(status(harness), 'controller | implement | cook');
   await harness.command('auto');
   assert.equal(status(harness), UNROUTED);
   await assert.rejects(harness.route(route), /missing or stale/);
@@ -402,7 +406,7 @@ test('with pi-light preflight: a dropped input revokes the earlier grant and pub
     signal(INPUT_ACCEPTED, A, 'rpc', 'steer');
     const [idA] = steerBindings(harness);
     await harness.route({ intent: 'implement', requestId: idA, requestQuote: A, scope: 'hello.txt' });
-    assert.equal(status(harness), 'controller | implement | ak-cook');
+    assert.equal(status(harness), 'controller | implement | cook');
     const B = 'Stop. Explain only.';
     // pi-light first: the workflow's own handler never runs for B. Kit first: it runs, but defers.
     if (order === 'kit-first') assert.deepEqual(await harness.event('input', { text: B, source: 'rpc', streamingBehavior: 'steer' }), { action: 'continue' });
@@ -426,7 +430,7 @@ test('with pi-light preflight: the received input is bound once when accepted', 
   assert.equal(harness.sentRecords.length, 0, 'an idle run is bound by before_agent_start, not by a steer record');
   const route = await currentRouteBound(harness);
   await harness.route({ ...route, requestQuote: 'Implement hello.txt.' });
-  assert.equal(status(harness), 'controller | implement | ak-cook');
+  assert.equal(status(harness), 'controller | implement | cook');
   (harness.ctx as { isIdle: () => boolean }).isIdle = () => false;
   signal(INPUT_RECEIVED, 'Explain.', 'rpc', 'steer');
   signal(INPUT_ACCEPTED, 'Explain.', 'rpc', 'steer');
@@ -450,7 +454,7 @@ test('with pi-light preflight: a pending input has no authority until its own ac
   signal(INPUT_ACCEPTED, 'Implement hello.txt.', 'interactive');
   const route = await currentRouteBound(harness);
   await harness.route({ ...route, requestQuote: 'Implement hello.txt.' });
-  assert.equal(status(harness), 'controller | implement | ak-cook');
+  assert.equal(status(harness), 'controller | implement | cook');
 });
 
 test('with pi-light preflight: outcomes apply only to the input with their dispatch id', async () => {
@@ -474,7 +478,7 @@ test('with pi-light preflight: outcomes apply only to the input with their dispa
   await harness.route({ intent: 'advice', requestId: idB, requestQuote: 'B', scope: 'x' });
   // A late rejection of A leaves the accepted B alone.
   signal(INPUT_HANDLED, 'A', 'rpc', 'steer');
-  assert.equal(status(harness), 'controller | advice | ak-research/ak-debug as relevant');
+  assert.equal(status(harness), 'controller | advice | research/debug as relevant');
   await harness.route({ intent: 'advice', requestId: idB, requestQuote: 'B', scope: 'x' });
   // The handled outcome of the active input itself revokes it.
   signal(INPUT_HANDLED, 'B', 'rpc', 'steer');
