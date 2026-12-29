@@ -113,6 +113,25 @@ function evictLeastRecentlyUsed(map, limit) {
     .forEach(key => { delete map[key]; });
 }
 
+function applyMutation(state, target, at) {
+  if (!target.inside) return;
+  const entry = state.files[target.path] || {
+    reads: 0, lastMtimeMs: null, lastSize: null, ranges: [], mutatedAt: null, lastAt: 0
+  };
+  // A mutation invalidates every read that came before it.
+  entry.reads = 0;
+  entry.lastMtimeMs = null;
+  entry.lastSize = null;
+  entry.mutatedAt = at;
+  entry.documentation = target.documentation === true;
+  entry.lastAt = at;
+  state.files[target.path] = entry;
+  // Any command that failed before this edit may now behave differently.
+  for (const key of Object.keys(state.commands)) {
+    state.commands[key].mutatedSince = true;
+  }
+}
+
 /**
  * Fold one redacted event record into the session aggregates.
  *
@@ -156,22 +175,8 @@ function applyEvent(state, record) {
 
   if (record.kind === 'mutation') {
     state.counters.mutations += 1;
-    if (!record.inside) return state;
-    const entry = state.files[record.path] || {
-      reads: 0, lastMtimeMs: null, lastSize: null, ranges: [], mutatedAt: null, lastAt: 0
-    };
-    // A mutation invalidates every read that came before it.
-    entry.reads = 0;
-    entry.lastMtimeMs = null;
-    entry.lastSize = null;
-    entry.mutatedAt = record.at;
-    entry.documentation = record.documentation === true;
-    entry.lastAt = record.at;
-    state.files[record.path] = entry;
-    // Any command that failed before this edit may now behave differently.
-    for (const key of Object.keys(state.commands)) {
-      state.commands[key].mutatedSince = true;
-    }
+    // A patch carries several files in one record; an edit tool carries one.
+    for (const target of record.files || [record]) applyMutation(state, target, record.at);
     evictLeastRecentlyUsed(state.files, MAX_TRACKED_FILES);
     return state;
   }

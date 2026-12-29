@@ -48,7 +48,8 @@ function runAgentBehaviorLinterHook() {
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
 
   // Cheapest possible rejection first: this runs on every tool call.
-  if (event !== 'PostToolUse' && event !== 'PreCompact' && event !== 'Stop') {
+  const observes = event === 'PostToolUse' || event === 'PostToolUseFailure' || event === 'PreCompact';
+  if (!observes && event !== 'Stop') {
     emitContinue();
     return;
   }
@@ -76,7 +77,7 @@ function runAgentBehaviorLinterHook() {
     return;
   }
 
-  if (event === 'PostToolUse' || event === 'PreCompact') {
+  if (observes) {
     const { normalizeEvent } = require('./lib/agent-behavior-linter/event-schema.cjs');
     const record = normalizeEvent(payload);
     if (!record) {

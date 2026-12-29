@@ -30,7 +30,8 @@ const path = require('node:path');
 // relative shape, so both resolve wherever the composed kit is installed.
 const broadPatternDetector = require('../../scout-block/broad-pattern-detector.cjs');
 
-const SCHEMA_VERSION = 1;
+// State written by version 1 may hold command text, so it is read as empty.
+const SCHEMA_VERSION = 2;
 const DIGEST_CHARS = 16;
 const MAX_CLASS_CHARS = 32;
 const MAX_EXTENSION_CHARS = 12;
@@ -72,6 +73,23 @@ const NETWORK_SUBCOMMANDS_BY_CLASS = Object.freeze({
 
 const SEARCH_COMMAND_CLASSES = new Set(['grep', 'rg', 'ripgrep', 'find', 'fd', 'fdfind', 'ag', 'ack']);
 
+// Names that may be stored for a command that had an assignment in front of it.
+const KNOWN_COMMAND_CLASSES = new Set([
+  ...NONDETERMINISTIC_COMMAND_CLASSES, ...SEARCH_COMMAND_CLASSES,
+  'ak', 'awk', 'bash', 'biome', 'cat', 'cd', 'cmake', 'cp', 'deno', 'dotnet', 'echo', 'env',
+  'eslint', 'export', 'golangci-lint', 'gradle', 'head', 'java', 'javac', 'jest', 'ls', 'make',
+  'mkdir', 'mv', 'mvn', 'ninja', 'node', 'nohup', 'npx', 'perl', 'playwright', 'pnpx',
+  'prettier', 'printf', 'pytest', 'python', 'python3', 'rm', 'ruby', 'rustc', 'sed', 'sh',
+  'sort', 'sudo', 'swift', 'tail', 'time', 'timeout', 'tsc', 'tsx', 'turbo', 'vite', 'vitest',
+  'wc', 'wrangler'
+]);
+
+// Commands that run other text, so their own name says nothing about whether a
+// rerun could differ.
+const OPAQUE_COMMAND_CLASSES = new Set([
+  'bash', 'case', 'do', 'elif', 'else', 'eval', 'for', 'if', 'sh', 'source', 'then', 'until', 'while', 'xargs', 'zsh', '.'
+]);
+
 const SEARCH_TOOL_NAMES = new Set(['Grep', 'Glob']);
 const READ_TOOL_NAMES = new Set(['Read', 'NotebookRead']);
 const MUTATION_TOOL_NAMES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -99,17 +117,182 @@ function isNonEmptyString(value) {
 }
 
 /**
- * Strip environment assignments and one level of command wrappers, matching the
- * semantics already used by `lib/scout-checker.cjs` so both surfaces agree on
- * what "the same command" means.
+ * Split a command into shell words without evaluating it. Quotes, escapes,
+ * substitutions and array literals keep their spaces inside one word, so part
+ * of a quoted value is never mistaken for a command name or an operand. An
+ * unterminated quote runs to the end of the text. Unquoted `;`, `&`, `|` and
+ * newlines are words of their own, marked `separator`; comments are dropped.
+ * This is not a full shell parser (a heredoc inside a substitution can still
+ * end it early), so nothing it returns is stored without a further check.
+ *
+ * @returns {Array<{value: string, start: number, separator: boolean}>} `value`
+ *   has the outer quotes and escapes removed.
+ */
+function shellWords(command) {
+  const words = [];
+  const closers = [];
+  let word = null;
+  const append = (index, text) => {
+    if (!word) word = { value: '', start: index, separator: false };
+    word.value += text;
+  };
+  const flush = () => {
+    if (word) words.push(word);
+    word = null;
+  };
+
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    const next = command[index + 1] || '';
+    const inside = closers[closers.length - 1];
+    const nested = closers.length > 0;
+
+    if (inside === 'ansi') {
+      // `$'...'`: a backslash escapes, including the quote itself.
+      if (char === '\\') {
+        append(index, next);
+        index += 1;
+      } else if (char === "'") {
+        closers.pop();
+      } else {
+        append(index, char);
+      }
+    } else if (inside === "'") {
+      if (char === "'") closers.pop();
+      append(index, char === "'" && closers.length === 0 ? '' : char);
+    } else if (char === '\\') {
+      // A backslash before a newline continues the line.
+      if (next !== '\n') append(index, nested ? char + next : next);
+      index += 1;
+    } else if (char === inside) {
+      closers.pop();
+      append(index, (char === '"' || char === '`') && closers.length === 0 ? '' : char);
+    } else if (char === '$' && (next === '(' || next === '{')) {
+      closers.push(next === '(' ? ')' : '}');
+      append(index, char + next);
+      index += 1;
+    } else if (char === '$' && next === "'" && inside !== '"') {
+      append(index, '');
+      closers.push('ansi');
+      index += 1;
+    } else if (char === '#' && !nested && !word) {
+      const end = command.indexOf('\n', index);
+      index = (end === -1 ? command.length : end) - 1;
+    } else if (char === '`' || (inside !== '"' && (char === '"' || char === "'"))) {
+      append(index, nested ? char : '');
+      closers.push(char);
+    } else if (char === '(' && (inside === ')' || (!nested && command[index - 1] === '='))) {
+      closers.push(')');
+      append(index, char);
+    } else if (!nested && /[\s;&|]/.test(char)) {
+      // `2>&1` and `&>file` are redirections, not command separators.
+      if (char === '&' && (next === '>' || /[<>]/.test(command[index - 1] || ''))) {
+        append(index, char);
+        continue;
+      }
+      flush();
+      if (/[;&|\n]/.test(char)) words.push({ value: char, start: index, separator: true });
+    } else {
+      append(index, char);
+    }
+  }
+  flush();
+  return words;
+}
+
+const ASSIGNMENT_PATTERN = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+// Commands that run another command, with the flags whose value is the next
+// word and the operands that come before the command they run.
+const COMMAND_WRAPPERS = {
+  sudo: { short: 'CDRTUghprtu', long: ['chdir', 'group', 'host', 'prompt', 'role', 'type', 'user'] },
+  env: { short: 'CSu', long: ['chdir', 'split-string', 'unset'] },
+  nice: { short: 'n', long: ['adjustment'] },
+  nohup: { short: '', long: [] },
+  time: { short: 'fo', long: ['format', 'output'] },
+  timeout: { short: 'ks', long: ['kill-after', 'signal'], operands: 1 }
+};
+
+// Index of the word after a wrapper's own flags and operands.
+function skipWrapperArguments(words, start, wrapper) {
+  let index = start;
+  while (index < words.length && words[index].value.startsWith('-')) {
+    const token = words[index].value;
+    index += 1;
+    if (token === '--') break;
+    if (token.startsWith('--')) {
+      if (wrapper.long.includes(token.slice(2))) index += 1;
+    } else {
+      // Only a value flag that ends its cluster takes the next word: in
+      // `-uroot` the value is attached.
+      const at = [...token.slice(1)].findIndex(letter => wrapper.short.includes(letter));
+      if (at !== -1 && at === token.length - 2) index += 1;
+    }
+  }
+  return index + (wrapper.operands || 0);
+}
+
+/**
+ * Find the command behind environment assignments and wrappers.
+ *
+ * @returns {{stripped: string, guarded: boolean}} `guarded` is set when an
+ *   assignment or a wrapper flag preceded the command, where a mis-split value
+ *   could stand in the command position.
+ */
+function parseCommand(command) {
+  const nothing = { stripped: '', guarded: false };
+  if (!isNonEmptyString(command)) return nothing;
+  const trimmed = command.trim();
+  const words = shellWords(trimmed);
+  let index = 0;
+  let guarded = false;
+  // A wrapper takes `NAME=value` however it was quoted; the shell does not.
+  const skipAssignments = unquoted => {
+    while (index < words.length) {
+      const word = words[index];
+      if (!word.separator) {
+        if (!ASSIGNMENT_PATTERN.test(unquoted ? word.value : trimmed.slice(word.start))) break;
+        guarded = true;
+      }
+      index += 1;
+    }
+  };
+  skipAssignments(false);
+  while (index < words.length && Object.hasOwn(COMMAND_WRAPPERS, words[index].value)) {
+    const next = skipWrapperArguments(words, index + 1, COMMAND_WRAPPERS[words[index].value]);
+    const wrapped = words.slice(index + 1, next);
+    const end = words.findIndex((word, at) => at >= next
+      && !(word.separator || ASSIGNMENT_PATTERN.test(word.value)));
+    // A wrapper with nothing left to run is itself the command.
+    if (end === -1 || words.slice(index + 1, end).some(word => word.separator)) break;
+    if (wrapped.length > 0) guarded = true;
+    index = next;
+    skipAssignments(true);
+  }
+  if (index >= words.length) return { stripped: '', guarded };
+  return { stripped: trimmed.slice(words[index].start).trim(), guarded };
+}
+
+/**
+ * Strip environment assignments and command wrappers, matching the intent of
+ * `lib/scout-checker.cjs` so both surfaces agree on what "the same command"
+ * means. A command that only assigns variables strips to nothing.
  */
 function stripCommandPrefix(command) {
-  if (!isNonEmptyString(command)) return '';
-  let stripped = command.trim();
-  stripped = stripped.replace(/^(\w+=\S+\s+)+/, '');
-  stripped = stripped.replace(/^(sudo|env|nice|nohup|time|timeout)\s+/, '');
-  stripped = stripped.replace(/^(\w+=\S+\s+)+/, '');
-  return stripped.trim();
+  return parseCommand(command).stripped;
+}
+
+/**
+ * The name to store for an executable. The whole word has to look like a
+ * program path before its last segment is taken: a slash inside an assignment
+ * or a substitution would otherwise hand part of a value to `basename`. Where a
+ * value could have been mis-split into the command position, only a well-known
+ * name is kept.
+ */
+function executableClass(word, guarded = false) {
+  if (/[=$`(){}<>'"\s]/.test(word || '')) return 'other';
+  const name = path.basename(word || '').replace(/\.(?:exe|cmd|sh)$/i, '');
+  if (!/^[\w.+[\]-]+$/.test(name) || (guarded && !KNOWN_COMMAND_CLASSES.has(name))) return 'other';
+  return name.slice(0, MAX_CLASS_CHARS);
 }
 
 /**
@@ -148,11 +331,10 @@ function relativizeProjectPath(target, cwd) {
  * @returns {{hash: string, class: string, argShape: {flags: number, positionals: number}}|null}
  */
 function commandFingerprint(command) {
-  const stripped = stripCommandPrefix(command);
+  const { stripped, guarded } = parseCommand(command);
   if (stripped === '') return null;
 
-  const tokens = stripped.split(/\s+/).filter(Boolean);
-  const executable = path.basename(tokens[0] || '').replace(/\.(?:exe|cmd|sh)$/i, '');
+  const tokens = shellWords(stripped).map(word => word.value);
   let flags = 0;
   let positionals = 0;
   for (const token of tokens.slice(1)) {
@@ -162,7 +344,7 @@ function commandFingerprint(command) {
 
   return {
     hash: digest(stripped),
-    class: executable.slice(0, MAX_CLASS_CHARS),
+    class: executableClass(tokens[0], guarded),
     argShape: { flags, positionals }
   };
 }
@@ -185,25 +367,42 @@ function errorSignature(text) {
 }
 
 /**
- * Whether a failed command could plausibly succeed on an identical rerun.
+ * Whether a failed command could plausibly succeed on an identical rerun. Every
+ * command in the line is judged, since any of them may be the one that failed,
+ * and one that cannot be read counts as nondeterministic.
  */
 function isNondeterministicCommand(fingerprint, command) {
   if (!fingerprint) return true;
-  if (!NONDETERMINISTIC_COMMAND_CLASSES.has(fingerprint.class)) return false;
+  // A substitution runs a command this does not look into.
+  if (/\$\(|`|[<>]\(/.test(command)) return true;
+
+  const words = shellWords(command);
+  let start = 0;
+  for (let index = 0; index <= words.length; index += 1) {
+    if (index < words.length && !words[index].separator) continue;
+    if (index > start) {
+      const end = index < words.length ? words[index].start : command.length;
+      if (isNondeterministicSegment(command.slice(words[start].start, end))) return true;
+    }
+    start = index + 1;
+  }
+  return false;
+}
+
+function isNondeterministicSegment(segment) {
+  const tokens = shellWords(stripCommandPrefix(segment)).map(word => word.value);
+  if (tokens.length === 0) return false;
+  const name = executableClass(tokens[0]);
+  if (name === 'other' || OPAQUE_COMMAND_CLASSES.has(name)) return true;
+  if (!NONDETERMINISTIC_COMMAND_CLASSES.has(name)) return false;
 
   // For the mixed classes, only the network subcommands are nondeterministic.
-  const networkSubcommands = NETWORK_SUBCOMMANDS_BY_CLASS[fingerprint.class];
-  if (networkSubcommands === null || networkSubcommands === undefined) {
-    // The whole class reaches the network, or it is listed without a breakdown.
-    return true;
-  }
-  const tokens = stripCommandPrefix(command).split(/\s+/).filter(Boolean);
+  const networkSubcommands = NETWORK_SUBCOMMANDS_BY_CLASS[name];
+  // The whole class reaches the network, or it is listed without a breakdown.
+  if (!networkSubcommands) return true;
   const subcommand = (tokens[1] || '').toLowerCase();
-  if (subcommand === '' || subcommand.startsWith('-')) {
-    // A bare `npm`/`git` invocation carries no subcommand to judge; stay safe.
-    return true;
-  }
-  return networkSubcommands.has(subcommand);
+  // A bare `npm`/`git` invocation carries no subcommand to judge; stay safe.
+  return subcommand === '' || subcommand.startsWith('-') || networkSubcommands.has(subcommand);
 }
 
 function isFullSuiteCommand(command) {
@@ -219,6 +418,137 @@ function isDocumentationPath(relativePath) {
   return DOCUMENTATION_EXTENSIONS.has(path.extname(relativePath).toLowerCase());
 }
 
+// Flags whose value may be the next word, per search tool. A missed one would
+// let its value, and so the pattern after it, be read as an operand.
+const GREP_VALUE_FLAGS = {
+  short: 'ABCDdefm',
+  long: ['after-context', 'before-context', 'binary-files', 'context', 'devices', 'directories',
+    'exclude', 'exclude-dir', 'exclude-from', 'file', 'include', 'label', 'max-count', 'regexp']
+};
+const RIPGREP_VALUE_FLAGS = {
+  short: 'ABCEMTdefgjmrt',
+  long: ['after-context', 'before-context', 'color', 'colors', 'context', 'context-separator',
+    'encoding', 'engine', 'file', 'glob', 'iglob', 'ignore-file', 'max-columns', 'max-count',
+    'max-depth', 'max-filesize', 'path-separator', 'pre', 'pre-glob', 'regexp', 'replace',
+    'sort', 'sortr', 'threads', 'type', 'type-add', 'type-clear', 'type-not']
+};
+const AG_VALUE_FLAGS = {
+  short: 'ABCGgm',
+  long: ['after', 'before', 'context', 'depth', 'file-search-regex', 'ignore', 'ignore-dir',
+    'max-count', 'path-to-ignore']
+};
+const FD_VALUE_FLAGS = {
+  short: 'ESdejt',
+  long: ['base-directory', 'changed-before', 'changed-within', 'exclude', 'extension',
+    'ignore-file', 'max-depth', 'max-results', 'min-depth', 'owner', 'search-path', 'size',
+    'threads', 'type']
+};
+// Flags known to take no value. Any flag in neither list may or may not own the
+// next word, so the search root of such a command is treated as unknown.
+const GREP_SWITCHES = {
+  short: 'EFGHILPRTUVZabchilnoqrsvwxz0123456789',
+  long: ['basic-regexp', 'byte-offset', 'color', 'colour', 'count', 'dereference-recursive',
+    'extended-regexp', 'files-with-matches', 'files-without-match', 'fixed-strings',
+    'ignore-case', 'initial-tab', 'invert-match', 'line-buffered', 'line-number', 'line-regexp',
+    'no-filename', 'no-ignore-case', 'no-messages', 'null', 'null-data', 'only-matching',
+    'perl-regexp', 'quiet', 'recursive', 'silent', 'text', 'with-filename', 'word-regexp']
+};
+const RIPGREP_SWITCHES = {
+  short: 'FHILNPSUabchilnopqsuvwxz0.',
+  long: ['case-sensitive', 'column', 'count', 'count-matches', 'files', 'files-with-matches',
+    'files-without-match', 'fixed-strings', 'follow', 'heading', 'hidden', 'ignore-case',
+    'invert-match', 'json', 'line-number', 'line-regexp', 'multiline', 'multiline-dotall',
+    'no-filename', 'no-heading', 'no-ignore', 'no-ignore-vcs', 'no-line-number', 'no-messages',
+    'null', 'only-matching', 'pcre2', 'pretty', 'quiet', 'search-zip', 'smart-case', 'stats',
+    'text', 'trim', 'unrestricted', 'vimgrep', 'with-filename', 'word-regexp']
+};
+const AG_SWITCHES = {
+  short: 'FHLQSUacfilnosuvw0',
+  long: ['case-sensitive', 'column', 'count', 'files-with-matches', 'hidden', 'ignore-case',
+    'invert-match', 'literal', 'nocolor', 'nogroup', 'numbers', 'smart-case', 'word-regexp']
+};
+const FD_SWITCHES = {
+  short: 'FHILagilpqsu0',
+  long: ['absolute-path', 'case-sensitive', 'fixed-strings', 'follow', 'full-path', 'glob',
+    'hidden', 'ignore-case', 'list-details', 'no-ignore']
+};
+const SWITCHES_BY_CLASS = {
+  grep: GREP_SWITCHES,
+  rg: RIPGREP_SWITCHES,
+  ripgrep: RIPGREP_SWITCHES,
+  ag: AG_SWITCHES,
+  ack: AG_SWITCHES,
+  fd: FD_SWITCHES,
+  fdfind: FD_SWITCHES
+};
+const VALUE_FLAGS_BY_CLASS = {
+  grep: GREP_VALUE_FLAGS,
+  rg: RIPGREP_VALUE_FLAGS,
+  ripgrep: RIPGREP_VALUE_FLAGS,
+  ag: AG_VALUE_FLAGS,
+  ack: AG_VALUE_FLAGS,
+  fd: FD_VALUE_FLAGS,
+  fdfind: FD_VALUE_FLAGS
+};
+
+/**
+ * Separate a search command's arguments into operands and what its flags say.
+ */
+function parseSearchArguments(executable, args) {
+  const valueFlags = VALUE_FLAGS_BY_CLASS[executable];
+  const switches = SWITCHES_BY_CLASS[executable];
+  let unknownFlag = false;
+  // `-e`/`-f` name the pattern for the greps; `fd -e` is a file extension.
+  const takesPatternFlag = valueFlags === GREP_VALUE_FLAGS || valueFlags === RIPGREP_VALUE_FLAGS;
+  const operands = [];
+  let patternFlag = false;
+  let recursive = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === '--') {
+      operands.push(...args.slice(index + 1));
+      break;
+    }
+    if (!token.startsWith('-') || token === '-') {
+      operands.push(token);
+    } else if (token.startsWith('--')) {
+      const name = token.slice(2).split('=')[0];
+      if (name === 'recursive' || name === 'dereference-recursive') recursive = true;
+      if (takesPatternFlag && (name === 'regexp' || name === 'file')) patternFlag = true;
+      const takesValue = valueFlags.long.includes(name);
+      if (!takesValue && !switches.long.includes(name)) unknownFlag = true;
+      if (takesValue && !token.includes('=')) index += 1;
+    } else {
+      // A cluster such as `-rnA 3` or `-eTERM`: the first letter that takes a
+      // value owns the rest of the word, or else the next word.
+      for (let at = 1; at < token.length; at += 1) {
+        const letter = token[at];
+        if (letter === 'r' || letter === 'R') recursive = true;
+        if (!valueFlags.short.includes(letter)) {
+          if (!switches.short.includes(letter)) unknownFlag = true;
+          continue;
+        }
+        if (takesPatternFlag && (letter === 'e' || letter === 'f')) patternFlag = true;
+        if (at === token.length - 1) index += 1;
+        break;
+      }
+    }
+  }
+  return { operands, patternFlag, recursive, unknownFlag };
+}
+
+/**
+ * The starting points of a `find` command: the words before its expression.
+ * Everything after that is a test or an action, never a place searched.
+ */
+function findStartingPoint(args) {
+  let index = 0;
+  while (/^-(?:[HLP]|O\d*)$/.test(args[index] || '')) index += 1;
+  const word = args[index];
+  return word && !/^[-(!]/.test(word) ? word : '.';
+}
+
 /**
  * Extract the search pattern and root from a shell search command, shaped for
  * `scout-block/broad-pattern-detector.cjs` so both surfaces classify breadth
@@ -229,37 +559,51 @@ function isDocumentationPath(relativePath) {
 function searchInputFromCommand(command) {
   const stripped = stripCommandPrefix(command);
   if (stripped === '') return null;
-  const tokens = stripped.split(/\s+/).filter(Boolean);
+  // Operands end where this command does: a redirection or the next command
+  // in the line is not something that was searched.
+  const words = shellWords(stripped);
+  const end = words.findIndex(word => word.separator || /^\d*[<>&]/.test(word.value));
+  const tokens = words.slice(0, end === -1 ? words.length : end).map(word => word.value);
   const executable = path.basename(tokens[0] || '');
   if (!SEARCH_COMMAND_CLASSES.has(executable)) return null;
 
-  const operands = [];
-  let explicitRecursive = false;
-  for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token.startsWith('-')) {
-      if (/^-(?:r|R|-recursive|-dereference-recursive)$/.test(token)) explicitRecursive = true;
-      // Combined short flags such as `-rn` still request recursion.
-      else if (/^-[a-zA-Z]+$/.test(token) && /[rR]/.test(token.slice(1))) explicitRecursive = true;
-      // `-e pattern`, `--include=x`, `-name x`: skip a detached value too.
-      if (/^-(?:e|-regexp|-include|-exclude|-glob|-type|-name|-path)$/.test(token)) index += 1;
-      continue;
-    }
-    operands.push(token.replace(/^['"]|['"]$/g, ''));
-  }
-  if (operands.length === 0) return null;
+  const args = tokens.slice(1);
+  if (args.length === 0) return null;
 
-  // `find <root> -name <pattern>` puts the root first; the greps put it last.
-  const isFind = executable === 'find' || executable === 'fd' || executable === 'fdfind';
-  const pattern = isFind ? operands[operands.length - 1] : operands[0];
-  const searchPath = isFind
-    ? operands[0]
-    : (operands.length > 1 ? operands[operands.length - 1] : '.');
+  // `find <root> -name <pattern>` puts the root first. `fd` and the greps take
+  // the pattern first, unless a flag supplied it, and the root last.
+  if (executable === 'find') {
+    const root = findStartingPoint(args);
+    return { searchInput: { pattern: root, path: root }, recursive: true };
+  }
+  const parsed = parseSearchArguments(executable, args);
+  const { operands, patternFlag, recursive: recursiveFlag } = parsed;
+  if (operands.length === 0 && !patternFlag) return null;
+
+  const pattern = patternFlag ? '*' : operands[0];
+  const paths = patternFlag ? operands : operands.slice(1);
+  const searchPath = paths.length > 0 ? paths[paths.length - 1] : '.';
 
   if (!isNonEmptyString(pattern)) return null;
   // `grep` walks a tree only when asked; the others do it by default.
-  const recursive = executable === 'grep' ? explicitRecursive : true;
-  return { searchInput: { pattern, path: searchPath }, recursive };
+  const recursive = executable === 'grep' ? recursiveFlag : true;
+  return { searchInput: { pattern, path: searchPath }, recursive, unknownFlag: parsed.unknownFlag };
+}
+
+/**
+ * The root to store for a shell search. Anything read out of a command line may
+ * be a mis-read pattern or substitution, so only the plain name of something
+ * that exists inside the project is kept as text. A path that is merely absent
+ * or outside the project is kept as a digest, so two roots stay distinct.
+ */
+function storableSearchRoot({ searchInput, unknownFlag }, cwd) {
+  if (unknownFlag || /[$`(<>=\s]/.test(searchInput.path)) return '.';
+  const resolved = relativizeProjectPath(searchInput.path, cwd);
+  if (!resolved) return '.';
+  const absolute = path.resolve(cwd, searchInput.path);
+  if (resolved.path === '.') return '.';
+  if (!resolved.inside) return `external:${digest(absolute)}`;
+  return defaultStatPath(absolute) ? resolved.path : `unresolved:${digest(absolute)}`;
 }
 
 /**
@@ -285,6 +629,26 @@ function classifySearchBreadth({ tool, searchInput, recursive }) {
   return broadPatternDetector.isHighLevelPath(searchInput.path) === true;
 }
 
+// Codex reports file edits as `apply_patch`, with the patch envelope in
+// `command`. Only its header lines name files; the rest is file content.
+const PATCH_HEADER_PATTERN = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/;
+
+function patchTargets(patch, cwd) {
+  if (!isNonEmptyString(patch)) return [];
+  const targets = new Map();
+  for (const line of patch.split(/\r?\n/)) {
+    const header = PATCH_HEADER_PATTERN.exec(line);
+    const resolved = header && relativizeProjectPath(header[1].trimEnd(), cwd);
+    if (!resolved) continue;
+    targets.set(resolved.path, {
+      path: resolved.path,
+      inside: resolved.inside,
+      documentation: isDocumentationPath(resolved.path)
+    });
+  }
+  return [...targets.values()];
+}
+
 function readRange(toolInput) {
   if (!toolInput || typeof toolInput !== 'object') return 'full';
   const offset = Number.isFinite(toolInput.offset) ? toolInput.offset : null;
@@ -307,6 +671,8 @@ function responseText(toolResponse) {
 function responseFailed(toolResponse) {
   if (!toolResponse || typeof toolResponse !== 'object') return false;
   if (toolResponse.is_error === true || toolResponse.isError === true) return true;
+  // agy's only failure signal.
+  if (isNonEmptyString(toolResponse.error)) return true;
   const code = toolResponse.exit_code ?? toolResponse.exitCode ?? toolResponse.code;
   return Number.isFinite(code) && code !== 0;
 }
@@ -314,6 +680,7 @@ function responseFailed(toolResponse) {
 function failureText(toolResponse) {
   if (!toolResponse || typeof toolResponse !== 'object') return '';
   if (isNonEmptyString(toolResponse.stderr)) return toolResponse.stderr;
+  if (isNonEmptyString(toolResponse.error)) return toolResponse.error;
   return responseText(toolResponse);
 }
 
@@ -338,15 +705,32 @@ function normalizeEvent(payload, options = {}) {
   if (event === 'PreCompact') {
     return { version: SCHEMA_VERSION, kind: 'compaction', at: Date.now() };
   }
-  if (event !== 'PostToolUse') return null;
+  // Claude Code and Grok report a failed call on its own event, with the
+  // message in `error` and no `tool_response`.
+  const failureEvent = event === 'PostToolUseFailure';
+  if (event !== 'PostToolUse' && !failureEvent) return null;
+  // An interrupted call says nothing about whether a rerun would fail.
+  if (failureEvent && payload.is_interrupt === true) return null;
 
   const toolName = isNonEmptyString(payload.tool_name) ? payload.tool_name : '';
   if (toolName === '') return null;
 
   const toolInput = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
   const toolResponse = payload.tool_response;
-  const outputBytes = Buffer.byteLength(responseText(toolResponse), 'utf8');
+  const errorText = failureEvent && isNonEmptyString(payload.error) ? payload.error : '';
+  const outputBytes = Buffer.byteLength(failureEvent ? errorText : responseText(toolResponse), 'utf8');
   const at = Date.now();
+
+  // A failed read or edit neither read nor changed anything.
+  if (failureEvent && toolName !== 'Bash') {
+    return { version: SCHEMA_VERSION, kind: 'other', at, outputBytes };
+  }
+
+  if (toolName === 'apply_patch') {
+    const files = patchTargets(toolInput.command, cwd);
+    if (files.length === 0) return { version: SCHEMA_VERSION, kind: 'other', at, outputBytes };
+    return { version: SCHEMA_VERSION, kind: 'mutation', at, files, outputBytes: 0 };
+  }
 
   if (READ_TOOL_NAMES.has(toolName)) {
     const resolved = relativizeProjectPath(toolInput.file_path || toolInput.path || toolInput.notebook_path, cwd);
@@ -411,22 +795,30 @@ function normalizeEvent(payload, options = {}) {
   const fingerprint = commandFingerprint(command);
   if (!fingerprint) return { version: SCHEMA_VERSION, kind: 'other', at, outputBytes };
 
-  const failed = responseFailed(toolResponse);
   const search = searchInputFromCommand(command);
 
   if (search) {
-    const searchRoot = relativizeProjectPath(search.searchInput.path, cwd);
     return {
       version: SCHEMA_VERSION,
       kind: 'search',
       at,
       tool: fingerprint.class,
       recursive: search.recursive,
+      // Judged on the path as written, before it is reduced for storage.
       broad: classifySearchBreadth({ tool: fingerprint.class, ...search }),
-      root: searchRoot ? searchRoot.path : '.',
+      root: storableSearchRoot(search, cwd),
       outputBytes
     };
   }
+
+  // Without a message there is no evidence two failures were the same one.
+  if (failureEvent && errorText === '') return { version: SCHEMA_VERSION, kind: 'other', at, outputBytes };
+  const failed = failureEvent || responseFailed(toolResponse);
+  // The `Exit code N` first line is shared by unrelated failures, so sign the
+  // output that follows it when there is any.
+  const signatureText = failureEvent
+    ? errorText.replace(/^Exit code \d+\r?\n(?=\s*\S)/, '')
+    : failureText(toolResponse);
 
   return {
     version: SCHEMA_VERSION,
@@ -441,7 +833,7 @@ function normalizeEvent(payload, options = {}) {
     // stored code would be a constant on those runtimes and would read as
     // evidence without being any. `is_error` plus the failure signature is what
     // every runtime can actually answer.
-    errorSigHash: failed ? errorSignature(failureText(toolResponse)) : null,
+    errorSigHash: failed ? errorSignature(signatureText) : null,
     nondeterministic: isNondeterministicCommand(fingerprint, command),
     fullSuite: isFullSuiteCommand(command),
     outputBytes
@@ -488,5 +880,6 @@ module.exports = {
   readRange,
   relativizeProjectPath,
   searchInputFromCommand,
+  shellWords,
   stripCommandPrefix
 };
