@@ -19,7 +19,9 @@
     ]
   },
   "scripts": {
-    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
+    "test": "pnpm run test:kit && pnpm run test:roam",
+    "test:kit": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
+    "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-concurrency=3 \"hosts/roam/guards/test/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json && tsc -p tsconfig.roam.json"
   },
   "peerDependencies": {
