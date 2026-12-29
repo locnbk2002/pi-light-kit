@@ -21,10 +21,18 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "typebox": "*",
+    "@earendil-works/pi-roam": "~1.12.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-roam": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@earendil-works/chord": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-roam": "1.12.0",
     "@types/node": "^24.0.0",
     "tsx": "^4.20.0",
     "typebox": "1.3.27",
