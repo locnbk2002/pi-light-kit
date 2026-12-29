@@ -26,7 +26,7 @@ const isWithin = (path: string, folder: string) => {
 };
 
 /** `path` with its links followed, also when its last parts do not exist yet; `undefined` for a link that leads nowhere. */
-async function realPlace(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
+export async function realPlace(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
   const missing: string[] = [];
   for (let at = path; ; ) {
     const real = await env.canonicalPath(at, context);
