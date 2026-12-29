@@ -98,7 +98,7 @@ test('both hosts treat every case alike, apart from the listed differences', asy
       if (expected === 'allow') assert.equal(here.remarks.length > 0, remark === true, here.remarks.join());
       if (roam === undefined) return assert.deepEqual(there, here);
       if (roam === 'ask') {
-        assert.equal(there.verdict, 'ask');
+        assert.equal(there.verdict, 'ask', there.reason);
         assert.match(here.reason, /^NOTE: [\s\S]*PRIVACY BLOCK: Sensitive file/);
       } else assert.notEqual(there.verdict, 'allow');
     });

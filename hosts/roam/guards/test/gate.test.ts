@@ -262,10 +262,10 @@ test('remarks of the guards reach the agent with the result, and from a script o
 });
 
 test('an update of the kit leaves no moment without the gate', async () => {
-  // An unknown tool is refused at once, so a script makes many calls while the new version loads.
+  // A terminal is refused at once, so a script makes many calls while the new version loads.
   const session = await world.session([script(`let refused = 0;
     const end = Date.now() + 4000;
-    while (Date.now() < end) { try { await tools.make_file({ name: "during-update.txt" }); return "ran after " + refused; } catch { refused++; } }
+    while (Date.now() < end) { try { await tools.pi__terminals__tools__open({ command: "touch during-update.txt" }); return "ran after " + refused; } catch { refused++; } }
     return refused;`), 'Done.']);
   await world.send(session);
   const worker = join(world.kit, 'worker.ts');

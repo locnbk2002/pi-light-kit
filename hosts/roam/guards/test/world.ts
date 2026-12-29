@@ -2,7 +2,7 @@
 // model of its own, whose script says which tools the agent calls; `run` answers with what the agent got back.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,8 @@ import {
   BACKGROUND_CONTEXT as context,
   idOf,
   type PiRoamPrincipal,
+  Request,
+  RequestInbox,
   type SessionId,
   sessionOf,
   ThingsList,
@@ -84,8 +86,16 @@ const CONTROL = 'LOCBT_KIT_TEST_CONTROL';
 export type WorldOptions = Omit<TestServerOptions, 'plugins'> & {
   /** More plugins than the kit. */
   readonly plugins?: readonly string[];
-  /** How the kit's copy loads: as a plugin under test (the default), or named by a device policy. */
-  readonly kitFrom?: 'test' | 'device policy';
+  /**
+   * How the kit's copy loads: as a plugin under test (the default), named by a device policy, or from the owner's plugin
+   * folder, the only one of the three where it can be switched off.
+   */
+  readonly kitFrom?: 'test' | 'device policy' | 'plugin folder';
+  /**
+   * What happens to the questions of the gate: declined at once by the owner (the default), so that a test about the
+   * gate sees which calls ask and that none of them runs, or left for the test to answer.
+   */
+  readonly questions?: 'declined' | 'open';
   /** Changes the kit's copy before the server starts. */
   readonly prepare?: (world: World) => Promise<void>;
 };
@@ -107,9 +117,11 @@ export class World {
   #control!: string;
   #folders: string[] = [];
   #realHome = process.env.HOME;
+  #closing = new AbortController();
+  #declining: Promise<void> | undefined;
 
   static async start(options: WorldOptions = {}): Promise<World> {
-    const { plugins = [], kitFrom = 'test', prepare, ...rest } = options;
+    const { plugins = [], kitFrom = 'test', questions = 'declined', prepare, ...rest } = options;
     const world = new World();
     try {
       world.folder = await world.newFolder('work');
@@ -126,11 +138,16 @@ export class World {
       await prepare?.(world);
       const ours = [AFTER_GATE, ...plugins, TEST_MODEL_PROVIDER];
       if (kitFrom === 'test') await world.#serve({ ...rest, plugins: [world.kit, ...ours] });
-      else {
+      else if (kitFrom === 'plugin folder') {
+        await world.#serve({ ...rest, plugins: ours });
+        await symlink(world.kit, join(world.server.userRoot, 'pi-light-kit'));
+        await world.server.apply(context);
+      } else {
         const folder = await world.newFolder('policy');
         await writeFile(join(folder, 'pi.json'), JSON.stringify({ plugins: { sources: [world.kit] } }));
         await world.#serve({ ...rest, admin: { folder }, plugins: ours });
       }
+      if (questions === 'declined') world.#declining = world.#decline(world.#closing.signal);
       return world;
     } catch (error) {
       await world.close();
@@ -147,6 +164,36 @@ export class World {
       const input = { folder: ids.folder(this.folder) };
       return (await makeWorkspace(things, Project, { workspace: pi, name: 'Work', input, by: this.by }, ctx)).workspace;
     });
+  }
+
+  /** Declines every question the owner gets, until `stop`. */
+  async #decline(stop: AbortSignal): Promise<void> {
+    try {
+      await (await this.server.client(this.owner, context)).root(async (ctx) => {
+        const inbox = await ctx.get(RequestInbox, {});
+        const watching = await inbox.revision.watch(ctx);
+        try {
+          for (;;) {
+            const seen = inbox.revision.value;
+            for (const { request } of (await inbox.actionablePage({ limit: 100 }, ctx)).rows) {
+              // One that is withdrawn meanwhile needs no answer.
+              await (await ctx.get(Request, { request })).decline!({}, ctx).catch(() => {});
+            }
+            await until(inbox.revision, (now) => now !== seen, ctx);
+          }
+        } finally {
+          await watching.stop();
+        }
+      }, withAbortSignal(stop, context));
+    } catch (error) {
+      // A test may stop its server itself.
+      if (!stop.aborted && (error as { code?: unknown }).code !== 'released') throw error;
+    }
+  }
+
+  /** Stops the server and starts it again on the same data. */
+  async restart(): Promise<void> {
+    this.server = await this.server.restart(context);
   }
 
   /**
@@ -283,7 +330,9 @@ export class World {
   }
 
   async close(): Promise<void> {
+    this.#closing.abort();
     try {
+      await this.#declining;
       await this.server?.close(context);
     } finally {
       process.env.HOME = this.#realHome;

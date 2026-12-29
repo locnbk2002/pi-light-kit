@@ -25,8 +25,14 @@ export default defineFacet((host) => {
     const hold = async (conversation: ConversationId, folder: string, context: Context) => {
       writeFileSync(`${control}.holding`, '');
       const where = async () => (await harness.value?.location(conversationKey(conversation), context))?.folder;
-      while ((await where()) !== folder) await new Promise((resolve) => setTimeout(resolve, 20));
-      rmSync(`${control}.holding`);
+      try {
+        while ((await where()) !== folder) {
+          context.abortSignal?.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally {
+        rmSync(`${control}.holding`);
+      }
     };
     self.contribute(HarnessPlugins, [
       defineExtension({

@@ -4,12 +4,14 @@ import { contribute, defineFacet } from '@earendil-works/pi-roam/v1';
 import { WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { MachineProcesses } from '@earendil-works/pi-roam/v1/worker/environments';
 import { HarnessPlugins, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
-import { noApprovals } from './hosts/roam/guards/approvals.ts';
+import { refusal, serveWaitingCalls } from './hosts/roam/approvals/worker-part.ts';
+import { askPeople } from './hosts/roam/guards/approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
 import { kitPlugin } from './plugin.ts';
 
 export default defineFacet((host) => {
+  serveWaitingCalls(host);
   contribute(host, kitPlugin.id('gate'), (self) => {
     const processes = self.registry(MachineProcesses);
     const harness = self.registry(SessionHarness);
@@ -21,7 +23,8 @@ export default defineFacet((host) => {
         harness: () => harness.value,
         startProcess: (env, options, context) => processes.value.start(env, options, context),
         own: ownInstallation(),
-        approvals: noApprovals,
+        approvals: askPeople(session),
+        refusal: (context) => refusal(session, context),
       }),
     ]);
   });

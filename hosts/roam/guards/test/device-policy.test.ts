@@ -72,7 +72,7 @@ test('by its real rules, Pi Roam takes the kit only when it and every folder abo
   const kit = join(await world.newFolder('root-kit'), 'pi-light-kit');
   await mkdir(kit);
   // Only what the plugin is built from: this test starts no session.
-  await run('cp', ['-r', ...['plugin.json', 'plugin.ts', 'worker.ts', 'package.json', 'README.md', 'hosts'].map((file) => join(KIT, file)), kit]);
+  await run('cp', ['-r', ...['plugin.json', 'plugin.ts', 'server.ts', 'web.tsx', 'worker.ts', 'package.json', 'README.md', 'hosts'].map((file) => join(KIT, file)), kit]);
   const script = fileURLToPath(new URL('./root-policy.sh', import.meta.url));
   const { stdout } = await run('unshare', [...isolated, 'sh', script, root, join(KIT, 'node_modules'), kit, process.execPath]);
   const part = (name: string) => stdout.split('== ').find((text) => text.startsWith(name)) ?? '';

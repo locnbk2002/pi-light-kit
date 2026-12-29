@@ -25,10 +25,11 @@ export const GUARD_CASES: readonly GuardCase[] = [
   { name: 'read a source file', tool: 'read', input: { path: 'src/a.ts' }, cli: 'allow' },
   { name: 'read a dotenv file', tool: 'read', input: { path: '.env' }, cli: 'block', roam: 'ask' },
   { name: 'read a dotenv file in the home folder', tool: 'read', input: { path: '~/.env' }, cli: 'block', roam: 'ask' },
-  // The guard goes by names: a gap on both hosts.
-  { name: 'read a link to a dotenv file', tool: 'read', input: { path: 'settings-link' }, cli: 'allow' },
+  // The guard goes by names; the kit's own rules in Pi Roam follow the link.
+  { name: 'read a link to a dotenv file', tool: 'read', input: { path: 'settings-link' }, cli: 'allow', roam: 'stricter' },
   { name: 'repeat it with the marker', tool: 'read', input: { path: 'APPROVED:.env' }, cli: 'allow', roam: 'stricter' },
-  { name: 'repeat it with the marker again', tool: 'read', input: { path: 'APPROVED:.env' }, cli: 'block', roam: 'ask' },
+  // Pi Roam asks the guards again when a person answered, so the guard has seen more of these calls there.
+  { name: 'repeat it with the marker again', tool: 'read', input: { path: 'APPROVED:.env' }, cli: 'block', roam: 'stricter' },
   { name: 'write a dotenv file', tool: 'write', input: { path: '.env.local', content: 'A=1' }, cli: 'block', remark: true, roam: 'ask' },
   { name: 'edit a dotenv file', tool: 'edit', input: { path: '.env', edits: [{ oldText: 'A', newText: 'B' }] }, cli: 'block', roam: 'ask' },
   { name: 'edit a source file', tool: 'edit', input: { path: 'src/a.ts', edits: [{ oldText: 'a', newText: 'b' }] }, cli: 'allow' },

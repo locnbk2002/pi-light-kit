@@ -14,11 +14,13 @@ import {
   type ToolExecutionResult, type ToolHookCall, ToolTask, type Wrap,
 } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
-import type { Approvals, HookAnswer } from './approvals.ts';
+import type { Approvals, HookAnswer, Question } from './approvals.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
 import { findInstallation, type Installation } from './installation.ts';
 import { settingsCommand, settingsFile } from './roam-settings.ts';
+import { checkRules } from './rules/check.ts';
+import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
 import { GUARDED_TOOLS, type GuardedTool, toolRule } from './tool-rules.ts';
 
 export type GateOptions = {
@@ -31,6 +33,8 @@ export type GateOptions = {
   /** Node and the kit on the machine of this worker. */
   readonly own: Pick<Installation, 'node' | 'kit'>;
   readonly approvals: Approvals;
+  /** Why every call is refused now; `undefined` when none is. */
+  readonly refusal: (context: Context) => Promise<string | undefined>;
   readonly limits?: Limits;
 };
 
@@ -60,11 +64,11 @@ export function gateExtension(options: GateOptions): Extension {
 
   /** Asks the approvals: the only way past an "ask". */
   const ask = async (
-    question: { readonly call: ToolHookCall; readonly arguments: JsonObject; readonly location?: Location; readonly reasons: readonly string[] },
+    question: Omit<Question, 'location'> & { readonly location?: Location },
     api: HookApi,
     context: Context,
   ): Promise<HookAnswer> => {
-    const decision = await options.approvals({ location: undefined, ...question }, api, context);
+    const decision = await options.approvals.decide({ location: undefined, ...question }, api, context);
     switch (decision.kind) {
       case 'run': return undefined;
       case 'block': return { block: decision.reason };
@@ -93,10 +97,21 @@ export function gateExtension(options: GateOptions): Extension {
     if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
     const args = (outcome.arguments ?? given) as JsonObject;
     const reasons = outcome.verdict === 'ask' ? [outcome.reason] : [];
+    const risks: string[] = outcome.verdict === 'ask' ? [RISKS.credentials] : [];
     const settings = await settingsFinding(tool, args, env, at, context);
-    if (settings !== undefined) reasons.push(`it ${settings}`);
+    if (settings !== undefined) {
+      reasons.push(`it ${settings}`);
+      risks.push(RISKS.settings);
+    }
+    const path = tool === 'bash' ? undefined : await fullPath(String(args.path), env, context);
+    const ruled = await checkRules({ tool, arguments: args, path, env, at }, context);
+    if (ruled.verdict === 'deny') return { block: `${tool} did not run: ${ruled.reasons.join('; and ')}. No approval opens this. Do not try another way.` };
+    // The privacy guard's own question names the file already.
+    reasons.push(...ruled.reasons.filter((reason) => outcome.verdict !== 'ask' || reason !== DOTENV));
+    risks.push(...ruled.risks);
     if (reasons.length > 0) {
-      const decision = await ask({ call, arguments: args, location, reasons }, api, context);
+      const question = { call, arguments: args, location, reasons, risks: [...new Set(risks)], ...(path === undefined ? {} : { path }) };
+      const decision = await ask(question, api, context);
       if (decision !== undefined) return decision;
     }
     warn(api.taskId, outcome.warnings);
@@ -111,17 +126,20 @@ export function gateExtension(options: GateOptions): Extension {
         // Whatever this throws blocks the call, by Pi Roam's own rule; a stop ends it.
         beforeTool: async (call, api, context) => {
           permits.delete(api.taskId);
+          const refused = await options.refusal(context);
+          if (refused !== undefined) return { block: `${call.name} did not run: every call is refused at the moment, because ${refused}. Stop here and tell the person.` };
           const rule = toolRule(call.name);
           switch (rule.kind) {
             case 'allow': return undefined;
             case 'refuse': return { block: `${call.name} is switched off for agents: ${rule.why}.` };
-            case 'ask': return ask({ call, arguments: call.arguments as JsonObject, reasons: [rule.why] }, api, context);
+            case 'ask': return ask({ call, arguments: call.arguments as JsonObject, reasons: [rule.why], risks: toolRisks(call.name) }, api, context);
             case 'guard': return guard(call.name as GuardedTool, call, api, context);
           }
         },
         // Runs for every result, also a blocked, stopped or failed call's.
-        afterTool: (call, result, api) => {
+        afterTool: async (call, result, api, context) => {
           permits.delete(api.taskId);
+          await options.approvals.ended(api, context);
           const texts = warnings.get(api.taskId);
           warnings.delete(api.taskId);
           if (texts === undefined) return undefined;
