@@ -169,10 +169,9 @@ export const CURL_HOSTS = [
   'context7.com', 'archlinux.org', 'wiki.archlinux.org', 'aur.archlinux.org',
 ] as const;
 /** Options that send a request somewhere else than its address says, or read more options from a file. */
-export const CURL_DETOURS = ['--resolve', '--connect-to', '--proxy*', '--preproxy', '-x', '--config', '-K'] as const;
+export const CURL_DETOURS = ['--resolve', '--connect-to', '--proxy*', '--preproxy', '-x', '--config', '-K', '--unix-socket', '--abstract-unix-socket'] as const;
 /** `wget`: this machine only, and only with a port. */
 export const WGET_HOSTS = ['localhost', '127.0.0.1'] as const;
-
 
 /**
  * Programs that never write, whatever their arguments are: only they may name a file outside the working folder without

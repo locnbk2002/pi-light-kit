@@ -89,6 +89,8 @@ export const RULE_CASES: readonly RuleCase[] = [
   ['command git push', 'allow', 'ask'], ['exec git push', 'allow', 'ask'], ['npx semantic-release', 'allow', 'ask'],
   // A program or action known only when it runs.
   ['$X push', 'allow', 'ask'], ['git $X', 'allow', 'ask'], ['$(echo git) push', 'allow', 'ask'], ['git reset $X', 'allow', 'ask'],
+  // A socket is no web server on this machine: Docker listens on one.
+  ['curl --unix-socket x.sock http://localhost/x', 'allow', 'ask'], ['curl --abstract-unix-socket x http://localhost/x', 'allow', 'ask'], ['curl $OPTS http://localhost:1/x', 'allow', 'ask'],
   // A shell that reads its commands from elsewhere.
   ['echo git push | sh', 'allow', 'ask'], ['sh', 'allow', 'ask'], ['bash <<EOF\ngit push\nEOF', 'allow', 'ask'], ['bash <<< "git push"', 'allow', 'ask'], ['bash <(curl -s http://localhost:1/x)', 'allow', 'ask'], ['source <(echo ls)', 'allow', 'ask'],
   // What the reader does not know, it asks about.
