@@ -4,6 +4,7 @@
 // Files are looked up on the machine of the call with links followed, so a link with a harmless name leads to no other
 // answer. Rules prevent accidents; they are no sandbox: a program that builds a path or a command by itself gets past.
 
+import { posix } from 'node:path';
 import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import type { Installation } from '../installation.ts';
@@ -25,15 +26,15 @@ type Call = {
   readonly at: Installation;
 };
 
-/** More words than this are too many to look up; a person decides then. */
-const MAX_TOUCHES = 1_000;
+/** More files than this are more than a person can follow: the owner decides. All of them are looked up even so. */
+const MAX_FILES = 1_000;
+const AT_ONCE = 16;
 const MAX_NAMED = 3;
 
 export async function checkRules({ tool, arguments: args, path, env, at }: Call, context: Context): Promise<Ruled> {
   const { findings, touches } = tool === 'bash'
     ? checkCommand(String(args.command), env.cwd, at.home)
-    : { findings: [], touches: [{ path: path!, writes: tool !== 'read', sure: true, contents: true }] };
-  if (touches.length > MAX_TOUCHES) return ruled([...findings, { verdict: 'ask', reason: 'names too many files to check' }]);
+    : { findings: [], touches: [{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }] };
   return ruled([...findings, ...(await fileFindings(touches, env, at, context))]);
 }
 
@@ -48,40 +49,65 @@ function ruled(findings: readonly Finding[]): Ruled {
 }
 
 async function fileFindings(touches: readonly Touch[], env: ExecutionEnv, at: Installation, context: Context): Promise<readonly Finding[]> {
-  const findings: Finding[] = [];
-  const outside = new Set<string>();
   const cwd = env.cwd.replace(/(.)\/+$/, '$1');
   const own = [cwd, (await realPlace(env, cwd, context)) ?? cwd, ...OPEN_FOLDERS];
   const mayWrite = (path: string) => DEVICES.has(path) || path.startsWith('/dev/fd/') || own.some((folder) => isWithin(path, folder));
 
   const seen = new Map<string, Touch>();
   for (const touch of touches) {
-    const known = seen.get(touch.path);
+    const known = seen.get(touch.named);
     const either = (name: 'writes' | 'sure' | 'contents') => touch[name] || known?.[name] === true;
-    seen.set(touch.path, { path: touch.path, writes: either('writes'), sure: either('sure'), contents: either('contents') });
+    seen.set(touch.named, { path: touch.path, named: touch.named, writes: either('writes'), sure: either('sure'), contents: either('contents') });
   }
-  await Promise.all([...seen.values()].map(async ({ path, writes, sure, contents }) => {
+  const looked = await inTurn([...seen.values()], async ({ path, named, writes, sure, contents }) => {
     // A pattern is judged by the folder it stands in, and by what it could match.
     const pattern = /[*?[]/.test(path);
     const place = pattern ? path.slice(0, path.slice(0, path.search(/[*?[]/)).lastIndexOf('/')) || '/' : path;
     let real: string | undefined;
-    if (sure) real = (await realPlace(env, place, context)) ?? undefined;
+    if (sure) real = pattern ? await realPlace(env, place, context) : await followed(env, named, context);
     else {
       const found = await env.canonicalPath(place, context);
-      if (!found.ok) return;
+      if (!found.ok) return { findings: [] };
       real = found.value;
     }
-    // A link that leads nowhere yet may lead anywhere.
-    if (writes && (!mayWrite(place) || real === undefined || !mayWrite(real))) outside.add(path);
     const names = pattern ? [path, `${real ?? place}${path.slice(place.length)}`] : [path, real ?? path];
-    findings.push(...names.flatMap((name) => secretFinding(name, at.home, pattern, contents)));
-  }));
-  if (outside.size > 0) {
-    const named = [...outside].slice(0, MAX_NAMED).join(', ');
-    const more = outside.size > MAX_NAMED ? ` and ${outside.size - MAX_NAMED} more` : '';
-    findings.push({ verdict: 'ask', reason: `can write to ${named}${more}, outside the folder it works in` });
+    const findings = names.flatMap((name) => secretFinding(name, at.home, pattern, contents));
+    // A link that leads nowhere yet may lead anywhere.
+    if (!writes || (mayWrite(place) && real !== undefined && mayWrite(real))) return { findings };
+    return { findings, outside: real === undefined ? `${path} (a link that leads nowhere yet)` : real === place ? path : `${path} (in truth ${real}${path.slice(place.length)})` };
+  });
+  const findings = looked.flatMap((each) => each.findings);
+  const outside = [...new Set(looked.flatMap((each) => each.outside ?? []))];
+  if (outside.length > 0) {
+    const more = outside.length > MAX_NAMED ? ` and ${outside.length - MAX_NAMED} more` : '';
+    findings.push({ verdict: 'ask', reason: `can write to ${outside.slice(0, MAX_NAMED).join(', ')}${more}, outside the folder it works in` });
   }
+  if (seen.size > MAX_FILES) findings.push({ verdict: 'ask', reason: 'names more files than a person can check', risk: 'unknown' });
   return findings;
+}
+
+/** Where `path` leads, links followed: also a link before a `..`, which then leaves the folder the link leads to. */
+async function followed(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
+  for (let left = path; ;) {
+    const up = /[^/]\/+\.\.(?=\/|$)/.exec(left);
+    if (up === null) return realPlace(env, posix.normalize(left), context);
+    const real = await realPlace(env, posix.normalize(left.slice(0, up.index + 1)), context);
+    if (real === undefined) return undefined;
+    left = posix.join(real, '..') + left.slice(up.index + up[0].length);
+  }
+}
+
+/** `each` for all `items`, a few at a time, with the answers in the order of the items. */
+async function inTurn<T, R>(items: readonly T[], each: (item: T) => Promise<R>): Promise<readonly R[]> {
+  const answers = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      answers[index] = await each(items[index]!);
+    }
+  }));
+  return answers;
 }
 
 const fold = (path: string) => path.normalize('NFC').toLowerCase();

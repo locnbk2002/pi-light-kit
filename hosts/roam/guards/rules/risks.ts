@@ -19,6 +19,7 @@ export const RISKS = {
   access: 'changes who can reach what',
   credentials: 'reads or changes something secret',
   root: "runs with an administrator's rights",
+  machine: 'installs programs for the whole machine',
   unknown: 'nobody has reviewed this tool, or nobody can tell what this command does',
 } as const;
 export type Risk = keyof typeof RISKS;

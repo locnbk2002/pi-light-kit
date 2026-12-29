@@ -110,4 +110,28 @@ export const RULE_CASES: readonly RuleCase[] = [
   ['ssh build-host ls', 'allow', 'ask'], ['ssh build-host cat notes.txt', 'allow', 'ask'], ['ssh build-host uptime', 'allow', 'ask'],
   // The CLI asks for every checkout with `--git-dir`; here it is judged like any other.
   ['git --git-dir=x checkout topic', 'ask', 'allow'],
+  // Only `bash -n` is known to run nothing; the CLI has no such rule for the others either.
+  ['sh -n script.sh', 'ask'], ['zsh -n script.sh', 'ask'], ['bash -n -c "ls"', 'ask'],
+  // Git with options before its command, whatever they are.
+  ['git -P push', 'allow', 'ask'], ['git --bare push', 'allow', 'ask'], ['git --work-tree=sub --git-dir sub/.git push', 'allow', 'ask'], ['git --namespace x push', 'allow', 'ask'],
+  ['git -c core.pager=cat -C sub push', 'allow', 'ask'], ['git --exec-path=./x status', 'allow', 'ask'], ['git --no-pager log', 'allow'], ['git -c color.ui=always diff', 'allow'],
+  ['git clone "ext::sh -c x"', 'allow', 'ask'], ['git fetch --upload-pack=./x origin', 'allow', 'ask'],
+  ['git submodule foreach "git push"', 'allow', 'ask'], ['git submodule foreach ls', 'allow'], ['git rebase -x "git push" main', 'allow', 'ask'], ['git rebase --exec "npm test" main', 'allow'],
+  ['git bisect run git push', 'allow', 'ask'],
+  // The commands of `gh` in every place its options may stand.
+  ['gh -R a/b pr merge 3', 'allow', 'ask'], ['gh pr -R a/b merge 3', 'allow', 'ask'], ['gh --repo=a/b release create v1', 'allow', 'ask'], ['gh api -XPOST repos/a/b/issues', 'ask'],
+  ['gh api --method=PATCH repos/a/b', 'ask'], ['gh api --input body.json repos/a/b', 'ask'], ['gh api repos/a/b -ftitle=x', 'ask'],
+  ['gh pr lock 3', 'allow', 'ask'], ['gh issue transfer 3 a/c', 'allow', 'ask'], ['gh label create x', 'allow', 'ask'], ['gh variable set X', 'allow', 'ask'], ['gh extension install a/b', 'allow', 'ask'],
+  ['gh alias set x "pr merge"', 'allow', 'ask'], ['gh repo sync a/b', 'allow', 'ask'], ['gh cache delete x', 'allow', 'ask'], ['gh run view 3 --log', 'allow'], ['gh label list', 'allow'],
+  // Chains and redirections.
+  ['ls;git push', 'ask'], ['ls&&git push', 'ask'], ['ls||git push', 'ask'], ['ls|git push', 'ask'], ['ls&git push', 'ask'], ['! git push', 'ask'], ['>log git push', 'ask'], ['2>&1 git push', 'ask'],
+  ['git push >/dev/null 2>&1 </dev/null', 'ask'], ['ls &>> /opt/x', 'ask'], ['ls >| /opt/x', 'ask'], ['ls 2>/opt/x', 'ask'], ['cat <> /opt/x', 'ask'], ['ls >&2', 'allow'],
+  // Variables before a command. One that names a program to run asks, one that only sets a value does not.
+  ['A=1 B="x y" git push', 'ask'], ['LD_PRELOAD=./x.so ls', 'allow', 'ask'], ['GIT_PAGER=./x git log', 'allow', 'ask'], ['GIT_PAGER=cat git log', 'allow'], ['GIT_EDITOR=true git rebase --continue', 'allow'],
+  ['NODE_OPTIONS="--require ./x.js" npm test', 'allow', 'ask'], ['NODE_OPTIONS=--max-old-space-size=4096 npm test', 'allow'], ['export BASH_ENV=./x; ls', 'allow', 'ask'], ['env LD_PRELOAD=./x ls', 'allow', 'ask'],
+  ['NODE_ENV=test npm test', 'allow'], ['npm_config_global=true npm install x', 'allow', 'ask'],
+  // Installing for the whole machine in other words.
+  ['npm install --location=global x', 'allow', 'ask'], ['npm uninstall -g x', 'allow', 'ask'], ['pnpm install -g x', 'allow', 'ask'], ['bun add -g x', 'allow', 'ask'], ['pipx install x', 'allow', 'ask'],
+  ['uv tool install x', 'allow', 'ask'], ['cargo install x', 'allow', 'ask'], ['go install x@latest', 'allow', 'ask'], ['gem install x', 'allow', 'ask'], ['apt-get install x', 'allow', 'ask'], ['pacman -S x', 'allow', 'ask'],
+  ['pacman -Q', 'allow'], ['python3 -m pip install x', 'allow', 'ask'], ['pnpm add x', 'allow'], ['uv pip install x', 'allow'], ['cargo build', 'allow'],
 ];

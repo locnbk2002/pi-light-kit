@@ -80,7 +80,16 @@ test('what only the owner may allow is told apart, however it is put', async () 
     ['git push', 'push'], ['env A=1 git push', 'push'], ['sh -c "git push"', 'push'], ['echo main | xargs git push', 'push'], ['gh pr merge 3', 'merge'],
     ['gh release create v1', 'release'], ['npm publish', 'publish'], ['kubectl delete pod x', 'deploy'], ['gh auth token', 'credentials'], ['cat .env', 'credentials'],
     ['sudo ls', 'root'], ['gh api -X PUT repos/a/b/pulls/3/merge', 'unknown'], ['ssh build-host git push', 'unknown'], ['$X push', 'unknown'],
-    ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined], ['npm install -g x', undefined],
+    ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined],
+    // For the whole machine, or only for this project.
+    ['npm install -g x', 'machine'], ['pnpm add --global x', 'machine'], ['yarn global add x', 'machine'], ['brew install x', 'machine'], ['pip install x', 'machine'],
+    ['pip install --user x', 'machine'], ['python3 -m pip install x', 'machine'], ['.venv/bin/pip install x', undefined], ['. .venv/bin/activate && pip install x', undefined], ['pip install -t lib x', undefined],
+    // Nobody can read these for sure.
+    ['case $x in a) ls;; esac', 'unknown'], ['echo "unfinished', 'unknown'], ['cd $DIR && ls', 'unknown'], ['rm -rf $DIR', 'unknown'], ['git -C $DIR status', 'unknown'],
+    // Another program through a variable.
+    ['GIT_SSH_COMMAND=./x git fetch', 'unknown'], ['LD_PRELOAD=./x.so ls', 'unknown'], ['env BASH_ENV=./x bash script.sh', 'unknown'], ['export GIT_EDITOR=./x', 'unknown'],
+    // A text that can be read is judged by what it says.
+    ['sh -c "ls"', undefined], ['eval ls', undefined],
   ];
   for (const [command, risk] of cases) {
     const { verdict, risks } = await inRoam([command, 'ask']);
@@ -88,6 +97,76 @@ test('what only the owner may allow is told apart, however it is put', async () 
     if (risk === undefined) assert.deepEqual(risks, [], command);
     else assert.ok(risks.includes(RISKS[risk]), `${command}: ${risks.join()}`);
   }
+});
+
+/** What a command touches from /work/project, far from the folders where everybody may write. */
+const written = (command: string) => checkCommand(command, '/work/project', '/home/u').touches.filter(({ writes }) => writes).map(({ path }) => path);
+const asksAs = (command: string) => checkCommand(command, '/work/project', '/home/u').findings;
+
+test('a file is judged from every folder the command may be in by then', () => {
+  const both = ['/other/f', '/work/other/f'];
+  const cases: readonly (readonly [command: string, paths: readonly string[]])[] = [
+    // The change of folder may not happen, or happens somewhere else.
+    ['false && cd /tmp; echo x > ../other/f', both], ['cd /tmp & echo x > ../other/f', ['/work/other/f']], ['true || cd /tmp; echo x > ../other/f', both],
+    ['if [ -d x ]; then cd /tmp; fi; echo x > ../other/f', both], ['while read x; do cd /tmp; done; echo x > ../other/f', both], ['for i in 1 2; do echo x > ../other/f; cd /tmp; done', both],
+    ['(cd /tmp); echo x > ../other/f', ['/work/other/f']], ['x=$(cd /tmp); echo x > ../other/f', ['/work/other/f']], ['{ cd /tmp; } & echo x > ../other/f', ['/work/other/f']],
+    ['cd /tmp; echo x > ../other/f', both], ['cd /tmp\necho x > ../other/f', both], ['sh -c "cd /tmp"; echo x > ../other/f', ['/work/other/f']],
+    ['f() { cd /tmp; }; echo x > ../other/f', ['/work/other/f']], ['cd /tmp; cd -; echo x > ../other/f', both], ['pushd /tmp; popd; echo x > ../other/f', both],
+    // It happened for sure.
+    ['cd /tmp && echo x > ../other/f', ['/other/f']], ['cd /tmp || exit 1; echo x > ../other/f', ['/other/f']], ['f() { cd /tmp; }; f && echo x > ../other/f', ['/other/f']],
+    ['cd sub && echo x > ../other/f', ['/work/project/other/f']], ['{ cd /tmp && ls; } && echo x > ../other/f', ['/other/f']],
+  ];
+  for (const [command, paths] of cases) {
+    const found = written(command).filter((path) => path.endsWith('/other/f'));
+    for (const path of paths) assert.ok(found.includes(path), `${command}: ${path} is not among ${found.join()}`);
+    if (paths.length === 1) assert.deepEqual([...new Set(found)], paths, command);
+  }
+  // A pipe's last part may run in the shell itself.
+  for (const command of ['cd /tmp | true; echo x > ../other/f', 'ls | cd /tmp; echo x > ../other/f', 'if true; then cd /tmp; else echo x > ../other/f; fi']) {
+    assert.ok(written(command).includes('/work/other/f'), command);
+  }
+});
+
+test('a folder that changes again and again, or in too many ways, is for the owner', () => {
+  for (const command of ['while true; do cd sub; rm x; done', `${Array.from({ length: 40 }, (_, index) => `cd d${index}`).join('; ')}; rm x`]) {
+    assert.ok(asksAs(command).some(({ risk, reason }) => risk === 'unknown' && /folder/.test(reason)), command);
+  }
+});
+
+test('an option that names a folder counts like a change to it', () => {
+  const cases: readonly (readonly [command: string, path: string])[] = [
+    ['git -C sub -C ../.. checkout -- a/f', '/work/a/f'], ['git -C /srv/repo checkout -- a/f', '/srv/repo/a/f'], ['make -C /srv a/f', '/srv/a/f'], ['make --directory=/srv a/f', '/srv/a/f'], ['make -C/srv a/f', '/srv/a/f'],
+    ['env -C /srv touch a/f', '/srv/a/f'], ['env --chdir=/srv touch a/f', '/srv/a/f'], ['npm --prefix /srv run x -- a/f', '/srv/a/f'], ['npm run x --prefix /srv -- a/f', '/srv/a/f'], ['pnpm --dir /srv x a/f', '/srv/a/f'],
+    ['yarn --cwd /srv x a/f', '/srv/a/f'], ['cargo -C /srv run a/f', '/srv/a/f'], ['tar -C /srv -xf a/f', '/srv/a/f'], ['sudo -D /srv touch a/f', '/srv/a/f'], ['env -C /srv sh -c "echo > a/f"', '/srv/a/f'],
+  ];
+  for (const [command, path] of cases) assert.ok(written(command).includes(path), `${command}: ${written(command).join()}`);
+});
+
+test('no limit hides what never runs', async () => {
+  const many = Array.from({ length: 1_500 }, (_, index) => `f${index}`).join(' ');
+  const nested = 'env '.repeat(14);
+  const commands: readonly (readonly [command: string, verdict: Verdict])[] = [
+    [`cat ${many}`, 'ask'], [`cat ${many} ~/.ssh/id_ed25519`, 'deny'], [`cat ${many} key-link`, 'deny'],
+    [`${nested}ls`, 'ask'], [`${nested}rm -rf /`, 'deny'], ['case $x in a) ls;; esac; rm -rf /', 'deny'], ['echo "x; rm -rf ~', 'deny'],
+    ['cd / && rm -rf *', 'deny'], ['cd ~; rm -rf ./*', 'deny'], ['cd / && rm -rf .', 'deny'],
+  ];
+  for (const [command, expected] of commands) {
+    const { verdict, risks, reasons } = await inRoam([command, expected]);
+    assert.equal(verdict, expected, `${command.slice(0, 40)}: ${reasons.join('; ')}`);
+    if (expected === 'ask') assert.ok(risks.includes(RISKS.unknown), command.slice(0, 40));
+  }
+});
+
+test('the reasons of a call have one order, however fast its files are looked up', async () => {
+  const command = 'cat .env ~/.gnupg/*; cp a /opt/b /opt/a; git push; curl https://example.com';
+  const env = new NodeExecutionEnv({ cwd: work });
+  const slow = Object.create(env, { canonicalPath: { value: async (path: string, inner: typeof context) => {
+    await new Promise((resolve) => setTimeout(resolve, Math.random() * 20));
+    return env.canonicalPath(path, inner);
+  } } }) as NodeExecutionEnv;
+  const at = { node: '/usr/bin/node', kit: '/opt/kit', home };
+  const runs = await Promise.all(Array.from({ length: 8 }, () => checkRules({ tool: 'bash', arguments: { command }, path: undefined, env: slow, at }, context)));
+  for (const { reasons, risks } of runs) assert.deepEqual([reasons, risks], [runs[0]!.reasons, runs[0]!.risks]);
 });
 
 test('every pattern of the CLI\'s rule file has its counterpart', async () => {

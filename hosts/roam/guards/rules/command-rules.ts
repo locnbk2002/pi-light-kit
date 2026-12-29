@@ -63,16 +63,24 @@ export const COMMAND_RULES: readonly CommandRule[] = [
     'glab mr create', 'glab mr approve', 'glab mr close', 'glab mr note', 'glab mr update', 'glab mr delete',
     'glab issue create', 'glab issue note', 'glab issue close',
   ], { why: PEOPLE }),
-  ...all(['gh pr edit', 'gh pr ready', 'gh pr reopen', 'gh issue edit', 'gh issue delete', 'gh issue reopen', 'gh gist create'], { why: PEOPLE, extra: true }),
+  ...all([
+    'gh pr edit', 'gh pr ready', 'gh pr reopen', 'gh pr lock', 'gh pr unlock', 'gh pr update-branch', 'gh pr revert',
+    'gh issue edit', 'gh issue delete', 'gh issue reopen', 'gh issue lock', 'gh issue unlock', 'gh issue transfer', 'gh issue pin', 'gh issue unpin', 'gh issue develop',
+    'gh label create', 'gh label edit', 'gh label delete', 'gh label clone', 'gh gist create', 'gh gist edit', 'gh gist delete', 'gh gist rename',
+    'gh project create', 'gh project edit', 'gh project delete', 'gh project close', 'gh project copy', 'gh project item-*', 'gh project field-create', 'gh project field-delete',
+    'gh cache delete', 'gh repo fork', 'gh repo sync',
+  ], { why: PEOPLE, extra: true }),
   ...all(['gh repo create', 'gh repo delete', 'glab repo create', 'glab repo delete'], { why: 'makes or deletes a repository', risk: 'access' }),
-  ...all(['gh repo edit', 'gh repo archive', 'gh repo rename', 'gh repo deploy-key', 'gh ssh-key add', 'gh gpg-key add'], { why: 'changes who can reach a repository, or how', risk: 'access', extra: true }),
+  ...all(['gh repo edit', 'gh repo archive', 'gh repo unarchive', 'gh repo rename', 'gh repo deploy-key', 'gh ssh-key add', 'gh ssh-key delete', 'gh gpg-key add', 'gh gpg-key delete'], { why: 'changes who can reach a repository, or how', risk: 'access', extra: true }),
   ...all(['gh release create', 'gh release delete', 'gh release edit', 'gh release upload', 'gh release delete-asset'], { why: RELEASES, risk: 'release' }),
   { run: 'glab release', except: ['list', 'view'], why: RELEASES, risk: 'release' },
+  // What they add runs as a command of `gh` itself.
+  ...all(['gh extension install', 'gh extension upgrade', 'gh extension exec', 'gh alias set', 'gh alias import'], { why: 'gives `gh` another program to run', risk: 'unknown', extra: true }),
   // It can merge, release or change access as well.
   ...all(['gh api', 'glab api'], { with: API_WRITES, why: API, risk: 'unknown' }),
   ...all(['glab ci run', 'glab ci retry', 'glab ci cancel', 'glab ci delete'], { why: 'starts or stops automation, which may deploy', risk: 'deploy' }),
   ...all(['gh workflow run', 'gh workflow enable', 'gh workflow disable', 'gh run rerun', 'gh run cancel', 'gh run delete'], { why: 'starts or stops automation, which may deploy', risk: 'deploy', extra: true }),
-  ...all(['gh secret', 'gh auth login', 'gh auth logout', 'gh auth refresh', 'gh auth token', 'gh auth setup-git', 'glab auth login', 'glab auth logout'], { why: SECRETS, risk: 'credentials', extra: true }),
+  ...all(['gh secret', 'gh auth login', 'gh auth logout', 'gh auth refresh', 'gh auth token', 'gh auth setup-git', 'gh variable set', 'gh variable delete', 'glab auth login', 'glab auth logout'], { why: SECRETS, risk: 'credentials', extra: true }),
 
   // Publishing.
   ...all([
@@ -96,14 +104,22 @@ export const COMMAND_RULES: readonly CommandRule[] = [
 
   // Programs with other rights, or for the whole machine.
   ...all(['sudo', 'doas', 'pkexec', 'su'], { why: "runs with an administrator's rights", risk: 'root' }),
-  ...all(['yay', 'paru'], { except: ['-Q*', '-Ss'], why: INSTALLS }),
-  ...all(['npm i', 'npm install'], { with: ['-g', '--global'], why: INSTALLS }),
-  { run: 'pnpm add', with: ['-g'], why: INSTALLS },
-  { run: 'pnpm add', with: ['--global'], why: INSTALLS, extra: true },
-  { run: 'yarn global add', why: INSTALLS, extra: true },
-  { run: 'pip install', why: INSTALLS },
-  { run: 'pip3 install', why: INSTALLS, extra: true },
-  { run: 'brew', except: ['list', 'ls', 'info', 'search', 'deps', 'uses', 'outdated', '--prefix', '--version', '--cellar', 'config', 'doctor', 'leaves', 'desc', 'home', 'services list', 'services info'], why: INSTALLS },
+  ...all(['yay', 'paru'], { except: ['-Q*', '-Ss'], why: INSTALLS, risk: 'machine' }),
+  ...all(['npm i', 'npm install'], { with: ['-g', '--global'], why: INSTALLS, risk: 'machine' }),
+  { run: 'pnpm add', with: ['-g'], why: INSTALLS, risk: 'machine' },
+  { run: 'pnpm add', with: ['--global'], why: INSTALLS, risk: 'machine', extra: true },
+  ...all(['npm i', 'npm install'], { with: ['--location=global'], why: INSTALLS, risk: 'machine', extra: true }),
+  ...all([
+    'npm add', 'npm ci', 'npm update', 'npm up', 'npm uninstall', 'npm remove', 'npm rm', 'npm link', 'pnpm i', 'pnpm install', 'pnpm update', 'pnpm up', 'pnpm remove', 'pnpm rm', 'pnpm link',
+    'bun add', 'bun install', 'bun remove', 'deno install',
+  ], { with: ['-g', '--global'], why: INSTALLS, risk: 'machine', extra: true }),
+  ...all(['yarn global', 'pipx install', 'pipx upgrade', 'pipx uninstall', 'uv tool install', 'uv tool upgrade', 'uv tool uninstall', 'cargo install', 'cargo uninstall', 'go install', 'gem install', 'gem uninstall', 'gem update'], { why: INSTALLS, risk: 'machine', extra: true }),
+  { run: 'uv pip', with: ['--system', '--break-system-packages'], why: INSTALLS, risk: 'machine', extra: true },
+  ...['apt', 'apt-get', 'dnf', 'yum', 'zypper', 'snap', 'flatpak', 'port', 'apk'].flatMap((name) =>
+    all(['install', 'remove', 'upgrade', 'update', 'add', 'del', 'purge', 'autoremove', 'uninstall'].map((action) => `${name} ${action}`), { why: INSTALLS, risk: 'machine', extra: true })),
+  { run: 'pacman', except: ['-Q*', '-Ss*', '-Si*', '-F*', '-T*', '-V', '--version', '-h', '--help'], why: INSTALLS, risk: 'machine', extra: true },
+  // `pip install` is looked at in check-command.ts: only there it can be told whether it is for one project.
+  { run: 'brew', except: ['list', 'ls', 'info', 'search', 'deps', 'uses', 'outdated', '--prefix', '--version', '--cellar', 'config', 'doctor', 'leaves', 'desc', 'home', 'services list', 'services info'], why: INSTALLS, risk: 'machine' },
   ...all(['reboot', 'poweroff', 'shutdown', 'halt', 'loginctl terminate*', 'loginctl kill*'], { why: POWER }),
   { run: 'systemctl', with: ['*reboot*', '*poweroff*', '*halt*', '*suspend*', '*hibernate*'], why: POWER },
   { run: 'hyprctl dispatch', with: ['*exit*'], why: POWER },
