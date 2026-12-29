@@ -9,5 +9,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["extensions/workflow-routing/**/*.ts", "hosts/**/*.ts"]
+  "include": ["extensions/workflow-routing/**/*.ts", "hosts/**/*.ts"],
+  "exclude": ["hosts/roam/guards"]
 }

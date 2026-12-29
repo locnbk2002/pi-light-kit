@@ -1,0 +1,5 @@
+{
+  // The Pi Roam plugin: its entry files at the root and hosts/roam/guards. The Pi CLI's code never imports them.
+  "extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
+  "include": ["plugin.ts", "worker.ts", "hosts/roam/guards/**/*.ts"]
+}

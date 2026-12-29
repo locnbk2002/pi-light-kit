@@ -2,9 +2,12 @@
   "name": "pi-light-kit",
   "private": true,
   "version": "0.12.0",
+  "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule.",
+  "license": "UNLICENSED",
   "type": "module",
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi-roam-plugin"
   ],
   "pi": {
     "extensions": [
@@ -17,7 +20,7 @@
   },
   "scripts": {
     "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json && tsc -p tsconfig.roam.json"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
