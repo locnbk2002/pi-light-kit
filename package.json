@@ -16,7 +16,7 @@
     ]
   },
   "scripts": {
-    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs",
+    "test": "env -u PI_SUBAGENT_ID node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs scripts/web-search/test/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json"
   },
   "peerDependencies": {
