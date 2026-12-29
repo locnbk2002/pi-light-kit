@@ -97,3 +97,22 @@ test('output that arrives after the program has ended still counts', async (t) =
   const result = await runProcess(command, { ...LIMITS, cwd, env: {}, onLine: (line) => (line === 'bad' ? 'forbidden' : null) });
   assert.equal(result.stopped, 'forbidden');
 });
+
+test('without time left nothing starts', async () => {
+  for (const timeoutMs of [0, -5]) {
+    // Trying to start this program would give a spawn error.
+    const result = await runProcess(['/does/not/exist'], { ...LIMITS, env: {}, timeoutMs });
+    assert.equal(result.stopped, 'timeout');
+    assert.equal(result.spawnError, undefined);
+  }
+});
+
+test('a changed clock does not make the grace period longer', async (t) => {
+  const { command, cwd, pid } = family(t, { child: `process.on('SIGTERM', () => {});`, after: HANG });
+  const { now } = Date;
+  Date.now = () => 0;
+  t.after(() => { Date.now = now; });
+  const late = new Promise((resolve) => setTimeout(resolve, 5000, 'late').unref());
+  assert.notEqual(await Promise.race([runProcess(command, { ...LIMITS, cwd, env: {}, onLine: () => 'enough' }), late]), 'late');
+  await until(() => !isRunning(pid()), 'the child is still running');
+});

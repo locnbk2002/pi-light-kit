@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canHide, codexArguments, codexEnvironment, CREDENTIAL_STORES, credentialStoreSetting, featuresToSwitchOff, globalInstructions,
-  hidingPrefix, isProgram, parseFeatures, parseVersion, PASSABLE_VARIABLES, VETTED_VERSIONS,
+  hidingPrefix, parseFeatures, parseVersion, PASSABLE_VARIABLES, pinProgram, VETTED_VERSIONS,
 } from './codex-command.mjs';
 import { ANSWER_SCHEMA, eventReader, parseAnswer } from './codex-events.mjs';
 import { questionProblem } from './question-check.mjs';
@@ -62,13 +62,12 @@ const cleanText = (value) => value
 const shorten = (text, length) => (text.length > length ? `${text.slice(0, length - 1).replace(/[\ud800-\udbff]$/, '')}…` : text);
 const cleanLine = (value, length) => shorten(cleanText(value).replace(/\s+/g, ' '), length);
 
-/** Addresses count as the same without what only tracks or points into a page. */
-function comparable(url) {
+/** An address as it is asked for: without the part that only points into the page. */
+function requested(url) {
   try {
     const address = new URL(url);
     address.hash = '';
-    for (const name of [...address.searchParams.keys()]) if (name.startsWith('utm_')) address.searchParams.delete(name);
-    return address.href.replace(/\/$/, '');
+    return address.href;
   } catch {
     return null;
   }
@@ -85,7 +84,7 @@ function cleanSource({ title, url }, reported) {
   return {
     title: cleanLine(title, 200) || address.hostname,
     url: address.href,
-    origin: reported.has(comparable(address.href)) ? 'search' : 'model',
+    origin: reported.has(requested(address.href)) ? 'search' : 'model',
   };
 }
 
@@ -94,7 +93,7 @@ function answerOf(seen, { maxAnswerLength, maxSources }) {
   if (!reply) throw new WebSearchError('failed', 'Codex did not answer in the form it was asked for.');
   const text = cleanText(reply.answer);
   if (!reply.found || !text) throw new WebSearchError('no_result', 'The web search found no usable answer. Try other words.');
-  const reported = new Set(seen.reportedUrls.map(comparable));
+  const reported = new Set(seen.reportedUrls.map(requested));
   const sources = new Map();
   for (const item of reply.sources) {
     const source = cleanSource(item, reported);
@@ -173,26 +172,32 @@ async function preflight(ask, credentialStore) {
   return featuresToSwitchOff(features);
 }
 
-async function searchIn(folder, question, { codexPath, signal, showInstructions, home, codexHome, credentialStore, environment, limits }) {
-  const started = Date.now();
+async function searchIn(folder, question, { program, deadline, signal, showInstructions, home, codexHome, credentialStore, environment, limits }) {
   const [cwd, temporary, stateFolder] = ['empty', 'tmp', 'state'].map((name) => path.join(folder, name));
   for (const dir of [cwd, temporary, stateFolder]) fs.mkdirSync(dir);
   const schemaFile = path.join(folder, 'answer-schema.json');
   fs.writeFileSync(schemaFile, JSON.stringify(ANSWER_SCHEMA));
-  const env = codexEnvironment({ codex: codexPath, home, codexHome, temporary, variables: environment });
+  const env = codexEnvironment({ home, codexHome, temporary, variables: environment });
 
-  // One time limit for all steps together.
-  const run = async (command, options) => {
-    const result = await runProcess(command, { cwd, env, signal, timeoutMs: started + limits.timeoutSeconds * 1000 - Date.now(), ...options });
-    if (result.spawnError) throw new WebSearchError('not_installed', 'The Codex program could not be started.');
-    if (result.stopped) throw stoppedError(result.stopped);
+  // Everything starts here, so that one time limit, one signal and one program hold for all of it.
+  const start = async (command, options, mostMs = Infinity) => {
+    const leftMs = deadline - performance.now();
+    if (!program.isUnchanged()) throw new WebSearchError('failed', 'The Codex program was changed while the search was being prepared. Nothing was asked. Try again.');
+    const result = await runProcess(command, { cwd, env, signal, ...options, timeoutMs: Math.min(leftMs, mostMs) });
+    // Only its own shorter limit is for the caller to judge.
+    if (result.stopped && !(result.stopped === 'timeout' && mostMs < leftMs)) throw stoppedError(result.stopped);
     return result;
   };
-  const switchOff = await preflight((args) => run([codexPath, ...args], { maxOutputBytes: 256 * 1024 }), credentialStore);
+  const codex = async (prefix, args, options) => {
+    const result = await start([...prefix, program.file, ...args], options);
+    if (result.spawnError) throw new WebSearchError('not_installed', 'The Codex program could not be started.');
+    return result;
+  };
+  const switchOff = await preflight((args) => codex([], args, { maxOutputBytes: 256 * 1024 }), credentialStore);
 
   const warnings = [];
   const { files, plain } = globalInstructions(codexHome);
-  const hide = !showInstructions && files.length > 0 && plain && canHide({ folder: temporary, env });
+  const hide = !showInstructions && files.length > 0 && plain && await canHide({ folder: temporary, start });
   // Going on is a decision: they are the user's own instructions, and Codex sends them in normal use anyway.
   if (files.length && !hide && !showInstructions) {
     warnings.push('Codex\'s global instructions cannot be hidden here, so they are sent along and the search uses more tokens.');
@@ -200,14 +205,14 @@ async function searchIn(folder, question, { codexPath, signal, showInstructions,
 
   const { seen, read } = eventReader();
   const args = codexArguments({ instructions: instructionsFor(limits), schemaFile, stateFolder, switchOff, credentialStore });
-  const result = await run([...(hide ? hidingPrefix(files) : []), codexPath, ...args], {
+  const result = await codex(hide ? hidingPrefix(files) : [], args, {
     input: `Question:\n${question.trim()}\n`, onLine: read, maxOutputBytes: MAX_OUTPUT_BYTES,
   });
   if (result.status !== 0 || seen.failed) throw failureOf(seen, result);
   if (result.unfinishedLine || !seen.completed) throw new WebSearchError('failed', 'Codex ended before its answer was complete.');
   if (!seen.searches) throw new WebSearchError('no_result', 'Codex answered without a web search. Its answer was thrown away.');
   return {
-    untrusted: true, notice: NOTICE, ...answerOf(seen, limits), searches: seen.searches, usage: seen.usage, durationMs: Date.now() - started,
+    untrusted: true, notice: NOTICE, ...answerOf(seen, limits), searches: seen.searches, usage: seen.usage,
     globalInstructions: hide ? 'hidden' : files.length ? 'loaded' : 'none', warnings,
   };
 }
@@ -219,7 +224,7 @@ async function searchIn(folder, question, { codexPath, signal, showInstructions,
  *
  * @param {string} question
  * @param {object} options
- * @param {string} options.codexPath full path of the Codex program
+ * @param {string} options.codexPath full path of the Codex program, of a link to it or of npm's launcher
  * @param {string} options.home full path of the user's home folder
  * @param {string} [options.codexHome] full path of Codex's folder, else `.codex` in the home folder
  * @param {'file'|'keyring'} [options.credentialStore] where Codex keeps its sign-in, else 'file'
@@ -237,13 +242,16 @@ async function searchIn(folder, question, { codexPath, signal, showInstructions,
  * @throws {WebSearchError} with one of the codes in EXIT_CODES
  */
 export async function searchWeb(question, options) {
+  const started = performance.now();
   const checked = checkOptions(options);
   const problem = questionProblem(question);
   if (problem) throw new WebSearchError(problem.code, problem.message);
   const { codexPath, signal } = options;
   if (signal?.aborted) throw stoppedError('cancelled');
-  if (typeof codexPath !== 'string' || !path.isAbsolute(codexPath) || !isProgram(codexPath)) {
-    throw new WebSearchError('not_installed', 'There is no Codex program at the given path, or in the usual install places when none was given.');
+  const program = typeof codexPath === 'string' && path.isAbsolute(codexPath) ? pinProgram(codexPath) : null;
+  if (!program) {
+    throw new WebSearchError('not_installed',
+      'There is no Codex program at the given path, or in the usual install places when none was given. A launcher of pnpm or a version manager does not count: give the path of the program itself.');
   }
   if (!fs.existsSync(checked.codexHome)) throw new WebSearchError('not_signed_in', NOT_SIGNED_IN);
 
@@ -254,7 +262,10 @@ export async function searchWeb(question, options) {
     freeLock = takeSearchLock(checked.home);
     if (!freeLock) throw new WebSearchError('busy', 'Another web search of this user is running. Try again when it is done.');
     folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'web-search-')));
-    result = await searchIn(folder, question, { ...checked, codexPath, signal, showInstructions: options.globalInstructions === true });
+    const found = await searchIn(folder, question, {
+      ...checked, program, deadline: started + checked.limits.timeoutSeconds * 1000, signal, showInstructions: options.globalInstructions === true,
+    });
+    result = { ...found, durationMs: Math.round(performance.now() - started) };
     return result;
   } catch (error) {
     if (error instanceof WebSearchError) throw error;

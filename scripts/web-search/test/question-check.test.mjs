@@ -32,6 +32,17 @@ test('questions about secrets pass', () => {
     'What does Set-Cookie: SameSite=Lax do?',
     'Rust secret::Secret and std::token::Token',
     'Mật khẩu: làm thế nào để tạo mật khẩu mạnh?',
+    // quoted placeholders, types and empty values
+    'Is { "password": "<your password>" } valid JSON?',
+    'What does "password": "${DB_PASSWORD}" do in compose?',
+    'Helm: password: {{ .Values.password }}',
+    'config: { token: "YOUR-ACCESS-TOKEN", secret: "***", password: "..." }',
+    'JSON schema { "password": "string", "token": null }',
+    'Why is password: "" accepted?',
+    // the quote ends the quotation, it does not begin a value
+    'What does "password:" mean in this file?',
+    "Explain 'Authorization: Bearer' please",
+    'Is the header `X-Api-Key:` case sensitive?',
   ]) assert.equal(containsSecret(question), false, question);
 });
 
@@ -70,6 +81,19 @@ test('a credential field or header with a value is refused, whatever the value l
     'ｐａｓｓｗｏｒｄ： sunshine',
     'mật khẩu: conmeo',
     'What is password=? I use password=dragon',
+    'my passphrase: "the correct horse battery staple"',
+    'password: "what is my dog called"',
+    "passphrase = 'a cat in the hat'",
+    'passphrase: `best of all worlds`',
+    'passphrase: “the correct horse”',
+    '{"password": "is it safe"}',
+    'password: "the correct horse, never closed',
+    'password: " the leading space"',
+    '--password "the correct horse"',
+    'Authorization: "Bearer the correct horse"',
+    "I don't know why password: 'the correct horse' fails",
+    // these only begin like a placeholder
+    'password: $ecret', 'password: <3mydog', 'password: your-mother', 'password: example99', 'password: "xxx but longer"', 'password: (abc)def', 'password: "<b> and more"',
   ]) assert.equal(containsSecret(question), true, question);
 });
 

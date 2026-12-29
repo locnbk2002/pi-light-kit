@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as codexCommand from '../codex-command.mjs';
 import { EXIT_CODES, formatResult, LIMITS, searchWeb } from '../search.mjs';
+import { runProcess } from '../run-process.mjs';
 import { answer, FEATURES, makeFakeCodex } from './fake-codex.mjs';
 
 const COMMAND = fileURLToPath(new URL('../web-search.mjs', import.meta.url));
@@ -24,10 +25,7 @@ function setUp(t, behaviour = { events: answer(REPLY) }) {
   const command = (args, { input, codexPath = codex.program, ...extra } = {}) =>
     spawnSync(process.execPath, [COMMAND, '--codex', codexPath, ...args], { encoding: 'utf8', env: { ...env, ...extra }, input: input ?? '', timeout: 60000 });
   const search = (question, options) => searchWeb(question, { codexPath: codex.program, home, ...options });
-  const left = () => [
-    ...fs.readdirSync(path.join(folder, 'tmp')),
-    ...(fs.existsSync(path.join(home, '.cache/pi-light-kit')) ? fs.readdirSync(path.join(home, '.cache/pi-light-kit')) : []),
-  ];
+  const left = () => fs.readdirSync(path.join(folder, 'tmp'));
   return { folder, home, codex, env, command, search, left };
 }
 
@@ -145,6 +143,7 @@ test('secrets, long questions and wrong options are refused before anything star
   assert.match(refused, /contain a secret/);
   assert.ok(!refused.includes('ghp_'));
   codeOf(command(['my login fails, password: sunshine']), 'refused');
+  codeOf(command([], { input: 'my key does not open, passphrase: "the correct horse battery staple"' }), 'refused');
   codeOf(command([], { input: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc' }), 'refused');
   assert.match(codeOf(command([], { input: 'x'.repeat(1024 * 1024) }), 'refused'), /too long/);
   for (const args of [[], [' '], ['two', 'questions'], ['--timeout', '9', 'q'], ['--timeout', '1e2', 'q'], ['--max-answer', '-5', 'q'], ['--max-sources', '21', 'q']]) {
@@ -242,6 +241,10 @@ test('an answer counts only when the turn ended well and nothing is cut off', (t
     'a failed turn before a good end': { events: [...good.slice(0, -1), failed, good.at(-1)] },
     'a failed turn after a good end': { events: [...good, failed] },
     'a new turn after the end': { events: [...good, { type: 'turn.started' }] },
+    'a second whole turn': { events: [...good, ...good.slice(1)] },
+    'a second start before the end': { events: [good[0], good[1], ...good.slice(1)] },
+    'a second end': { events: [...good, good.at(-1)] },
+    'an end without a start': { events: good.filter(({ type }) => type !== 'turn.started') },
     'a cut-off last event': { events: good.slice(0, -1), unfinished: '{"type":"turn.compl' },
     'something cut off after the end': { events: good, unfinished: '{"type"' },
     'an exit code': { events: good, exit: 1 },
@@ -289,13 +292,13 @@ test('a remark on the way is not taken for the answer', (t) => {
 
 test('sources that Codex did not report as search results are marked as named by the model', async (t) => {
   const { search, codex, command } = setUp(t);
-  const sources = ['https://example.com/a/?utm_source=openai#top', 'https://example.com/b?id=1', 'https://example.com/b?id=2', 'https://example.com/opened']
+  const sources = ['https://example.com/a#part', 'https://EXAMPLE.com/b?id=1', 'https://example.com/b?id=2', 'https://example.com/a/', 'https://example.com/opened']
     .map((url) => ({ title: 'x', url }));
   const events = answer({ ...REPLY, sources }, [{ url: 'https://example.com/a' }, { url: 'https://example.com/b?id=1' }, { url: 5 }, null]);
   events.splice(5, 0, { type: 'item.completed', item: { type: 'web_search', action: { type: 'open_page', url: 'https://example.com/opened' } } });
   codex.set({ events });
-  assert.deepEqual((await search('q')).sources.map(({ origin }) => origin), ['search', 'search', 'model', 'model']);
-  assert.equal(command(['q']).stdout.split('named by the model').length, 3);
+  assert.deepEqual((await search('q')).sources.map(({ origin }) => origin), ['search', 'search', 'model', 'model', 'model']);
+  assert.equal(command(['q']).stdout.split('named by the model').length, 4);
   codex.set({ events: answer(REPLY, null) });
   assert.deepEqual((await search('q')).sources.map(({ origin }) => origin), ['model']);
 });
@@ -405,15 +408,6 @@ test('a crashed search does not keep the next one out', async (t) => {
   spawnSync('pkill', ['-9', '-f', codex.program]); // the stand-in that the killed command left behind
   codex.set({ events: answer(REPLY) });
   assert.equal((await search('q')).answer, 'Paris.');
-
-  // The number of a crashed process can belong to another one by now; no search takes as long as this one.
-  const lock = path.join(home, '.cache/pi-light-kit/web-search.lock');
-  fs.writeFileSync(lock, `${process.pid} someone-else`);
-  await assert.rejects(search('q'), { code: 'busy' });
-  const longAgo = new Date(Date.now() - 60 * 60 * 1000);
-  fs.utimesSync(lock, longAgo, longAgo);
-  assert.equal((await search('q')).answer, 'Paris.');
-  assert.deepEqual(left().filter((name) => name.includes('lock')), []);
 });
 
 test('Codex\'s global instructions are hidden where the machine can do it, and never changed', async (t) => {
@@ -440,18 +434,21 @@ test('global instructions that are a link are not touched: the search goes on wi
   assert.equal(codex.searches()[0].instructions, 'GLOBAL');
 });
 
-test('hiding is tried on a file of our own before it is used', (t) => {
+test('hiding is tried on a file of our own before it is used', async (t) => {
   const { folder } = setUp(t);
   const { canHide, hidingPrefix } = codexCommand;
   const tool = (name, script) => { fs.writeFileSync(path.join(folder, name), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${folder}/seen\n${script}\n`, { mode: 0o755 }); return path.join(folder, name); };
   const works = tool('works', 'echo ready');
   const forbidden = tool('forbidden', 'exit 71');
   const useless = tool('useless', 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"');
-  const env = { PATH: '/usr/bin:/bin' };
-  assert.equal(canHide({ folder, env, platform: 'linux', tool: works }), true);
-  assert.equal(canHide({ folder, env, platform: 'darwin', tool: works }), true);
-  for (const bad of [forbidden, useless, path.join(folder, 'missing')]) assert.equal(canHide({ folder, env, platform: 'linux', tool: bad }), false);
-  assert.equal(canHide({ folder, env, platform: 'win32' }), false);
+  const start = (command, options, mostMs) => runProcess(command, { cwd: folder, env: { PATH: '/usr/bin:/bin' }, maxOutputBytes: 1000, ...options, timeoutMs: Math.min(mostMs, 1000) });
+  assert.equal(await canHide({ folder, start, platform: 'linux', tool: works }), true);
+  assert.equal(await canHide({ folder, start, platform: 'darwin', tool: works }), true);
+  const slow = tool('slow', 'sleep 30');
+  for (const bad of [forbidden, useless, slow, path.join(folder, 'missing')]) assert.equal(await canHide({ folder, start, platform: 'linux', tool: bad }), false);
+  assert.equal(await canHide({ folder, start, platform: 'win32' }), false);
+  // The whole search has run out of time, or was cancelled.
+  await assert.rejects(canHide({ folder, start: async () => { throw new Error('over'); }, platform: 'linux', tool: works }), /over/);
   assert.ok(!fs.readFileSync(path.join(folder, 'seen'), 'utf8').includes('AGENTS'));
   assert.deepEqual(hidingPrefix(['/a', '/b'], { platform: 'darwin' }),
     ['/usr/bin/sandbox-exec', '-D', 'FILE0=/a', '-D', 'FILE1=/b', '-p', '(version 1)(allow default)(deny file-read* (literal (param "FILE0")) (literal (param "FILE1")))']);
@@ -472,8 +469,66 @@ test('the command finds Codex in the usual places under the home folder, never t
 
 test('a file that cannot start counts as not installed', (t) => {
   const { command, folder, left } = setUp(t);
-  const broken = path.join(folder, 'broken');
+  const broken = path.join(folder, 'codex-broken');
   fs.writeFileSync(broken, '#!/does/not/exist\n', { mode: 0o755 });
   assert.match(codeOf(command(['q'], { codexPath: broken }), 'not_installed'), /could not be started/);
   assert.deepEqual(left(), []);
+});
+
+test('the program that was checked is the one that searches, also when its link moves on in between', async (t) => {
+  const { search, codex, folder } = setUp(t);
+  fs.mkdirSync(path.join(folder, 'newer'));
+  const newer = makeFakeCodex(path.join(folder, 'newer'), { version: { out: 'codex-cli 9.9.9\n' }, events: answer(REPLY) });
+  const link = path.join(folder, 'codex-link');
+  fs.symlinkSync(codex.program, link);
+  // An update in the middle of the preparation: the sign-in check is the last step before the search.
+  codex.set({ events: answer(REPLY), atLogin: { link, to: newer.program } });
+  assert.equal((await search('q', { codexPath: link })).answer, 'Paris.');
+  assert.equal(fs.readlinkSync(link), newer.program);
+  assert.deepEqual([codex.searches().length, newer.calls().length], [1, 0]);
+});
+
+test('a program that is replaced or rewritten during the preparation is not started again', async (t) => {
+  const { search, codex, left } = setUp(t);
+  const text = fs.readFileSync(codex.program, 'utf8');
+  for (const change of ['replace', 'rewrite']) {
+    codex.set({ events: answer(REPLY), atLogin: { [change]: codex.program } });
+    await assert.rejects(search('q'), { code: 'failed', message: /changed/ });
+    fs.writeFileSync(codex.program, text, { mode: 0o755 });
+  }
+  assert.deepEqual(codex.searches(), []);
+  assert.deepEqual(left(), []);
+});
+
+test('the npm launcher is replaced by the program it would start; launchers that choose anew each time are refused', (t) => {
+  const { folder } = setUp(t);
+  const { pinProgram, findCodex } = codexCommand;
+  const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o755 }); return file; };
+  const modules = path.join(folder, 'lib/node_modules');
+  const launcher = write(path.join(modules, '@openai/codex/bin/codex.js'), '#!/usr/bin/env node\n');
+  assert.equal(pinProgram(launcher), null);
+  const platform = path.join(modules, `@openai/codex/node_modules/@openai/codex-${process.platform}-${process.arch}`);
+  write(path.join(platform, 'package.json'), '{}');
+  const [triple] = { linux: { x64: ['x86_64-unknown-linux-musl'], arm64: ['aarch64-unknown-linux-musl'] }, darwin: { x64: ['x86_64-apple-darwin'], arm64: ['aarch64-apple-darwin'] } }[process.platform][process.arch];
+  const native = write(path.join(platform, 'vendor', triple, 'bin/codex'), 'native');
+  const link = path.join(folder, 'home/.local/bin/codex');
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(launcher, link);
+  assert.equal(pinProgram(link).file, native);
+  assert.equal(findCodex(path.join(folder, 'home')), link);
+  for (const shim of [write(path.join(folder, 'pnpm/codex'), '#!/bin/sh\nexec node x'), write(path.join(folder, 'env/codex'), '#!/usr/bin/env node\n'), write(path.join(folder, 'volta-shim'), 'native')]) {
+    assert.equal(pinProgram(shim), null, shim);
+  }
+});
+
+test('a changed clock does not give a search more time', async (t) => {
+  const { search } = setUp(t, { hang: true });
+  const { min } = LIMITS.timeoutSeconds;
+  const { now } = Date;
+  LIMITS.timeoutSeconds.min = 1;
+  let calls = 0;
+  Date.now = () => now() - 3600e3 * (calls += 1);
+  t.after(() => { LIMITS.timeoutSeconds.min = min; Date.now = now; });
+  const late = new Promise((resolve) => setTimeout(resolve, 6000, 'late').unref());
+  await assert.rejects(Promise.race([search('q', { timeoutSeconds: 1 }), late]), { code: 'timeout' });
 });

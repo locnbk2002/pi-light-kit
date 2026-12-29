@@ -60,6 +60,13 @@ export async function run(folder) {
     features: { out: FEATURES, ...behaviour.features },
     login: { err: 'WARNING: something else\nLogged in using ChatGPT\n', ...behaviour.login },
   }[kind];
+  if (kind === 'login' && behaviour.atLogin) {
+    // Someone updates Codex right now.
+    const { link, to, replace, rewrite } = behaviour.atLogin;
+    if (link) { fs.unlinkSync(link); fs.symlinkSync(to, link); }
+    if (replace) { fs.copyFileSync(replace, `${replace}.new`); fs.renameSync(`${replace}.new`, replace); }
+    if (rewrite) fs.appendFileSync(rewrite, '// newer\n');
+  }
   if (quick) {
     process.stdout.write(quick.out ?? '');
     process.stderr.write(quick.err ?? '');

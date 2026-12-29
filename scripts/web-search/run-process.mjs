@@ -48,9 +48,9 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function endAll(leader, others) {
   const targets = [-leader, ...others.keys()];
   for (const target of targets) send(target, 'SIGTERM');
-  const until = Date.now() + GRACE_MS;
+  const until = performance.now() + GRACE_MS;
   while (targets.some(isAlive)) {
-    if (Date.now() >= until) {
+    if (performance.now() >= until) {
       send(-leader, 'SIGKILL');
       const table = others.size ? processTable() : new Map();
       for (const [pid, started] of others) if (table.get(pid)?.started === started) send(pid, 'SIGKILL');
@@ -62,7 +62,7 @@ async function endAll(leader, others) {
 
 /**
  * @param {string[]} command program and arguments
- * @param {object} options cwd, env, input, timeoutMs, maxOutputBytes (stdout; more stops the program), maxErrorBytes
+ * @param {object} options cwd, env, input, timeoutMs (none left: nothing starts), maxOutputBytes (stdout; more stops the program), maxErrorBytes
  *   (stderr; only the end is kept), signal (AbortSignal), onLine (each whole stdout line; a returned word stops the
  *   program)
  * @returns {Promise<{ status: number|null, stdout: string, unfinishedLine: string, stderr: string, stopped: string|null, spawnError?: Error }>}
@@ -70,7 +70,8 @@ async function endAll(leader, others) {
  *   stopped, all its descendants are ended. After a normal end only those still in its process group are.
  */
 export function runProcess(command, { cwd, env, input = '', timeoutMs, maxOutputBytes, maxErrorBytes = 64 * 1024, signal, onLine }) {
-  if (signal?.aborted) return Promise.resolve({ status: null, stdout: '', unfinishedLine: '', stderr: '', stopped: 'cancelled' });
+  const notStarted = signal?.aborted ? 'cancelled' : timeoutMs <= 0 ? 'timeout' : null;
+  if (notStarted) return Promise.resolve({ status: null, stdout: '', unfinishedLine: '', stderr: '', stopped: notStarted });
   return new Promise((resolve) => {
     // Its own process group, so that one signal reaches the children too.
     const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });

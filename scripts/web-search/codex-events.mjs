@@ -27,9 +27,11 @@ export function parseObject(text) {
 
 /**
  * `read(line)` returns 'unreadable' or 'unexpected_action' when the search must stop. `seen` collects the rest;
- * `seen.completed` means that the turn ended well and nothing but warnings came after its end.
+ * `seen.completed` means that there was exactly one turn, that it ended well, and that nothing but warnings came after.
  */
 export function eventReader() {
+  let starts = 0;
+  let ends = 0;
   const seen = { searches: 0, reportedUrls: [], message: null, usage: null, completed: false, failed: false, errors: [] };
   const read = (line) => {
     if (!line.trim()) return null;
@@ -50,9 +52,10 @@ export function eventReader() {
       if (item.type === 'agent_message' && item.phase !== 'commentary') seen.message = item.text;
       return null;
     }
+    if (event.type === 'turn.started') starts += 1;
     if (event.type === 'error') seen.errors.push(String(event.message));
-    if (event.type === 'turn.failed') { seen.failed = true; seen.errors.push(String(event.error?.message)); }
-    if (event.type === 'turn.completed') { seen.completed = !seen.failed; seen.usage = isObject(event.usage) ? event.usage : null; }
+    if (event.type === 'turn.failed') { ends += 1; seen.failed = true; seen.errors.push(String(event.error?.message)); }
+    if (event.type === 'turn.completed') { ends += 1; seen.completed = starts === 1 && ends === 1; seen.usage = isObject(event.usage) ? event.usage : null; }
     return null;
   };
   return { seen, read };

@@ -3,20 +3,69 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 // Versions on which `vet-codex.mjs` proved that these options leave only web search, with the number of features
 // that each lists. Other versions are not used: an option can lose its effect without an error.
 export const VETTED_VERSIONS = JSON.parse(fs.readFileSync(new URL('./vetted-codex-versions.json', import.meta.url), 'utf8'));
 
-export const isProgram = (file) => {
+const NPM_TARGETS = {
+  'linux-x64': 'x86_64-unknown-linux-musl', 'linux-arm64': 'aarch64-unknown-linux-musl',
+  'darwin-x64': 'x86_64-apple-darwin', 'darwin-arm64': 'aarch64-apple-darwin',
+};
+
+/** The program that npm's launcher `codex.js` would start; it looks for it again each time. */
+function programBehindLauncher(launcher) {
+  const target = `${process.platform}-${process.arch}`;
+  const manifest = createRequire(launcher).resolve(`@openai/codex-${target}/package.json`);
+  return fs.realpathSync(path.join(path.dirname(manifest), 'vendor', NPM_TARGETS[target], 'bin', 'codex'));
+}
+
+/** The start of a script that a shell or `env` runs. */
+const isShim = (file) => {
+  const handle = fs.openSync(file, 'r');
   try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return fs.statSync(file).isFile();
-  } catch {
-    return false;
+    const start = Buffer.alloc(100);
+    fs.readSync(handle, start);
+    return /^#!\s*\S*\/(?:env|sh|bash|dash|zsh)\b/.test(start.toString('latin1'));
+  } finally {
+    fs.closeSync(handle);
   }
 };
+
+const identityOf = (file) => {
+  const { dev, ino, size, mtimeNs } = fs.statSync(file, { bigint: true });
+  return [dev, ino, size, mtimeNs].join();
+};
+
+/**
+ * The real program file behind a path, to be used for every start, so that the version that was checked is the one
+ * that searches. Null when there is none, or only a launcher of a package or version manager, which chooses the
+ * program anew at every start.
+ *
+ * @returns {{ file: string, isUnchanged: () => boolean }|null}
+ */
+export function pinProgram(chosen) {
+  try {
+    const real = fs.realpathSync(chosen);
+    const file = path.basename(real) === 'codex.js' ? programBehindLauncher(real) : real;
+    fs.accessSync(file, fs.constants.X_OK);
+    if (!fs.statSync(file).isFile() || !path.basename(file).startsWith('codex') || isShim(file)) return null;
+    const identity = identityOf(file);
+    return {
+      file,
+      isUnchanged: () => {
+        try {
+          return identityOf(file) === identity;
+        } catch {
+          return false; // gone
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** The usual install places. PATH is not used: it differs between shells, services and agents. */
 export function knownCodexPaths(home) {
@@ -25,18 +74,13 @@ export function knownCodexPaths(home) {
     '/opt/homebrew/bin/codex',
     '/usr/local/bin/codex',
     path.join(home, '.npm-global/bin/codex'),
-    path.join(home, '.local/share/pnpm/codex'),
-    path.join(home, '.local/share/pnpm/bin/codex'),
-    path.join(home, 'Library/pnpm/codex'),
-    path.join(home, 'Library/pnpm/bin/codex'),
-    path.join(home, '.volta/bin/codex'),
     path.join(home, '.bun/bin/codex'),
     '/usr/bin/codex',
     '/Applications/Codex.app/Contents/Resources/codex',
   ];
 }
 
-export const findCodex = (home) => knownCodexPaths(home).find(isProgram) ?? null;
+export const findCodex = (home) => knownCodexPaths(home).find(pinProgram) ?? null;
 
 // The caller can pass these on for networks that need them, and for a sign-in in the Linux keyring. Keys such as
 // OPENAI_API_KEY and CODEX_API_KEY are not among them: they would replace the ChatGPT sign-in.
@@ -46,7 +90,7 @@ export const PASSABLE_VARIABLES = [
 ];
 
 /** The whole environment of Codex. `variables` are the caller's own additions. */
-export function codexEnvironment({ codex, home, codexHome, temporary, variables = {} }) {
+export function codexEnvironment({ home, codexHome, temporary, variables = {} }) {
   const { username } = os.userInfo();
   return {
     ...variables,
@@ -54,8 +98,7 @@ export function codexEnvironment({ codex, home, codexHome, temporary, variables 
     CODEX_HOME: codexHome,
     USER: username,
     LOGNAME: username,
-    // Codex from npm is a Node script, so it needs `node`: this one, or the one installed beside it.
-    PATH: [...new Set([path.dirname(process.execPath), path.dirname(codex), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(path.delimiter),
+    PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
     TMPDIR: temporary,
     // Codex then has no place to run commands or touch files, whatever tools the model is offered. Codex reads
     // this only together with --ignore-user-config.
@@ -166,13 +209,17 @@ export function hidingPrefix(files, { platform = process.platform, tool = HIDING
   return null;
 }
 
-/** Whether hiding works here, tried on a file of our own. Inside another sandbox it may not. */
-export function canHide({ folder, env, ...choice }) {
+const PROBE_MS = 5000;
+
+/**
+ * Whether hiding works here, tried on a file of our own. Inside another sandbox it may not.
+ * `start(command, options, mostMs)` runs a program like runProcess, but at most that long.
+ */
+export async function canHide({ folder, start, ...choice }) {
   const canary = path.join(folder, 'canary');
   fs.writeFileSync(canary, 'readable');
   const prefix = hidingPrefix([canary], choice);
   if (!prefix) return false;
-  const [program, ...args] = [...prefix, '/bin/sh', '-c', 'cat -- "$1" 2>/dev/null; echo ready', 'sh', canary];
-  const result = spawnSync(program, args, { encoding: 'utf8', timeout: 5000, env, cwd: folder });
-  return result.status === 0 && result.stdout === 'ready\n';
+  const result = await start([...prefix, '/bin/sh', '-c', 'cat -- "$1" 2>/dev/null; echo ready', 'sh', canary], { maxOutputBytes: 1000 }, PROBE_MS);
+  return !result.stopped && result.status === 0 && result.stdout === 'ready\n';
 }

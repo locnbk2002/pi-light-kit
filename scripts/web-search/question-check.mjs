@@ -48,9 +48,13 @@ const FIELD = new RegExp([
 ].map(({ source }) => source).join(''), 'giu');
 
 const ABOUT_THE_FIELD = /[_-](?:counts?|types?|limits?|endpoints?|urls?|uris?|length|size|names?|ids?|expir\w*|expires\w*|ttl|policy|policies|fields?|min|max|format|header|file|path)$/iu;
-const PLACEHOLDER = /^(?:[<$%{[(*]|\.{2,}|…|x{3,}|your|example|placeholder|redacted|replace|change[_-]?me)/iu;
+// Values that clearly stand for another one. Only as a whole: "$ecret" and "<3 my dog" are values.
+const NAMED_ELSEWHERE = /^(?:<[^<>]*>|\$\{[^{}]*\}|\$\([^()]*\)|\{\{[^{}]*\}\}|\$[A-Z][A-Z0-9_]*|%[A-Z][A-Z0-9_]*%)$/;
+const LEFT_OUT = /^(?:\*{3,}|\.{3}|…|x{3,}|example|placeholder|\[?redacted\]?|change[_-]?me|your(?:[_-][a-z]+)*[_-](?:key|token|secret|password|passphrase|credentials?|value))$/i;
+const TYPES = /^(?:string|str|text|char|varchar|number|int|integer|boolean|bool|bytes|object|any|array|null|none|nil|undefined|true|false|required|optional)$/i;
+const standsForAnother = (value) => NAMED_ELSEWHERE.test(value) || LEFT_OUT.test(value) || TYPES.test(value);
 
-// Words that go on talking about the field, or name its type, instead of giving a value.
+// Words that go on talking about the field instead of giving a value. Only where the value is not in quotes.
 const TOPIC_WORDS = new Set(`
 a an the this that these my your and or vs versus of for to in on at by from with without into as if not no never
 how what why when where which who whose is are was were be been does do did can could should would may must will has have
@@ -60,19 +64,43 @@ option options flag flags argument arguments parameter parameters value values h
 authentication auth authorization bearer basic digest token tokens
 là làm có cách tại vì khi thế bao gì nào như và hay hoặc của cho không`.trim().split(/\s+/));
 
+const CLOSING = { '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’' };
+const SCHEME = /^(?:bearer|basic|digest|token|negotiate|apikey)(?![\p{L}\p{N}])\s*/iu;
+
+/** What stands between the quotes at the start of `rest`, or null when no quoted value starts there. */
+function quotedValue(before, rest) {
+  const [run, quote] = /^(["'`“‘])\1*/.exec(rest) ?? [];
+  if (!quote) return null;
+  // In `the "password:" field`, the quote ends what an earlier one began.
+  if (/^.(?:[\s?.,;:!)\]}]|$)/u.test(rest) && before.split(quote).length % 2 === 0) return '';
+  if (run.length === 2) return '';
+  const end = rest.indexOf(CLOSING[quote], run.length);
+  return rest.slice(run.length, end < 0 ? undefined : end).trim();
+}
+
 function hasValueInField(text) {
   for (const { groups, index, 0: match } of text.matchAll(FIELD)) {
     if (groups.space && !groups.flag) continue; // "token lifetime"
     if (groups.suffix && ABOUT_THE_FIELD.test(groups.suffix)) continue;
-    let rest = text.slice(index + match.length);
-    if (/authorization$/i.test(groups.name)) rest = rest.replace(/^["'`]?(?:bearer|basic|digest|token|negotiate|apikey)(?![\p{L}\p{N}])\s*/iu, '');
+    const start = index + match.length;
+    let rest = text.slice(start);
     if (/cookie$/i.test(groups.name)) {
       const [, name] = /^["'`]?([\w.-]+)=[^\s;]/.exec(rest) ?? [];
       if (!name || /^(?:samesite|path|domain|max-age|expires|priority)$/i.test(name)) continue;
       return true;
     }
-    const value = /^["'`]*([^\s"'`]+)/.exec(rest)?.[1].replace(/[?.,;:!)}\]]+$/, '');
-    if (!value || PLACEHOLDER.test(value) || TOPIC_WORDS.has(value.toLowerCase())) continue;
+    const isAuthorization = /authorization$/i.test(groups.name);
+    if (isAuthorization) rest = rest.replace(SCHEME, '');
+    let quoted = quotedValue(text.slice(0, start), rest);
+    if (quoted !== null) {
+      if (isAuthorization) quoted = quoted.replace(SCHEME, '');
+      if (!quoted || standsForAnother(quoted)) continue;
+      return true;
+    }
+    if (/^(?:<[^<>]*>|\$\{[^{}]*\}|\$\([^()]*\)|\{\{[^{}]*\}\})(?![\p{L}\p{N}])/u.test(rest)) continue; // may have spaces inside
+    const word = /^[^\s"'`]*/.exec(rest)[0];
+    const value = word.replace(/^[([{]+/, '').replace(/[?.,;:!)}\]]+$/, '');
+    if (!value || standsForAnother(word) || standsForAnother(value) || TOPIC_WORDS.has(value.toLowerCase())) continue;
     if (/pwd$/i.test(groups.name) && /^[/~.]/.test(value)) continue; // the working folder
     return true;
   }
