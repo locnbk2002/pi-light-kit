@@ -191,7 +191,7 @@ test('without a yes agents change no plugins, start no outside server and write 
     callAnswer('write', { path: '.pi/mcp.json', content: config }),
     callAnswer('write', { path: 'innocent/pi.json', content: '{}' }),
     callAnswer('bash', { command: `mkdir -p .pi && echo '${config}' > .pi/mcp.json` }),
-    callAnswer('bash', { command: 'cd ~ && cp work.json .config/pi/pi.json' }),
+    callAnswer('bash', { command: 'cd ~ && cp work.json .config/pi/models.json' }),
     callAnswer('bash', { command: 'pi-roam plugin off pi.canvas' }),
     script('return await tools.pi__control__plugins__switch({ plugins: ["locbt.kit"], on: false })'),
     script(`return await tools.pi__control__plugins__install({ source: ${JSON.stringify(world.kit)} })`),
@@ -199,9 +199,11 @@ test('without a yes agents change no plugins, start no outside server and write 
     callAnswer('write', { path: '~/.pi/agent/pi-light-kit/.pikit.json', content: '{}' }),
     callAnswer('write', { path: 'innocent/pi.json', content: '{ "plugins": { "off": ["locbt.kit"] } }' }),
     callAnswer('bash', { command: 'pi-roam plugin off locbt.kit' }),
+    callAnswer('bash', { command: 'cd ~ && cp work.json .config/pi/pi.json' }),
   ]);
   for (const { text } of results.slice(0, 9)) assert.match(text, NEEDS_APPROVAL);
-  for (const { text } of results.slice(9)) assert.match(text, /Nobody can allow an agent to do that: a person does it/);
+  assert.match(results.at(-1)!.text, /did not run: it names \S+\/\.config\/pi\/pi\.json in a command that may change it\. A command cannot do that/);
+  for (const { text } of results.slice(9, -1)) assert.match(text, /Nobody can allow an agent to do that: a person does it/);
   assert.deepEqual(await readdir(settings), []);
   assert.ok(!world.made('.pi/mcp.json') && !world.made('started.txt'));
   // Still guarded afterwards.

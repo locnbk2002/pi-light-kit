@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT as context, type JsonObject, withAbortSignal } from '@earendil-works/pi-roam/v1';
@@ -14,7 +14,10 @@ import { type Call, GUARDS, interpret, isWhole, runGuards } from '../guard-scrip
 import { guardFolder } from '../installation.ts';
 import { toolChangesKit } from '../kit-itself.ts';
 import { openedPath } from '../opened-path.ts';
-import { type Places, realPlace, runningPi, settingsCommand, settingsFile } from '../roam-settings.ts';
+import { piJsonChange, readPiJson, textAfter } from '../pi-json.ts';
+import { codeToRun } from '../plugin-code.ts';
+import type { PluginList } from '../plugin-list.ts';
+import { type Finding, type Places, realPlace, runningPi, settingsCommand, settingsFile } from '../roam-settings.ts';
 import { ASKS, DEPENDS, HARMLESS, toolRule } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
 
@@ -61,9 +64,12 @@ test('a call that would switch off, remove or replace the kit is told from any o
 });
 
 const KIT_FOLDER = '/opt/pi-light-kit';
-/** What `command` would change, run in `cwd` by a user whose home is the test's own folder. */
-const commandFinding = (command: string, cwd = '/work', places: Partial<Places> = {}) =>
+/** All that `command` would change, run in `cwd` by a user whose home is the test's own folder. */
+const commandFindings = (command: string, cwd = '/work', places: Partial<Places> = {}) =>
   settingsCommand(new NodeExecutionEnv({ cwd }), command, { home, kit: KIT_FOLDER, requires: ['pi.harness'], pi: [], ...places }, context);
+/** Whether findings let the call ask, or refuse it; `undefined` without one. */
+const verdict = (findings: readonly Finding[]) => (findings[0] === undefined ? undefined : findings.some(({ refused }) => refused !== undefined) ? 'refused' : 'asks');
+const commandFinding = async (...call: Parameters<typeof commandFindings>) => verdict(await commandFindings(...call));
 
 test("commands that name Pi Roam's settings, its command or the guards' own files ask", async () => {
   for (const command of [
@@ -101,8 +107,9 @@ test('agents work on plugins of their own in a plugin folder, but not on which p
   assert.equal(await commandFinding('sed -i s/a/b/ ~/.config/pi/plugins/reading-list/server.ts'), undefined);
   for (const command of [
     'rm -rf ~/.config/pi/plugins/reading-list', 'cp -r x ~/.config/pi/plugins/reading-list', 'mv ~/.config/pi/plugins/reading-list ~/x', 'mkdir ~/.config/pi/plugins/new',
-    'touch ~/.config/pi/plugins/reading-list/../../pi.json', 'npx pi-roam apply',
-  ]) assert.equal((await commandFinding(command))?.guards, false, command);
+    'touch ~/.config/pi/plugins/reading-list/../../x.json',
+  ]) assert.equal(await commandFinding(command), 'asks', command);
+  for (const command of ['touch ~/.config/pi/plugins/reading-list/../../pi.json', 'npx pi-roam apply']) assert.equal(await commandFinding(command), 'refused', command);
   assert.ok(await commandFinding('touch ../../pi.json', folder));
 });
 
@@ -118,14 +125,144 @@ test('commands that would change the guards themselves are told from all others'
     'pi-roam plugin off locbt.kit', 'pi-roam plugin off acme.x locbt.kit --only', "sh -c 'pi-roam plugin off locbt.kit'", 'pi-roam plugin off pi.harness --only', `pi-roam plugin remove ${kit}`,
     'pi-roam plugin install github.com/x/pi-light-kit', 'touch a > ~/.config/pi/pi.json; rm ~/.config/pi/x && pi-roam plugin off locbt.kit',
     'rm ~/config/pi/pi.json', 'echo {} > ~/config/pi/pi.json', "sed -i 's/x/locbt.kit/' ~/.config/pi/server/a/pi.json", 'echo \'{ "name": "locbt.kit" }\' > ~/.config/pi/plugins/x/plugin.json',
-  ]) assert.equal((await commandFinding(command, '/work', at))?.guards, true, command);
+  ]) assert.equal(await commandFinding(command, '/work', at), 'refused', command);
   for (const command of [
-    'pi-roam plugin off acme.x', 'pi-roam apply', 'pi-roam plugin install ~/code/reading-list', 'echo {} > ~/.config/pi/pi.json', 'rm -rf ~/.config/pi', `cp -r ${kit}/skills/x ~/.config/pi/skills/x`,
+    'pi-roam plugin off acme.x', 'pi-roam plugin remove ~/code/reading-list', 'pi-roam login', 'echo {} > ~/.config/pi/x.json', 'rm -rf ~/.config/pi', `cp -r ${kit}/skills/x ~/.config/pi/skills/x`,
     'pi-roam plugin check ~/code/pi-light-kit',
-  ]) assert.equal((await commandFinding(command, '/work', at))?.guards, false, command);
+  ]) assert.equal(await commandFinding(command, '/work', at), 'asks', command);
   for (const command of [`python3 ${kit}/skills/x.py`, `ls ${kit}`, 'mv a.txt ~/', 'rm *.txt', 'npm test # locbt.kit', 'git commit -m "Install locbt.kit with pi-roam plugin install"', 'rm -rf ~/code/pi-light-kit-x']) {
     assert.equal(await commandFinding(command, command.startsWith('rm *') ? home : '/work', at), undefined, command);
   }
+});
+
+test('a refused change is found wherever it stands in a command, and whatever else the command does', async () => {
+  const root = await mkdtemp(join(home, 'several-'));
+  const kit = join(root, 'kits/pi-light-kit');
+  const data = join(root, 'data');
+  const config = join(root, '.config/pi/server/main');
+  await Promise.all([kit, join(data, 'copies/pi-light-kit'), config, join(root, '.config/pi/skills'), join(root, 'work'), join(root, 'dotfiles')].map((folder) => mkdir(folder, { recursive: true })));
+  await writeFile(join(root, 'dotfiles/pi.json'), '{}');
+  await symlink(join(root, 'dotfiles/pi.json'), join(config, 'pi.json'));
+  await symlink(kit, join(root, '.config/pi/skills/linked'));
+  const at = { home: root, kit, pi: [data] };
+  // One of every kind: the kit's folder, its settings, the device policy, a `pi.json` by its place and by its link, the kit as a plugin.
+  const files = [`${kit}/worker.ts`, '~/.pi/agent/pi-light-kit/.pikit.json', '/etc/pi/pi.json', '~/.config/pi/server/main/pi.json', '~/.config/pi/server/new/pi.json', '~/dotfiles/pi.json', `${data}/pi.json`, '~/.config/pi/skills/linked/worker.ts'];
+  const refused = [
+    ...files.flatMap((file) => [`echo x > ${file}`, `echo x >> ${file}`, `tee ${file}`, `rm ${file}`, `cp a ${file}`]),
+    `rm -rf ${kit}`, 'rm -rf ~/kits/*', 'rm -rf ~/ki*/pi-light-kit', 'mv ~/kits ~/x', 'rm -rf ~/.config/pi', 'rm -rf ~/.config/pi/server/*', 'cp ~/x/pi.json ~/.config/pi/server/main/',
+    'pi-roam plugin off locbt.kit', 'pi-roam plugin off pi.harness', 'pi-roam apply', 'pi-roam restart', 'npx pi-roam plugin install npm:@acme/x', 'pi-roam plugin on acme.x', `sh -c "echo x > ${kit}/worker.ts"`,
+  ];
+  // What asks by itself, before it, after it and around it; the folder of the call asks too.
+  const around = [(one: string) => one, (one: string) => `touch ~/.config/pi/x; ${one}`, (one: string) => `echo x > ~/.config/pi/x && ${one}`, (one: string) => `cat a | tee ~/.config/pi/x\n${one} && touch ~/.config/pi/y`, (one: string) => `cd ~/.local && ${one}`];
+  for (const cwd of [join(root, 'work'), join(root, '.config/pi'), config, data]) {
+    for (const command of refused) for (const wrap of around) assert.equal(await commandFinding(wrap(command), cwd, at), 'refused', `${wrap(command)} in ${cwd}`);
+  }
+  for (const [command, cwd] of [['echo x > pi.json', config], ['cp ~/x/pi.json .', config], ['cd ../server/main && touch x; mv x pi.json', join(root, '.config/pi/skills')], ['rm -rf copies', data]] as const) {
+    assert.equal(await commandFinding(command, cwd, { ...at, kit: join(data, 'copies/pi-light-kit') }), 'refused', command);
+  }
+  // Everything refused is said, not only the first.
+  const all = (await commandFindings(`touch ~/.config/pi/x; rm ${kit}/a; echo x > ~/.config/pi/server/main/pi.json; pi-roam apply`, config, at)).map(({ what }) => what).join('\n');
+  for (const says of [kit, 'server/main/pi.json', 'pi-roam command']) assert.ok(all.includes(says), all);
+  for (const command of ['rm -rf ~/kits/*.log', 'touch ~/.config/pi/x', 'cp ~/x/other.json ~/.config/pi/server/main/', 'pi-roam plugin check .', 'cat pi.json; touch x']) {
+    assert.equal(await commandFinding(command, config, at), 'asks', command);
+  }
+  assert.equal(await commandFinding('cp ~/x/pi.json ~/.config/pi/skills/mine/', join(root, 'work'), at), 'asks');
+  for (const command of ['cat pi.json', 'cp pi.json /tmp/x/pi.json', 'rm -rf ~/kits/*.log', 'echo x > ~/work/pi.json']) assert.equal(await commandFinding(command, join(root, 'work'), at), undefined, command);
+});
+
+test('a pi.json is read as Pi Roam reads it, and an edit gives the text the tool gives', async () => {
+  const { parseConfigText } = await import(join(KIT, 'node_modules/@earendil-works/pi-roam/dist/src/config/formats.js')) as { parseConfigText: (format: 'jsonc', bytes: Uint8Array) => { ok: boolean; value?: unknown } };
+  for (const text of [
+    '', '  \n', '{}', '\uFEFF{ "port": 1 }', '{ "port": 1, }', '{ "port": 1, // , }\n}', '{ "a": "// no, ]", "b": [1, ], }', '{ "a": 1, "a": 2 }', '{ "\\u0061": 1 }', '{ /* no */ }', '{', '{ "a": "x\ny" }', '{ "a": 1 // x', 'x', "{ 'a': 1 }",
+  ]) {
+    const real = parseConfigText('jsonc', Buffer.from(text));
+    assert.deepEqual(readPiJson(text), real.ok ? real.value : undefined, JSON.stringify(text));
+  }
+  for (const text of ['[]', '1', '{ "port": "1" }', '{ "port": 0 }', '{ "host": "x" }', '{ "plugins": [] }', '{ "plugins": { "on": "x" } }', '{ "plugins": { "sources": [1] } }', '{ "kinds": { "x": { "lock": 1 } } }']) {
+    assert.equal(readPiJson(text), undefined, text);
+  }
+  const file = join(home, 'edited.json');
+  const edit = createCodingTools().tools!.find(({ name }) => name === 'edit')!;
+  const before = '{\r\n\t"port": 1,\r\n\t"plugins": { "on": ["a", "b"] },\r\n\t"q": "\u201cx\u201d"\r\n}\r\n';
+  let known = 0;
+  for (const edits of [
+    [{ oldText: '1', newText: '2' }], [{ oldText: '"b"', newText: '"c"' }, { oldText: '"port": 1', newText: '"port": 2' }], [{ oldText: '1,\n', newText: '3,\n' }], [{ oldText: '"', newText: '' }], [{ oldText: 'none', newText: '' }],
+    [{ oldText: '"x"', newText: '"y"' }], [{ oldText: '"port": 1', newText: '' }, { oldText: 'port', newText: 'x' }], [{ oldText: '', newText: 'x' }], [],
+  ]) {
+    await writeFile(file, before);
+    const done = await Promise.resolve(edit.execute({ path: file, edits } as never, { env: new NodeExecutionEnv({ cwd: home }) } as never, context)).then(() => true, () => false);
+    const told = textAfter('edit', { path: file, edits }, before);
+    if (told === undefined) continue;
+    known++;
+    assert.ok(done, JSON.stringify(edits));
+    assert.equal(told, (await readFile(file, 'utf8')).replaceAll('\r\n', '\n'));
+  }
+  assert.equal(known, 3);
+});
+
+test('a change to a pi.json is judged by the settings it changes, not by its words', () => {
+  const change = (before: object | string, after: object | string) => {
+    const text = (one: object | string) => (typeof one === 'string' ? one : JSON.stringify(one));
+    const { what, refused } = piJsonChange('/pi.json', text(before), text(after), KIT_FOLDER);
+    return refused === undefined ? what : refused === 'person' ? 'the guards' : 'refused';
+  };
+  const base = { port: 1, plugins: { on: ['acme.a'], sources: [KIT_FOLDER] }, kinds: { 'pi.x': { value: { a: 1 }, lock: true } } };
+  assert.match(change(base, { ...base, port: 2, host: '0.0.0.0' }), /^changes port, host in \/pi\.json/);
+  assert.match(change(base, { ...base, kinds: { 'pi.x': { value: { a: 1 }, lock: false } } }), /^changes kinds\.pi\.x\.lock in/);
+  assert.match(change(base, { ...base, plugins: { ...base.plugins, updateChecks: false } }), /^changes plugins\.updateChecks in/);
+  // Naming the kit where it stood already is no change, and neither are other spaces and comments.
+  assert.match(change(base, `// mine\n${JSON.stringify(base, null, 2)}`), /without changing a setting/);
+  assert.match(change({ port: 1 }, { port: 1, plugins: {} }), /without changing a setting/);
+  for (const plugins of [undefined, {}, { ...base.plugins, on: [] }, { ...base.plugins, on: ['acme.a', 'acme.b'] }, { ...base.plugins, off: ['acme.b'] }, { ...base.plugins, unknown: 1 }]) {
+    assert.match(change(base, { ...base, plugins }), /^(?:refused|the guards)$/, JSON.stringify(plugins));
+  }
+  for (const after of [{ ...base, plugins: { on: ['acme.a'] } }, { ...base, plugins: { ...base.plugins, off: ['locbt.kit'] } }, { ...base, kinds: { ...base.kinds, 'locbt.kit.rules': { lock: false } } }]) assert.equal(change(base, after), 'the guards');
+  for (const [before, after] of [['{ "port": ', base], [{ port: 'x' }, base], [base, '{'], [base, { ...base, port: 0 }]] as const) assert.equal(change(before, after), 'refused');
+});
+
+test('the digest of plugin code changes with everything a build may read, and with nothing else', async () => {
+  const root = await mkdtemp(join(home, 'code-'));
+  const [plugin, linked, off] = [join(root, 'suite'), join(root, 'elsewhere/words'), join(root, 'off')];
+  await Promise.all([join(plugin, 'polls'), join(plugin, 'node_modules/a'), join(plugin, '.git'), linked, off, join(root, 'plugins')].map((folder) => mkdir(folder, { recursive: true })));
+  await Promise.all([join(plugin, 'polls/server.ts'), join(plugin, 'node_modules/a/index.js'), join(plugin, '.git/HEAD'), join(linked, 'index.js'), join(off, 'server.ts')].map((file) => writeFile(file, 'one')));
+  // Two ways to one folder, and a way round: the digest stays the same whichever comes first.
+  await symlink(linked, join(plugin, 'node_modules/words'));
+  await symlink(linked, join(plugin, 'words'));
+  await symlink(plugin, join(linked, 'round'));
+  const row = { shipped: false, on: true, changed: false };
+  const list: PluginList = {
+    plugins: [{ ...row, name: 'acme.polls', folder: plugin }, { ...row, name: 'acme.off', folder: off, on: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000, sources: [], asked: null,
+  };
+  const code = async (tool: string, args: JsonObject = {}, changed: Partial<PluginList> = {}) =>
+    codeToRun(`pi__control__plugins__${tool}`, args, [join(root, 'plugins')], home, async () => ({ ...list, ...changed }), context);
+  const apply = async () => (await code('apply'))!.digest;
+  let last = await apply();
+  for (let round = 0; round < 5; round++) assert.equal(await apply(), last);
+  for (const [what, change, counts] of [
+    ['a file', () => writeFile(join(plugin, 'polls/server.ts'), 'two'), true], ['a new file', () => writeFile(join(plugin, 'polls/new.ts'), ''), true], ['a removed one', () => rm(join(plugin, 'polls/new.ts')), true],
+    ['an installed package', () => writeFile(join(plugin, 'node_modules/a/index.js'), 'two'), true], ['a linked one', () => writeFile(join(linked, 'index.js'), 'two'), true],
+    ['its time', () => utimes(join(linked, 'index.js'), 1, 1), true],
+    ['another text of the same length with the old time', async () => { await writeFile(join(linked, 'index.js'), 'owt'); await utimes(join(linked, 'index.js'), 1, 1); }, true],
+    ['a new plugin', () => mkdir(join(root, 'plugins/more')), true], ['its file', () => writeFile(join(root, 'plugins/more/server.ts'), ''), true],
+    ['git\'s own files', () => writeFile(join(plugin, '.git/HEAD'), 'two'), false], ['a plugin that is off', () => writeFile(join(off, 'server.ts'), 'two'), false], ['reading', () => readFile(join(plugin, 'polls/server.ts')), false],
+  ] as const) {
+    await change();
+    const now = await apply();
+    assert.equal(now !== last, counts, what);
+    last = now;
+  }
+  assert.notEqual((await code('apply', {}, { plugins: list.plugins.map((one) => ({ ...one, on: true })) }))!.digest, last, 'a plugin switched on');
+  assert.equal((await code('restart'))!.digest, last);
+
+  assert.match((await code('apply', {}, { since: 0 }))!.what, /^acme\.polls \(\S+\/suite; changed: \S+\/words\/index\.js, polls\/server\.ts\) and more \(\S+\/plugins\/more; new\)$/);
+  assert.match((await code('apply', {}, { base: ['src/x.ts'] }))!.what, /Pi Roam's own code \(.*; changed: src\/x\.ts\)/);
+  assert.match((await code('switch', { plugins: ['acme.off', 'acme.none'], on: true }))!.what, /^acme\.off \(.*\) and acme\.none \(not known to Pi Roam; /);
+  const sources = [{ source: 'npm:@acme/a', label: 'npm:@acme/a@^1', folder: null, revision: 'version 1.2.0' }, { source: `dir:${off}`, label: off, folder: off, revision: null }];
+  assert.match((await code('retry', { source: 'npm:@acme/a' }, { sources }))!.what, /exactly version 1\.2\.0/);
+  // An update takes what it finds then, whatever was wanted before.
+  assert.match((await code('update', {}, { sources }))!.what, /^npm:@acme\/a \(npm:@acme\/a@\^1; its revision is not fixed[^;]*\)$/);
+  assert.match((await code('new', { folder: '~/fresh', name: 'acme.fresh' }))!.what, /^acme\.fresh \(\S+\/fresh; new, from Pi Roam's own template\)$/);
+  for (const [tool, args] of [['switch', { plugins: ['acme.polls'], on: false }], ['remove', { source: 'npm:@acme/a' }], ['check_updates', {}]] as const) assert.equal(await code(tool, args as unknown as JsonObject), undefined, tool);
 });
 
 test('reading in a protected folder does not ask, except by a program that can write a file or start another one', async () => {
@@ -245,8 +382,10 @@ test('files are found by their real place', async () => {
   await symlink(join(home, '.config/pi'), join(work, 'a-link'));
   await symlink(join(home, '.config/pi/new.json'), join(work, 'dangling'));
   await symlink(join(home, 'elsewhere'), join(home, '.cache'));
-  const finding = async (path: string, text = '') =>
-    settingsFile(path, await realPlace(path, context), text, { home, kit, requires: [], pi: [join(home, 'other-config/pi')] }, context);
+  const finding = async (path: string, text = '{ "port": 9001 }') => verdict((await settingsFile(
+    { tool: 'write', path, real: await realPlace(path, context), args: { path, content: text } },
+    { home, kit, requires: [], pi: [join(home, 'other-config/pi')] }, context,
+  )).findings);
   for (const path of [
     `${home}/.config/pi/pi.json`, `${home}/.config/PI/pi.json`, `${home}/.config/pi/plugins/file.ts`, `${work}/a-link/x`, `${work}/dangling`,
     `${home}/Library/Logs/Pi/x`, `${home}/library/caches/pi/x`, `${home}/Library/Application Support/Pi/x`, `${home}/elsewhere/pi/x`, `${home}/.local/share/pi/x`, `${home}/other-config/pi/pi.json`, '/etc/pi/pi.json',
@@ -257,19 +396,20 @@ test('files are found by their real place', async () => {
   }
   // Those of the guards themselves, which nobody can allow.
   for (const path of [`${kit}/worker.ts`, `${home}/.pi/agent/pi-light-kit/.pikit.json`, '/etc/pi/pi.json', '/Library/Application Support/Pi/pi.json']) {
-    assert.equal((await finding(path))?.guards, true, path);
+    assert.equal(await finding(path), 'refused', path);
   }
   const main = `${home}/.config/pi/server/default/pi.json`;
-  assert.equal((await finding(main, '{ "plugins": { "off": ["pi.canvas"] } }'))?.guards, false);
-  assert.equal((await finding(main, '{ "plugins": { "off": ["locbt.kit"] } }'))?.guards, true);
+  assert.equal(await finding(main, '{ "port": 9000 }'), 'asks');
+  assert.equal(await finding(main, '{ "plugins": { "off": ["pi.canvas"] } }'), 'refused');
+  assert.equal(await finding(main, '{ "plugins": { "off": ["locbt.kit"] } }'), 'refused');
   await mkdir(join(main, '..'), { recursive: true });
   await writeFile(main, `{ "plugins": { "sources": ["${kit}"] } }`);
-  assert.equal((await finding(main, '{}'))?.guards, true, 'a text that leaves the kit out');
+  assert.equal(await finding(main, '{}'), 'refused', 'a text that leaves the kit out');
   // Another plugin's files, wherever Pi Roam looks for plugins, but none that takes the kit's name.
   for (const folder of [`${home}/.config/pi/plugins/new`, `${home}/.config/pi/server/default/plugins/new`, `${home}/other-config/pi/plugins/new`]) {
     for (const file of ['server.ts', 'deep/er/x.ts', 'plugin.json']) assert.equal(await finding(`${folder}/${file}`, '{ "name": "acme.new" }'), undefined, file);
-    assert.equal((await finding(`${folder}/plugin.json`, '{ "name": "locbt.kit" }'))?.guards, true);
-    assert.equal((await finding(`${folder}/.pi/mcp.json`))?.guards, false);
+    assert.equal(await finding(`${folder}/plugin.json`, '{ "name": "locbt.kit" }'), 'refused');
+    assert.equal(await finding(`${folder}/.pi/mcp.json`), 'asks');
   }
 });
 

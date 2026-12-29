@@ -10,6 +10,7 @@ import { type ExecutionEnv, type Extension, NodeExecutionEnv, type TaskId, type 
 import type { Approvals, Decision, Question } from '../approvals.ts';
 import { gateExtension, type GateOptions, type OpenCall } from '../gate.ts';
 import { LIMITS, type StartProcess } from '../guard-process.ts';
+import type { PluginList } from '../plugin-list.ts';
 import { missingParts, PROBE, probeAnswer, type Registered } from '../self-check.ts';
 import { ASKS, FENCED_TOOLS, RUNS_AGAIN } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
@@ -32,6 +33,9 @@ const withPart = (env: ExecutionEnv, parts: Readonly<Record<string, unknown>>) =
     return typeof value === 'function' ? value.bind(target) : value;
   },
 });
+
+/** What Pi Roam's server says of a Pi with nothing but its own plugins. */
+const NO_PLUGINS: PluginList = { plugins: [], base: [], own: '/nowhere', since: 0, sources: [], asked: null };
 
 /** A gate whose guards allow everything at once, with what the test changes. */
 function gate(changes: Partial<GateOptions> = {}) {
@@ -60,6 +64,7 @@ function gate(changes: Partial<GateOptions> = {}) {
     own: { node: process.execPath, kit: KIT, version: '1.2.3', requires: ['pi.harness'] },
     piFolders: [],
     identify: async () => undefined,
+    plugins: async () => NO_PLUGINS,
     approvals,
     calls,
     ...rest,
@@ -70,8 +75,11 @@ function gate(changes: Partial<GateOptions> = {}) {
     afterTool: (call: ToolHookCall, result: object, api: object, context: Context) => { diagnostics?: unknown[] } | undefined;
   };
   let id = 0;
+  /** What the calls remember while they wait, by call. */
+  const memos = new Map<string, unknown>();
+  const memo = async (key: string, candidate: unknown) => memos.get(key) ?? (memos.set(key, candidate), candidate);
   /** One call, up to its result; answers with what the hook said and what the tool ran with. */
-  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent, conversation = 'conversation', extensions = [extension] }: {
+  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent, conversation = 'conversation', extensions = [extension], taskId = `task-${id++}` }: {
     readonly context?: Context;
     /** What a later plugin's hook does with the call. */
     readonly later?: (call: ToolHookCall) => unknown;
@@ -79,10 +87,11 @@ function gate(changes: Partial<GateOptions> = {}) {
     readonly conversation?: string;
     /** What the calling agent has. */
     readonly extensions?: readonly Registered[];
+    /** The call's own id: a call that wakes from its wait has the one it had. */
+    readonly taskId?: string;
   } = {}) => {
-    const taskId = `task-${id++}`;
     const call = { id: taskId, name: tool, arguments: args, ...(parent === undefined ? {} : { parent: { taskId: parent } }) } as unknown as ToolHookCall;
-    const api = { taskId, conversationId: conversation, env, agent: async () => ({ extensions }) };
+    const api = { taskId, conversationId: conversation, env, agent: async () => ({ extensions }), memo: (name: string, candidate: unknown) => memo(`${taskId} ${name}`, candidate) };
     let ran: unknown;
     let error: Error | undefined;
     const answer = await beforeTool(call, api, context).catch((thrown: Error) => ({ block: `threw: ${thrown.message}` }));
@@ -278,7 +287,7 @@ test('what a person allowed runs once, with exactly those arguments, for every t
   }
   // One yes is one run, also when another plugin around the tool runs it twice.
   const call = { id: 'again', name: 'pi__control__plugins__apply', arguments: args } as unknown as ToolHookCall;
-  const api = { taskId: 'again', conversationId: 'conversation' };
+  const api = { taskId: 'again', conversationId: 'conversation', memo: async (_name: string, candidate: unknown) => candidate };
   await beforeTool(call, api, BACKGROUND_CONTEXT);
   assert.deepEqual((await again(call.name, args)).ran, args);
   assert.match((await again(call.name, args)).error!, /this call was not checked/);
@@ -315,6 +324,52 @@ test('no answer of a person lets an agent switch off, remove or replace the guar
   assert.equal(asked.length, 0);
   for (const args of [{ plugins: ['pi.canvas'], on: false }, { plugins: ['acme.x'], on: true }]) assert.deepEqual((await run('pi__control__plugins__switch', args)).ran, args);
   assert.equal(asked.length, 2);
+});
+
+test('a yes that comes after a wait holds for the plugin code, or the pi.json, of the first question alone', async () => {
+  const data = join(folder, 'waiting');
+  const plugin = join(data, 'plugins/acme');
+  const settings = join(data, 'pi.json');
+  await mkdir(plugin, { recursive: true });
+  await writeFile(settings, '{ "port": 1 }');
+  let answer: Decision = { kind: 'sleep', sleep: { until: 1 } };
+  const seen: Question[] = [];
+  const { run, calls } = gate({ piFolders: [data], approvals: async (question) => { seen.push(question); return answer; } });
+  for (const [tool, args, file] of [
+    ['pi__control__plugins__apply', {}, join(plugin, 'server.ts')], ['pi__control__plugins__restart', {}, join(plugin, 'server.ts')],
+    ['write', { path: settings, content: '{ "port": 2 }' }, settings], ['edit', { path: settings, edits: [{ oldText: '"port": 1', newText: '"port": 2' }] }, settings],
+  ] as const) {
+    for (const changes of [false, true]) {
+      const taskId = `${tool} ${changes}`;
+      answer = { kind: 'sleep', sleep: { until: 1 } };
+      assert.deepEqual((await run(tool, args, { taskId })).answer, { sleep: { until: 1 } });
+      if (changes) await writeFile(file, '{ "port": 1, "host": "127.0.0.1" }');
+      answer = { kind: 'run' };
+      const { answer: said, ran } = await run(tool, args, { taskId });
+      if (changes) assert.match(said!.block!, /changed while the question waited\. Make the call again/, taskId);
+      assert.deepEqual(ran, changes ? undefined : args, taskId);
+      if (file === settings) await writeFile(settings, '{ "port": 1 }');
+      else await rm(file, { force: true });
+    }
+    // The change comes after the yes.
+    const late = await run(tool, args, { later: () => writeFile(file, '{ "port": 1, "host": "0.0.0.0" }') });
+    assert.match(late.error!, /changed after the question\. Make the call again/, tool);
+    assert.equal(late.ran, undefined);
+    if (file === settings) await writeFile(settings, '{ "port": 1 }');
+  }
+  for (const { basis } of seen) assert.match(basis!, /^[\da-f]{64}$/);
+  assert.equal(calls.size, 0);
+});
+
+test('without the list of plugins no plugin code runs, and neither files nor commands that could change it', async () => {
+  const { run, asked } = gate({ plugins: async () => { throw new Error('the server gave no list'); } });
+  for (const [tool, args] of [['pi__control__plugins__apply', {}], ['pi__control__plugins__switch', { plugins: ['acme.x'], on: true }], ['write', { path: 'a', content: '' }], ['bash', { command: 'touch x' }]] as const) {
+    const { answer, ran } = await run(tool, args);
+    assert.match(answer!.block!, /the server gave no list/, tool);
+    assert.equal(ran, undefined);
+  }
+  assert.equal(asked.length, 0);
+  for (const [tool, args] of [['read', { path: 'a' }], ['pi__control__plugins__list', {}]] as const) assert.deepEqual((await run(tool, args)).ran, args);
 });
 
 test('the question names the things and places whose ids are in the arguments, and does without when that fails', async () => {
@@ -451,6 +506,8 @@ test('the gate answers the probe itself, with its version and what the agent has
   assert.equal(await probe([{ ...extension, wraps: extension.wraps!.slice(2, -3) }]), probeAnswer('1.2.3', ['the lock on read', 'the lock on write', 'the lock on 3 other tools']));
   assert.match((await probe([]))!, /does NOT check every tool call of this agent\. The self-check misses: the gate\./);
   assert.equal(started() + asked.length, 0);
+  const alone = gate({ plugins: async () => { throw new Error('no server part'); } });
+  assert.equal((await alone.run('bash', { command: PROBE })).answer?.block, probeAnswer('1.2.3', ["the server's list of plugins"]));
   // Anything more than the probe is a command like any other.
   assert.doesNotMatch((await gate().run('bash', { command: `${PROBE}; true` })).answer?.block ?? '', /self-check/);
 });

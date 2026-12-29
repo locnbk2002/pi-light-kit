@@ -16,11 +16,20 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
   yes the call runs once, with exactly those arguments; if another plugin changed them, it does not run. Two limits: some
   tools take a name and look up what has it only while they run, and a tool the kit does not know, such as one of an MCP
   server, has only the question, not the second check.
-- Writing a plugin does not ask for every file, also not in Pi Roam's plugin folders, because Pi Roam runs none of it
-  yet. It runs at the steps that ask: making or installing the plugin, `apply`, and a restart. A restart that a person or
-  the computer makes runs it too, without a question.
-- No yes lets an agent change the guards: switch off, remove or replace this plugin, or edit its folder, its settings,
-  the device policy or a `pi.json` that names it. A person does that.
+- A question that runs plugin code (making, installing, updating or switching on a plugin, `apply`, a restart) names the
+  plugins, their folders or sources, and the changed files. The yes holds for that code alone: if a file of any plugin
+  that would run changes before the call does, it does not run and has to ask again. A package or repository without a
+  fixed version cannot be held to anything, and an update never can; the question says so.
+- Writing a plugin does not ask, also not in Pi Roam's plugin folders. The code Pi Roam builds into a plugin runs only at
+  the steps above. That is not so for files a plugin reads while it runs, and for packages it does not have built in
+  (`chord.external`): they count at once, or in the next session. So changing the folder of a plugin that is switched on
+  and does this asks once for that folder and session. A restart that a person or the computer makes runs all changed
+  code, without a question.
+- Pi Roam also applies `pi.json` as soon as it changes. `write` and `edit` ask with the names of the settings that would
+  change. They are refused when the file says afterwards that other plugins run, or cannot be read; the plugin tools do
+  that. A command never changes a `pi.json`, and none that applies, restarts, installs or switches on with `pi-roam` runs.
+- No yes lets an agent change the guards: switch off, remove or replace this plugin, or edit its folder, its settings or
+  the device policy. A person does that.
 - Agents cannot use terminals. People still can.
 - Agents work only on the machine Pi Roam runs on. On any other one `read`, `write`, `edit` and `bash` do not run, and no
   agent sends a subagent there.
@@ -31,6 +40,10 @@ These rules prevent accidents. They are not a sandbox: a script that builds its 
 them. The file a path leads to is looked up once more right before `read`, `write` and `edit` run, but in the instant
 between that look and the opening of the file another program could still turn a link. For a command there is no such
 second look: only the shell knows which files it opens.
+
+The same instant is there between the last look at a plugin's code and Pi Roam's own reading of it. Whether a plugin reads
+its files while it runs is told by its source (`pluginFile`, `chord.external`); one that opens them in another way is not
+noticed.
 
 Two things differ from the Pi CLI. `PI_KIT_HOME` does not count: the guards always read their settings below the home
 folder. And Pi Roam knows no trusted projects, so the guards treat every folder as one that is not trusted.

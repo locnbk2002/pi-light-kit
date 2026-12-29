@@ -4,6 +4,9 @@
 import { readFile } from 'node:fs/promises';
 import type { JsonObject } from '@earendil-works/pi-roam/v1';
 
+/** What to do instead of a call about the guards. */
+export const ONLY_A_PERSON = 'Nobody can allow an agent to do that: a person does it. Say what you would change and why, and do not try another way';
+
 const NAME = 'locbt.kit';
 /** The kit's name in Pi Roam, or a source it comes from: a folder, a repository or a package of that name. */
 const KIT = /(?<![\w.-])locbt\.kit(?![\w-])|(?:^|[\s/:@"'])pi-light-kit(?:\.git)?(?=$|[\s/@#"',])/i;
@@ -29,7 +32,16 @@ export async function toolChangesKit(tool: string, args: JsonObject, kit: Kit): 
   return tool.endsWith('__install') && typeof args.source === 'string' && (await nameOfPluginIn(args.source)) === NAME;
 }
 
-/** Whether `words`, which name the `pi-roam` command, would do so. */
+/**
+ * Whether `words`, which name the `pi-roam` command, would run plugin code. A command says too little of it for a person
+ * to decide on; the plugin tools' questions name the code.
+ */
+export const commandRunsPlugins = (words: readonly string[]): boolean =>
+  words.some((word) => (words.includes('plugin') ? RUNS_PLUGIN : RUNS_ALL).has(word));
+const RUNS_PLUGIN: ReadonlySet<string> = new Set(['install', 'new', 'update', 'retry', 'on']);
+const RUNS_ALL: ReadonlySet<string> = new Set(['apply', 'restart', 'start', 'server']);
+
+/** Whether they would switch off, remove or replace the kit. */
 export const commandChangesKit = (words: readonly string[], { folder, requires }: Pick<Kit, 'folder' | 'requires'>): boolean =>
   words.some((word) => VERBS.has(word)) && words.some((word) => namesKit(word, folder) || (requires.includes(word) && words.includes('off')));
 

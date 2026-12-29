@@ -45,7 +45,7 @@ test('a file found under another spelling is checked as the file it is', async (
   ]);
   for (const result of [link, servers, secret, asAddress]) assert.match(result!.text, NEEDS_APPROVAL);
   // The question names the file that would be opened, not the name that was typed.
-  assert.match(link!.text, /it writes \S*\/l\u2019ami\/pi\.json/);
+  assert.match(link!.text, /it changes a in \S*\/l\u2019ami\/pi\.json/);
   assert.match(secret!.text, /it would read d\u2019or\/\.env\.local/);
   assert.equal(readFileSync(join(settings, 'pi.json'), 'utf8'), '{ "a": 1 }');
   assert.equal(readFileSync(join(world.folder, 'd\u2019or/mcp.json'), 'utf8'), '{ "a": 1 }');

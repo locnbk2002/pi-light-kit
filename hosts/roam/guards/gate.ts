@@ -7,8 +7,12 @@
 // place's environment. The wrapper runs the tool with exactly those, and refuses without a permit or when the call, the
 // place or the file its path leads to is no longer the same. Between that last look and the tool's own opening of the
 // file stays an instant in which another program could still swap a link: Pi Roam's tools take a path, not an open file.
-// The other tools get their approved arguments; what they look up by a name while they run is their own affair.
+// The other tools get their approved arguments; what they look up by a name while they run is their own affair, but for
+// plugin code: a yes to run it holds for the code the question named. The same goes for the text of a `pi.json` a call
+// changes. Both are looked at again when an answer arrives and directly before the run.
 
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
 import { conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
@@ -23,9 +27,10 @@ import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-pro
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
 import type { Identified } from './identify.ts';
 import { type Installation, onThisMachine } from './installation.ts';
-import { type Kit, textsIn, toolChangesKit } from './kit-itself.ts';
+import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
 import { fullPath, openedPath } from './opened-path.ts';
-import { isWithin, type Places, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
+import { codeToRun, type ReadPluginList } from './plugin-code.ts';
+import { contentOf, isWithin, type Places, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
 import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
 
@@ -42,6 +47,8 @@ export type GateOptions = {
   readonly piFolders: readonly string[];
   /** What the agents name by an id; `undefined` when it is not known. */
   readonly identify: (id: unknown, context: Context) => Promise<Identified | undefined>;
+  /** Which plugins there are, from Pi Roam's server. */
+  readonly plugins: ReadPluginList;
   readonly approvals: Approvals;
   readonly limits?: Limits;
   /** Where the calls on their way are kept: a map of its own by default. */
@@ -50,9 +57,19 @@ export type GateOptions = {
 
 type GateSleep = NonNullable<NonNullable<HookAnswer>['sleep']>;
 
+/** What a yes was given for besides the arguments: it holds only while this stays the same. */
+type Basis = {
+  /** Its name, for a call that comes too late. */
+  readonly name: string;
+  readonly digest: string;
+  /** The digest as it is now. */
+  readonly now: (context: Context) => Promise<string>;
+};
+
 /** What a checked call may run with. The arguments are a copy nobody can change. */
 type Permit = {
   readonly arguments: JsonObject;
+  readonly basis?: Basis;
   /** Where, for a guarded tool. */
   readonly place?: {
     readonly location: Location;
@@ -73,6 +90,8 @@ type Checked =
     /** Whether the arguments are other ones than the call's. */
     readonly changed: boolean;
     readonly reasons: readonly string[];
+    /** Plugin folders for which one yes holds until the session ends. */
+    readonly folders: readonly string[];
     readonly remarks: readonly string[];
   };
 
@@ -83,11 +102,16 @@ const MAX_REMARKS = 16;
 const ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const MAX_THINGS = 8;
 
-const ONLY_A_PERSON = 'Nobody can allow an agent to do that: a person does it. Say what you would change and why, and do not try another way';
+/** The memo that keeps what the first question of a call was about while the call waits. */
+const ASKED_ABOUT = 'locbt.kit.asked-about';
+
+const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export function gateExtension(options: GateOptions): Extension {
   const { calls = new Map<TaskId, OpenCall>(), limits = LIMITS, session, startProcess: start, own, piFolders } = options;
   const kit: Kit = { folder: own.kit, requires: own.requires, updatedByPi: piFolders.some((folder) => isWithin(own.kit, folder)) };
+  /** Plugin folders in which a person let this session change files. */
+  const allowedFolders = new Set<string>();
   const remark = (call: OpenCall | undefined, texts: Iterable<string>) => {
     for (const text of texts) if (call !== undefined && call.remarks.size < MAX_REMARKS) call.remarks.add(text);
   };
@@ -98,12 +122,15 @@ export function gateExtension(options: GateOptions): Extension {
 
   /** Asks the approvals: the only way past an "ask". They get copies, so nothing they do changes the call. */
   const ask = async (
-    question: { readonly call: ToolHookCall; readonly arguments: JsonObject; readonly location: Location | undefined; readonly reasons: readonly string[] },
+    question: { readonly call: ToolHookCall; readonly arguments: JsonObject; readonly location: Location | undefined; readonly reasons: readonly string[]; readonly basis: Basis | undefined },
     api: HookApi,
     context: Context,
   ): Promise<HookAnswer> => {
-    const { call, reasons } = question;
-    const copy = { ...question, call: { ...call, arguments: frozenCopy(call.arguments) }, arguments: frozenCopy(question.arguments) };
+    const { call, reasons, basis, location } = question;
+    if (basis !== undefined && (await within(limits.answerMs, context, (limited) => api.memo(ASKED_ABOUT, basis.digest, limited))) !== basis.digest) {
+      return { block: `${call.name} did not run: ${basis.name} changed while the question waited. Make the call again, which asks a new one.` };
+    }
+    const copy = { call: { ...call, arguments: frozenCopy(call.arguments) }, arguments: frozenCopy(question.arguments), location, reasons, basis: basis?.digest };
     let things: readonly Identified[] = [];
     try {
       const ids = [...new Set(textsIn(question.arguments).filter((text) => ID.test(text)))].slice(0, MAX_THINGS);
@@ -128,8 +155,10 @@ export function gateExtension(options: GateOptions): Extension {
   /** The answer to the probe: that this gate runs, and what of it the calling agent has. */
   const probe = (api: HookApi, context: Context): Promise<HookAnswer> =>
     within(limits.callMs, context, async (limited) => {
-      const { extensions } = await api.agent(limited);
-      return { block: probeAnswer(options.own.version, missingParts(extensions, options.name)) };
+      const [{ extensions }, list] = await Promise.all([api.agent(limited), within(limits.answerMs, limited, (soon) => options.plugins(undefined, soon)).catch(() => undefined)]);
+      context.abortSignal?.throwIfAborted();
+      const missing = [...missingParts(extensions, options.name), ...(list === undefined ? ["the server's list of plugins"] : [])];
+      return { block: probeAnswer(options.own.version, missing) };
     }, 'the self-check');
 
   /**
@@ -145,6 +174,13 @@ export function gateExtension(options: GateOptions): Extension {
     if (typeof machine !== 'string') return false;
     const env = await options.harness()?.env({ machine, folder: '/' } as Location, context);
     return env !== undefined && onThisMachine(env);
+  };
+
+  const placesOf = async ({ home, kit: folder, requires }: Installation, context: Context): Promise<Places> => {
+    const { plugins } = await options.plugins(undefined, context);
+    const own = await realPlace(folder, context);
+    const running = await Promise.all(plugins.filter(({ on }) => on).map(async (one) => ({ name: one.name, folder: await realPlace(one.folder, context) })));
+    return { home, kit: folder, requires, pi: piFolders, running: running.filter((one) => one.folder !== own) };
   };
 
   /** Everything between a call of a guarded tool and the question whether it may run. */
@@ -169,12 +205,17 @@ export function gateExtension(options: GateOptions): Extension {
         if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
         const args = frozenCopy(outcome.arguments ?? given);
         const target = await targetOf(tool, args, env, limited);
-        const settings = await settingsFinding(tool, args, target, env, { home: at.home, kit: at.kit, requires: at.requires, pi: options.piFolders }, limited);
-        if (settings?.guards === true) return no(`it ${settings.what}. ${ONLY_A_PERSON}`);
+        const { findings, content } = await settingsFindings(tool, args, target, env, () => placesOf(at, limited), limited);
+        const refused = findings.filter((one) => one.refused !== undefined);
+        if (refused.length > 0) return no(`it ${refused.map(({ what }) => what).join('; and it ')}. ${[...new Set(refused.map((one) => one.refused))].join('. ')}`);
+        const asks = findings.filter(({ folder }) => folder === undefined || !allowedFolders.has(folder));
+        const basis = content === undefined || target === undefined ? undefined
+          : { name: String(args.path), digest: digestOf(content), now: async () => digestOf(await contentOf(target)) };
         return {
-          permit: { arguments: args, place: { location, env, target } },
+          permit: { arguments: args, place: { location, env, target }, ...(basis === undefined ? {} : { basis }) },
           changed: !isDeepStrictEqual(args, called),
-          reasons: [...(outcome.verdict === 'ask' ? [outcome.reason] : []), ...(settings === undefined ? [] : [`it ${settings.what}`])],
+          reasons: [...(outcome.verdict === 'ask' ? [outcome.reason] : []), ...asks.map(({ what }) => `it ${what}`)],
+          folders: asks.flatMap(({ folder }) => folder ?? []),
           remarks: outcome.warnings,
         };
       });
@@ -187,10 +228,11 @@ export function gateExtension(options: GateOptions): Extension {
   const guard = async (tool: GuardedTool, call: ToolHookCall, open: OpenCall, api: HookApi, context: Context): Promise<HookAnswer> => {
     const checked = await check(tool, call, api, context);
     if ('block' in checked) return checked;
-    const { permit, changed, reasons, remarks } = checked;
+    const { permit, changed, reasons, folders, remarks } = checked;
     if (reasons.length > 0) {
-      const decision = await ask({ call, arguments: permit.arguments, location: permit.place?.location, reasons }, api, context);
+      const decision = await ask({ call, arguments: permit.arguments, location: permit.place?.location, reasons, basis: permit.basis }, api, context);
       if (decision !== undefined) return decision;
+      for (const folder of folders) allowedFolders.add(folder);
     }
     remark(open, remarks);
     open.permit = permit;
@@ -204,18 +246,26 @@ export function gateExtension(options: GateOptions): Extension {
     if (call.name === 'bash' && call.arguments.command === PROBE) return probe(api, context);
     if (rule.kind === 'guard') return guard(call.name as GuardedTool, call, open, api, context);
     const args = frozenCopy(call.arguments);
+    const home = homedir();
+    const folders = pluginFolders({ home, pi: piFolders });
     const found = await within(limits.callMs, context, async (limited) => {
       if (rule.kind === 'place') return (await staysHere(args.location, limited)) ? 'harmless' : { no: rule.why };
       if (rule.kind === 'thing' && PASSIVE_KINDS.has((await options.identify(args.thing, limited))?.kind ?? '')) return 'harmless';
       if (await toolChangesKit(call.name, args, kit)) return { no: `it would switch off, remove or replace the guards of pi-light-kit. ${ONLY_A_PERSON}` };
-      return { location: await locationOf(api.conversationId, limited) };
+      const run = (soon: Context) => codeToRun(call.name, args, folders, home, options.plugins, soon);
+      const [location, code] = await Promise.all([locationOf(api.conversationId, limited), run(limited)]);
+      const basis: Basis | undefined = code && { name: 'the plugin code', digest: code.digest, now: async (soon) => (await run(soon))?.digest ?? '' };
+      return { location, basis, reason: code === undefined ? rule.why : `${rule.why}: ${code.what}` };
     });
-    if (found !== 'harmless') {
-      if ('no' in found) return { block: `${call.name} did not run: ${found.no}.` };
-      const decision = await ask({ call, arguments: args, location: found.location, reasons: [rule.why] }, api, context);
-      if (decision !== undefined) return decision;
+    if (found === 'harmless') {
+      open.permit = { arguments: args };
+      return undefined;
     }
-    open.permit = { arguments: args };
+    if ('no' in found) return { block: `${call.name} did not run: ${found.no}.` };
+    const { location, basis, reason } = found;
+    const decision = await ask({ call, arguments: args, location, reasons: [reason], basis }, api, context);
+    if (decision !== undefined) return decision;
+    open.permit = { arguments: args, ...(basis === undefined ? {} : { basis }) };
     return undefined;
   };
 
@@ -264,7 +314,7 @@ export function gateExtension(options: GateOptions): Extension {
           if (open !== undefined) delete open.permit;
           if (permit === undefined) throw no('this call was not checked. Make it again.');
           if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
-          const { arguments: checked, place } = permit;
+          const { arguments: checked, place, basis } = permit;
           if (place !== undefined && isGuarded(name)) {
             const { location, env, target } = place;
             await within(limits.runMs, context, async (limited) => {
@@ -276,6 +326,9 @@ export function gateExtension(options: GateOptions): Extension {
                 throw no('its path names another file than when it was checked. Make it again.');
               }
             }, `${name} did not run: the last look at its place`);
+          }
+          if (basis !== undefined && (await within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`)) !== basis.digest) {
+            throw no(`${basis.name} changed after the question. Make the call again, which asks a new one.`);
           }
           // A person's Stop counts until the very start.
           context.abortSignal?.throwIfAborted();
@@ -306,11 +359,13 @@ async function asOpened(tool: GuardedTool, args: JsonObject, env: ExecutionEnv, 
   return path === args.path ? args : { ...args, path };
 }
 
-/** What the call would change of Pi Roam's own settings, if anything. */
-async function settingsFinding(tool: GuardedTool, args: JsonObject, target: string | undefined, env: ExecutionEnv, places: Places, context: Context) {
-  if (tool === 'read') return undefined;
-  if (target === undefined) return settingsCommand(env, String(args.command), places, context);
-  return settingsFile(await fullPath(env, String(args.path), context), target, textsIn(args).join('\n'), places, context);
+/** What the call would change of Pi Roam's own settings and plugins; `content` as `settingsFile` answers it. */
+async function settingsFindings(
+  tool: GuardedTool, args: JsonObject, target: string | undefined, env: ExecutionEnv, places: () => Promise<Places>, context: Context,
+): Promise<Awaited<ReturnType<typeof settingsFile>>> {
+  if (tool === 'read') return { findings: [] };
+  if (tool === 'bash' || target === undefined) return { findings: await settingsCommand(env, String(args.command), await places(), context) };
+  return settingsFile({ tool, path: await fullPath(env, String(args.path), context), real: target, args }, await places(), context);
 }
 
 /** Where the path of a call leads, links followed; `undefined` for `bash`, whose paths only the shell knows. */
