@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+// Lists every call that waits for a person, in all sessions of a Pi Roam, and withdraws them, before the kit is updated
+// or removed there. The steps around it are in the kit's README.md, "Before an update, a rollback or a removal".
+//
+//   node waiting-calls.mjs refuse <data folder>     from now on every call of every agent is refused
+//   node waiting-calls.mjs list <data folder>       what waits now; changes nothing
+//   node waiting-calls.mjs withdraw <data folder>   withdraws it all, then lists again
+//   node waiting-calls.mjs resume <data folder>     calls are checked as usual again
+//
+// `pi-roam status` names the data folder. Run it as the user Pi Roam runs as, while Pi Roam runs with the kit on.
+// It can allow no call. Exit code of `list` and `withdraw`: 0 only when every call is refused and nothing is left; 1 when
+// something is left or calls are not refused yet; 2 when that could not be found out.
+//
+// Plain JavaScript with no imports from the kit, so that it runs with any Node, also from another checkout.
+
+import { connect } from 'node:net';
+import { resolve } from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+/** The server's side: waiting-command.ts. */
+const COMMAND = 'locbt-kit-waiting-calls';
+const ASK_MS = 120_000;
+/** How long agents that were told "refused" get to end their turn. */
+const SETTLE_MS = 30_000;
+const LISTED = 200;
+
+const USAGE = 'usage: waiting-calls.mjs refuse | list | withdraw | resume <data folder of the Pi, as `pi-roam status` names it>';
+
+/** Something that leaves unknown whether calls wait. */
+class Unconfirmed extends Error {}
+
+/**
+ * One command to the server in `folder`, through the socket Pi Roam's own command line uses. Pi Roam documents the
+ * command registry but not what is written to the socket, so any other answer than the expected one is an error.
+ */
+export function askServer(folder, args, ms = ASK_MS) {
+  // A path below a long folder may be too long for a socket, so the folder is entered and the name alone is used.
+  process.chdir(folder);
+  return new Promise((done, fail) => {
+    const socket = connect({ path: 'server.sock' });
+    const end = (settle, value) => {
+      socket.destroy();
+      settle(value);
+    };
+    let text = '';
+    socket.setTimeout(ms, () => end(fail, new Unconfirmed(`Pi Roam did not answer within ${ms / 1000} s`)));
+    socket.once('error', (error) => end(fail, new Unconfirmed(`Pi Roam in ${folder} cannot be reached (${error.message}). It has to run, as this user`)));
+    socket.once('close', () => fail(new Unconfirmed('Pi Roam closed the connection without an answer')));
+    socket.setEncoding('utf8');
+    socket.once('connect', () => socket.write(`${JSON.stringify({ kind: 'command', name: COMMAND, args })}\n`));
+    socket.on('data', (part) => {
+      text += part;
+      const line = text.indexOf('\n');
+      if (line < 0) return;
+      let answer;
+      try {
+        answer = JSON.parse(text.slice(0, line));
+      } catch {
+        return end(fail, new Unconfirmed('Pi Roam answered something that is not JSON'));
+      }
+      if (answer?.kind === 'answer') return end(done, answer.value);
+      const why = {
+        unknown: 'its server does not have this kit, or it is switched off: calls that wait would not be checked when they wake',
+        starting: 'it is still starting; try again in a moment',
+        failed: String(answer?.error),
+      }[answer?.kind];
+      end(fail, new Unconfirmed(`Pi Roam did not run the command: ${why ?? JSON.stringify(answer).slice(0, 200)}`));
+    });
+  });
+}
+
+/** Since when every call is refused, `null` for not at all. */
+function refusingOf(state) {
+  if (state?.refusing !== null && !Number.isInteger(state?.refusing)) throw new Unconfirmed('the kit did not say whether calls are refused');
+  return state.refusing;
+}
+
+/** Everything that waits, all pages of it, and the sessions still at work. `ask` sends one command. */
+export async function look(ask) {
+  const refusing = refusingOf(await ask({ do: 'state' }));
+  const calls = [];
+  let pages = 0;
+  for (let after; ;) {
+    const page = await ask({ do: 'page', ...(after === undefined ? {} : { after }) });
+    if (!Array.isArray(page?.rows)) throw new Unconfirmed('a page of the waiting calls was not understood');
+    pages++;
+    calls.push(...page.rows);
+    if (page.next === null) break;
+    if (typeof page.next !== 'string' || page.next === after) throw new Unconfirmed('the list of waiting calls has no end');
+    after = page.next;
+  }
+  const working = await ask({ do: 'working' });
+  if (!Array.isArray(working?.sessions)) throw new Unconfirmed('the list of sessions at work was not understood');
+  return { refusing, calls, pages, working: working.sessions };
+}
+
+const isDone = ({ refusing, calls, working }) => refusing !== null && calls.length === 0 && working.length === 0;
+
+/** Control characters written out: a title comes from an agent and must not steer the terminal. */
+const plain = (text) => String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (sign) => `\\u{${sign.codePointAt(0).toString(16)}}`);
+
+function report({ refusing, calls, pages, working }, say) {
+  say(refusing === null
+    ? 'Calls are NOT refused: agents can still start new ones and ask for more approvals. Run `refuse` first.'
+    : `Every call is refused since ${new Date(refusing).toISOString()}.`);
+  say(`${calls.length} waiting call${calls.length === 1 ? '' : 's'} (${pages} page${pages === 1 ? '' : 's'} read)${calls.length > 0 ? ':' : '.'}`);
+  for (const { session, state, conversation, title, open, waiting, askedAt } of calls.slice(0, LISTED)) {
+    const what = [state === 'archived' ? 'ARCHIVED session' : 'session', session, 'conversation', conversation].join(' ');
+    say(`  ${new Date(askedAt).toISOString()}  ${plain(what)}: ${plain(title)} [${open ? 'question open' : 'question closed'}, ${waiting ? 'call waits' : 'call ended'}]`);
+  }
+  if (calls.length > LISTED) say(`  … and ${calls.length - LISTED} more`);
+  if (working.length > 0) say(`${working.length} session${working.length === 1 ? ' still has' : 's still have'} agents at work; stop them and their subagents:`);
+  for (const session of working.slice(0, LISTED)) say(`  session ${plain(session)}`);
+}
+
+async function set(on, ask, say) {
+  const refusing = refusingOf(await ask({ do: 'refuse', on }));
+  if ((refusing !== null) !== on) throw new Unconfirmed('the kit did not switch it');
+  say(on ? 'Every call of every agent is refused from now on. Next: `withdraw`.' : 'Calls are checked as usual again.');
+  return 0;
+}
+export const refuse = (ask, say) => set(true, ask, say);
+export const resume = (ask, say) => set(false, ask, say);
+
+export async function list(ask, say) {
+  const found = await look(ask);
+  report(found, say);
+  return isDone(found) ? 0 : 1;
+}
+
+export async function withdraw(ask, say, settleMs = SETTLE_MS) {
+  let found = await look(ask);
+  if (found.refusing === null) {
+    report(found, say);
+    say('Nothing was withdrawn: new questions would only follow.');
+    return 1;
+  }
+  let unknown = false;
+  const sessions = [...new Set(found.calls.map(({ session }) => session))];
+  for (const [index, session] of sessions.entries()) {
+    const { waiting, why } = (await ask({ do: 'withdraw', session })) ?? {};
+    const count = `${index + 1}/${sessions.length} session ${plain(session)}`;
+    if (waiting === 0) say(`${count}: withdrawn`);
+    else if (Number.isInteger(waiting)) say(`${count}: ${waiting} still wait`);
+    else {
+      unknown = true;
+      say(`${count}: CANNOT BE CONFIRMED, because ${plain(why ?? 'its answer was not understood')}`);
+    }
+  }
+  const end = Date.now() + settleMs;
+  found = await look(ask);
+  while (!isDone(found) && !unknown && Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    found = await look(ask);
+  }
+  report(found, say);
+  if (unknown) return 2;
+  return isDone(found) ? 0 : 1;
+}
+
+async function main([what, folder, ...more]) {
+  const run = { refuse, list, withdraw, resume }[what];
+  if (run === undefined || folder === undefined || more.length > 0) {
+    console.error(USAGE);
+    return 2;
+  }
+  const at = resolve(folder);
+  const say = (line) => console.log(line);
+  try {
+    const code = await run((args) => askServer(at, args), say);
+    if (run === list || run === withdraw) {
+      say(code === 0
+        ? 'CONFIRMED: every call is refused and nothing waits.'
+        : 'NOT DONE: do not update, switch off or remove the kit yet.');
+    }
+    return code;
+  } catch (error) {
+    console.error(`CANNOT BE CONFIRMED: ${error instanceof Error ? error.message : error}.\nDo not update, switch off or remove the kit yet.`);
+    return 2;
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));
