@@ -1,12 +1,15 @@
-// Finds the installed Codex command and builds the call that leaves it with web search and nothing else.
+// Finds the installed Codex command and builds the call that leaves it with web search and nothing else. Nothing
+// here reads this process's environment: whoever calls says what counts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-export const CODEX_PATH_VARIABLE = 'WEB_SEARCH_CODEX';
+// Versions on which `vet-codex.mjs` proved that these options leave only web search, with the number of features
+// that each lists. Other versions are not used: an option can lose its effect without an error.
+export const VETTED_VERSIONS = JSON.parse(fs.readFileSync(new URL('./vetted-codex-versions.json', import.meta.url), 'utf8'));
 
-const isProgram = (file) => {
+export const isProgram = (file) => {
   try {
     fs.accessSync(file, fs.constants.X_OK);
     return fs.statSync(file).isFile();
@@ -33,30 +36,24 @@ export function knownCodexPaths(home) {
   ];
 }
 
-/** An explicit choice stands alone: when it is wrong, no other Codex is used instead. */
-export function findCodex({ codexPath, env, places = knownCodexPaths(homeOf(env)) }) {
-  const chosen = codexPath || env[CODEX_PATH_VARIABLE];
-  if (chosen) return isProgram(path.resolve(chosen)) ? path.resolve(chosen) : null;
-  return places.find(isProgram) ?? null;
-}
+export const findCodex = (home) => knownCodexPaths(home).find(isProgram) ?? null;
 
-export const homeOf = (env) => env.HOME || os.homedir();
-
-// What Codex needs to find its own sign-in and reach the network. Everything else stays out, above all keys
-// such as OPENAI_API_KEY and CODEX_API_KEY, which would replace the normal sign-in.
-const PASSED_VARIABLES = [
-  'CODEX_HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE',
-  'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', // the Linux keyring
+// The caller can pass these on for networks that need them, and for a sign-in in the Linux keyring. Keys such as
+// OPENAI_API_KEY and CODEX_API_KEY are not among them: they would replace the ChatGPT sign-in.
+export const PASSABLE_VARIABLES = [
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_CA_CERTIFICATE',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_CA_CERTIFICATE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
 ];
 
-export function codexEnvironment({ env, codex, temporary }) {
-  const clean = {};
-  for (const name of PASSED_VARIABLES) if (env[name]) clean[name] = env[name];
+/** The whole environment of Codex. `variables` are the caller's own additions. */
+export function codexEnvironment({ codex, home, codexHome, temporary, variables = {} }) {
+  const { username } = os.userInfo();
   return {
-    ...clean,
-    HOME: homeOf(env),
+    ...variables,
+    HOME: home,
+    CODEX_HOME: codexHome,
+    USER: username,
+    LOGNAME: username,
     // Codex from npm is a Node script, so it needs `node`: this one, or the one installed beside it.
     PATH: [...new Set([path.dirname(process.execPath), path.dirname(codex), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(path.delimiter),
     TMPDIR: temporary,
@@ -76,23 +73,35 @@ const UNWANTED_FEATURES = [
   'unbounded_connection_retries', // without a network, fail at once instead of at the time limit
 ];
 
-/**
- * The unwanted features that this Codex has, from the output of `codex features list`. Codex refuses to start when
- * asked to switch off a feature it does not know, and each version knows others. Null when the list makes no sense.
- */
-export function featuresToSwitchOff(list) {
-  const known = new Set(list.split('\n').map((line) => /^([a-z][a-z0-9_.]*)\s+\S.*\s(?:true|false)\s*$/.exec(line)?.[1]));
-  return known.has('shell_tool') ? UNWANTED_FEATURES.filter((name) => known.has(name)) : null;
+/** The version from `codex --version`, or null. */
+export const parseVersion = (output) => /^codex-cli (\S+)\n$/.exec(output)?.[1] ?? null;
+
+/** All features from `codex features list`, or null when a line is not understood. */
+export function parseFeatures(output) {
+  const names = output.split('\n').slice(0, -1).map((line) => /^([a-z][a-z0-9_.]*) +[a-z][a-z ]* +(?:true|false)$/.exec(line)?.[1]);
+  return output.endsWith('\n') && names.every(Boolean) ? names : null;
 }
 
+/** Codex refuses to start when asked to switch off a feature it does not know, and each version knows others. */
+export const featuresToSwitchOff = (features) => UNWANTED_FEATURES.filter((name) => features.includes(name));
+
 // JSON strings are valid TOML strings.
-const setting = (name, value) => ['-c', `${name}=${JSON.stringify(value)}`];
+export const setting = (name, value) => ['-c', `${name}=${JSON.stringify(value)}`];
+
+/**
+ * Where Codex looks for its sign-in: 'file' (Codex's own default) or 'keyring'. The search ignores the user's
+ * settings, so it has to be told, and `login status` with it. Codex also knows 'auto', but that would move a
+ * renewed sign-in from the file to the keyring.
+ */
+export const CREDENTIAL_STORES = ['file', 'keyring'];
+export const credentialStoreSetting = (store) => setting('cli_auth_credentials_store', store);
 
 /** The arguments after the program. The question goes in on stdin, where a process list does not show it. */
-export function codexArguments({ instructions, schemaFile, stateFolder, switchOff }) {
+export function codexArguments({ instructions, schemaFile, stateFolder, switchOff, credentialStore }) {
   return [
     'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
     '--color', 'never', '--sandbox', 'read-only', '--output-schema', schemaFile,
+    ...credentialStoreSetting(credentialStore),
     ...setting('approval_policy', 'never'),
     // `codex --search exec` does not reach `exec`, which then searches only OpenAI's stored copy of the web.
     ...setting('web_search', 'live'),
@@ -124,36 +133,46 @@ export function codexArguments({ instructions, schemaFile, stateFolder, switchOf
   ];
 }
 
-/** Codex's instructions for all projects. It has no setting that leaves them out. */
-export function globalInstructionFiles(env) {
-  const home = env.CODEX_HOME || path.join(homeOf(env), '.codex');
-  return ['AGENTS.override.md', 'AGENTS.md'].flatMap((name) => {
+/**
+ * Codex's instructions for all projects, which it loads whatever its settings say: { files, plain }. `plain` is
+ * false when one is a link: hiding would then have to touch a file somewhere else.
+ */
+export function globalInstructions(codexHome) {
+  const files = [];
+  let plain = true;
+  for (const name of ['AGENTS.override.md', 'AGENTS.md']) {
     try {
-      const file = fs.realpathSync(path.join(home, name));
-      return fs.statSync(file).size > 0 ? [file] : [];
+      const file = path.join(fs.realpathSync(codexHome), name);
+      const info = fs.lstatSync(file);
+      if (info.isFile() && info.size === 0) continue;
+      plain &&= info.isFile();
+      files.push(file);
     } catch {
-      return []; // not there
+      // not there
     }
-  });
+  }
+  return { files, plain };
 }
 
-/**
- * A command prefix under which a program sees everything as it is, except that `files` are unreadable. Codex then
- * goes on without them. Its own folder stays in place, so its sign-in is neither copied nor moved.
- * Null when this machine cannot do it, for example inside another sandbox.
- */
-export function hidingPrefix(files, { platform = process.platform, tools = { linux: '/usr/bin/bwrap', darwin: '/usr/bin/sandbox-exec' }, env, cwd } = {}) {
-  let prefix;
-  if (platform === 'linux') {
-    prefix = [tools.linux, '--dev-bind', '/', '/', ...files.flatMap((file) => ['--ro-bind', '/dev/null', file]), '--'];
-  } else if (platform === 'darwin') {
-    prefix = [tools.darwin, ...files.flatMap((file, index) => ['-D', `FILE${index}=${file}`]), '-p',
+const HIDING_TOOLS = { linux: '/usr/bin/bwrap', darwin: '/usr/bin/sandbox-exec' };
+
+/** A command prefix under which a program sees everything as it is, except that `files` cannot be read. */
+export function hidingPrefix(files, { platform = process.platform, tool = HIDING_TOOLS[platform] } = {}) {
+  if (platform === 'linux') return [tool, '--dev-bind', '/', '/', ...files.flatMap((file) => ['--ro-bind', '/dev/null', file]), '--'];
+  if (platform === 'darwin') {
+    return [tool, ...files.flatMap((file, index) => ['-D', `FILE${index}=${file}`]), '-p',
       `(version 1)(allow default)(deny file-read* ${files.map((_, index) => `(literal (param "FILE${index}"))`).join(' ')})`];
-  } else {
-    return null;
   }
-  // Try it on something harmless first, so that a machine that forbids this only costs the longer prompt.
-  const [program, ...rest] = [...prefix, '/bin/sh', '-c', 'cat -- "$@" 2>/dev/null; echo ready', 'sh', ...files];
-  const probe = spawnSync(program, rest, { encoding: 'utf8', timeout: 5000, env, cwd });
-  return probe.status === 0 && probe.stdout === 'ready\n' ? prefix : null;
+  return null;
+}
+
+/** Whether hiding works here, tried on a file of our own. Inside another sandbox it may not. */
+export function canHide({ folder, env, ...choice }) {
+  const canary = path.join(folder, 'canary');
+  fs.writeFileSync(canary, 'readable');
+  const prefix = hidingPrefix([canary], choice);
+  if (!prefix) return false;
+  const [program, ...args] = [...prefix, '/bin/sh', '-c', 'cat -- "$1" 2>/dev/null; echo ready', 'sh', canary];
+  const result = spawnSync(program, args, { encoding: 'utf8', timeout: 5000, env, cwd: folder });
+  return result.status === 0 && result.stdout === 'ready\n';
 }

@@ -7,7 +7,7 @@ const { SECRET_KEYWORD_PATTERNS } = createRequire(import.meta.url)('../../extens
 export const MAX_QUESTION_LENGTH = 2000;
 
 // Every pattern of skills/security/references/secret-patterns.md (a test keeps the two in step), then the
-// shapes named by the git skill and the context firewall, then a few common token formats.
+// shapes named by the git skill, then a few common token formats. Fields with a value are found below.
 export const SECRET_VALUE_PATTERNS = [
   /AKIA[0-9A-Z]{16}/,
   /gh[pousr]_[A-Za-z0-9_]{36,255}/,
@@ -27,8 +27,6 @@ export const SECRET_VALUE_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY/,
   /(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
   /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:[^/\s@]+@/i,
-  /\b[A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY|ACCESS_KEY)[A-Z0-9_]*=(?![<$*])\S{4,}/i,
-  /--(token|password|secret|api-key|access-key)(=|\s+)(?![<$*-])(?=\S*\d)\S{6,}/i,
   /\b(Bearer|Basic)\s+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{8,}/i,
 
   /PuTTY-User-Key-File-\d/,
@@ -42,10 +40,50 @@ export const SECRET_VALUE_PATTERNS = [
 const looksRandom = (word) => /^[A-Za-z0-9+/_=.~-]{20,}$/.test(word) && /\d/.test(word) && /[A-Za-z]/.test(word)
   && word.split(/[-_./=]/).some((part) => part.length >= 16 && /\d/.test(part) && /[A-Za-z]/.test(part));
 
+// A credential field or header and what follows it: `password: x`, `DB_TOKEN=x`, `"apiKey": "x"`, `X-Api-Key: x`,
+// `--password x`. A plural or a longer word (`max_tokens`, `tokenizer`) is not such a field.
+const FIELD = new RegExp([
+  /(?<![\p{L}\p{N}_])(?<flag>--)?(?<name>[\p{L}\p{N}_.-]{0,40}?(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|authorization|cookie|(?:api|access|private|secret|auth|account)[ _-]?key|mật khẩu|mat khau)(?<suffix>[_-][\p{L}\p{N}_-]{0,40}|\d{1,3})?)/,
+  /["'`]?(?:(?<sign>\s*(?::=|=>|={1,3}|:(?![:/])))\s*|(?<space>\s+))/,
+].map(({ source }) => source).join(''), 'giu');
+
+const ABOUT_THE_FIELD = /[_-](?:counts?|types?|limits?|endpoints?|urls?|uris?|length|size|names?|ids?|expir\w*|expires\w*|ttl|policy|policies|fields?|min|max|format|header|file|path)$/iu;
+const PLACEHOLDER = /^(?:[<$%{[(*]|\.{2,}|…|x{3,}|your|example|placeholder|redacted|replace|change[_-]?me)/iu;
+
+// Words that go on talking about the field, or name its type, instead of giving a value.
+const TOPIC_WORDS = new Set(`
+a an the this that these my your and or vs versus of for to in on at by from with without into as if not no never
+how what why when where which who whose is are was were be been does do did can could should would may must will has have
+best good common new old valid invalid expired missing required optional wrong incorrect empty unknown denied mismatch error errors failed
+string str text char varchar number int integer boolean bool bytes object any array null none nil undefined true false
+option options flag flags argument arguments parameter parameters value values header headers scheme type field file prefix format work works used using
+authentication auth authorization bearer basic digest token tokens
+là làm có cách tại vì khi thế bao gì nào như và hay hoặc của cho không`.trim().split(/\s+/));
+
+function hasValueInField(text) {
+  for (const { groups, index, 0: match } of text.matchAll(FIELD)) {
+    if (groups.space && !groups.flag) continue; // "token lifetime"
+    if (groups.suffix && ABOUT_THE_FIELD.test(groups.suffix)) continue;
+    let rest = text.slice(index + match.length);
+    if (/authorization$/i.test(groups.name)) rest = rest.replace(/^["'`]?(?:bearer|basic|digest|token|negotiate|apikey)(?![\p{L}\p{N}])\s*/iu, '');
+    if (/cookie$/i.test(groups.name)) {
+      const [, name] = /^["'`]?([\w.-]+)=[^\s;]/.exec(rest) ?? [];
+      if (!name || /^(?:samesite|path|domain|max-age|expires|priority)$/i.test(name)) continue;
+      return true;
+    }
+    const value = /^["'`]*([^\s"'`]+)/.exec(rest)?.[1].replace(/[?.,;:!)}\]]+$/, '');
+    if (!value || PLACEHOLDER.test(value) || TOPIC_WORDS.has(value.toLowerCase())) continue;
+    if (/pwd$/i.test(groups.name) && /^[/~.]/.test(value)) continue; // the working folder
+    return true;
+  }
+  return false;
+}
+
 export function containsSecret(text) {
   // Also look at the text without invisible characters and with look-alike letters made plain.
   return [text, text.normalize('NFKC').replace(/\p{Cf}/gu, '')].some((version) =>
     SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(version))
+    || hasValueInField(version)
     || (SECRET_KEYWORD_PATTERNS.some((pattern) => pattern.test(version)) && version.split(/[\s'"`,;:()[\]{}<>?&]+/).some(looksRandom)));
 }
 
