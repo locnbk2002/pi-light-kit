@@ -1,5 +1,6 @@
 // The server's side of `waiting-calls.mjs`: lists what waits for an answer in every session, sleeping ones too, and
-// withdraws it. And it sets and lifts the switch that refuses every call. It can never allow a call. Reached only through the socket in Pi Roam's private data folder.
+// withdraws it. And it sets and lifts the switch that refuses every call. It can never allow a call. Reached only
+// through the socket in Pi Roam's private data folder.
 //
 // Each request handles one page or one batch, so that the caller sees progress and no answer takes minutes.
 
@@ -33,7 +34,7 @@ type Needs = {
 /**
  * `{ do: 'state' }`: since when every call is refused, if so.
  * `{ do: 'refuse', on }`: refuses every call from now on, or checks them as usual again; answers the state.
- * `{ do: 'page', after?, limit? }`: a page of the questions that are open, or whose calls still wait.
+ * `{ do: 'page', after?, limit? }`: a page of the questions whose calls wait, as far as their sessions said.
  * `{ do: 'working' }`: the sessions with an agent at work, which a waiting call counts as, whoever knows of it; and
  *   apart from them those that never reported, because their worker never ran since they were made or changed form.
  * `{ do: 'withdraw', session }`: withdraws all questions of one session and answers how many of its calls still wait.
@@ -58,9 +59,9 @@ export async function waitingCommand(needs: Needs, args: JsonValue | undefined, 
   throw new Error('locbt.kit: expected { do: "state" }, { do: "refuse", on }, { do: "page", after?, limit? }, { do: "working" } or { do: "withdraw", session }');
 }
 
-/** All questions are walked, not only the waiting ones: an open question whose call ended is still open. */
+/** A question is withdrawn before its call counts as ended, so no open one is missed here. */
 async function page({ questions, things, host }: Needs, after: string | undefined, limit: number, context: Context): Promise<JsonValue> {
-  const { rows, next } = await questions.page({ waiting: false, limit, ...(after === undefined ? {} : { after }) }, context);
+  const { rows, next } = await questions.page({ limit, ...(after === undefined ? {} : { after }) }, context);
   const open = await host().root(
     (root) => Promise.all(rows.map(async ({ request }) => {
       const held = await root.get(RequestOutcomeOf, { request });
@@ -68,17 +69,15 @@ async function page({ questions, things, host }: Needs, after: string | undefine
     })),
     context,
   );
-  const unsettled = rows.filter((row, index) => row.waiting || open[index]);
-  const sessions = [...new Set(unsettled.map((row) => row.session))];
+  const sessions = [...new Set(rows.map((row) => row.session))];
   const archived = new Map((sessions.length === 0 ? [] : await things.archivedOf({ workspaces: sessions }, context))
     .map((place) => [place.workspace as string, place.archived]));
   // A session that was removed can run nothing any more.
-  const left = unsettled.filter((row) => archived.has(row.session));
-  const line = (row: Question) => ({
+  const line = (row: Question, index: number) => ({
     request: row.request, session: row.session, state: archived.get(row.session) ? 'archived' : 'live', conversation: row.conversation,
-    title: row.title, askedAt: row.askedAt, open: open[rows.indexOf(row)]!, waiting: row.waiting,
+    title: row.title, askedAt: row.askedAt, open: open[index]!,
   });
-  return { rows: left.map(line), next: next ?? null };
+  return { rows: rows.map(line).filter((row) => archived.has(row.session)), next: next ?? null };
 }
 
 /** From what each session's worker reported last, which stays when the worker sleeps. */

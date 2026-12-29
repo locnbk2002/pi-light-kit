@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import type { JsonValue, SessionId } from '@earendil-works/pi-roam/v1';
+import { type JsonValue, type PiRoamPrincipal, RequestInbox, type SessionId, SessionRequestWrites } from '@earendil-works/pi-roam/v1';
 import { ControlPlugins } from '@earendil-works/pi-roam/v1/control';
 import { ServerCommands } from '@earendil-works/pi-roam/v1/server';
+import { refused } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, KIT, newFolder, script, World, type WorldOptions } from '../../guards/test/world.ts';
+import { Answers } from '../contract.ts';
+import { beforeGate } from './before-gate.ts';
 import { people } from './people.ts';
 
 const folders: string[] = [];
@@ -118,7 +121,7 @@ test('after refusing and withdrawing, nothing waits in any session, and switchin
 
     const withdrawn = await waiting.run('withdraw');
     assert.equal(withdrawn.code, 0, withdrawn.text);
-    for (const expected of ['0 waiting calls', 'CONFIRMED']) assert.ok(withdrawn.text.includes(expected), withdrawn.text);
+    for (const expected of ['0 waiting calls', 'CHECKED: every call is refused', 'NOT CHECKED, because', 'restart Pi Roam and run `list` again']) assert.ok(withdrawn.text.includes(expected), withdrawn.text);
     waiting.close();
 
     assert.equal((await switchKit(world, false)).kind, 'delivered');
@@ -138,7 +141,91 @@ test('after refusing and withdrawing, nothing waits in any session, and switchin
   });
 });
 
-test('a call in an archived session cannot be confirmed: the tool names it and fails, until the session is restored', async () => {
+test('a call that was let through before the switch does not start after it, and no question can follow', async () => {
+  await inWorld({}, async (world) => {
+    const who = people(world);
+    // The plugin after the gate holds each call between the check and the start of the command.
+    await world.afterGate({ holdUntilIn: '/nowhere' });
+    const session = await started(world, ordinary('allowed-before.txt'));
+    const [asked] = await who.asked(session);
+    await who.answer(asked!.request, true);
+    await eventually('the gate let the call through', () => world.holding());
+    await command(world, { do: 'refuse', on: true });
+    await world.afterGate({});
+    assert.match((await world.finished(session))[0]!.text, /every call is refused at the moment/);
+    assert.ok(!world.made('allowed-before.txt'));
+
+    // What a call that passed the switch in the last moment would do next: write its question down, or ask for the answer.
+    const waiting = await world.session(['Done.']);
+    const principal: PiRoamPrincipal = { kind: 'worker', session: waiting };
+    await (await world.server.client(principal, context)).root(async (ctx) => {
+      const own = await ctx.get(Answers, { session: waiting });
+      const request = (await (await ctx.get(SessionRequestWrites, { session: waiting })).raise({
+        type: 'locbt.kit.approval', why: 'x', origin: { conversation: '1', toolCall: 'c' }, invocation: '1',
+        input: { tool: 'bash', kind: 'command', options: [], text: 'x', characters: 1, lines: 1, reasons: [], risks: [], digest: 'x' },
+      }, ctx)).request;
+      const about = { request, conversation: '1', call: 'c', task: '1', action: 'x', card: 'x' };
+      await refused(own.record({ ...about, title: 'x' }, ctx), 'forbidden');
+      await command(world, { do: 'refuse', on: false });
+      await own.record({ ...about, title: 'x' }, ctx);
+      assert.equal((await own.answer(about, ctx)).kind, 'open');
+      await command(world, { do: 'refuse', on: true });
+      await refused(own.answer(about, ctx), 'forbidden');
+      await own.ended({ request }, ctx);
+    }, context);
+    // `withdraw` finds the session that never ran and the question of no call in it.
+    const calls = await toolOf(world);
+    const withdrawn = await calls.run('withdraw');
+    calls.close();
+    assert.equal(withdrawn.code, 0, withdrawn.text);
+    assert.equal(await who.as(world.owner, async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx)), 0);
+  });
+});
+
+test('a session that appears while everything is withdrawn runs nothing and leaves nothing waiting', async () => {
+  const front = await beforeGate();
+  folders.push(dirname(front.plugin));
+  await inWorld({ plugins: [front.plugin] }, async (world) => {
+    const session = await started(world, ordinary('first.txt'));
+    await people(world).asked(session);
+    // Another pass of the gate would end the call as soon as calls are refused, and leave nothing to withdraw.
+    await front.quiet();
+    await command(world, { do: 'refuse', on: true });
+    let late: Promise<readonly { readonly text: string }[]> | undefined;
+    const { folder, server } = await socketOf(async (request) => {
+      const { args } = request as { args: JsonValue };
+      // Between the first look and the withdrawal.
+      if ((args as { do: string }).do === 'withdraw') late ??= world.run([ordinary('late.txt')]);
+      return { kind: 'answer', value: await command(world, args) };
+    });
+    const withdrawn = await tool('withdraw', folder);
+    server.close();
+    assert.equal(withdrawn.code, 0, withdrawn.text);
+    assert.match((await late!)[0]!.text, /every call is refused at the moment/);
+    assert.ok(!world.made('first.txt') && !world.made('late.txt'));
+  });
+});
+
+test('a result counts for nothing when calls were allowed in between, also when they are refused again', async () => {
+  // The switch as each `state` finds it, one after the other.
+  for (const states of [[1, null], [1, 1, null], [1, 1, 2, 2], [1, 1, 1, 2]] as const) {
+    let asked = 0;
+    const { folder, server } = await socketOf(async (request) => {
+      const { args } = request as { args: { do: string } };
+      const value = args.do === 'state' ? { refusing: states[Math.min(asked++, states.length - 1)] ?? null }
+        : args.do === 'page' ? { rows: [], next: null } : { sessions: [], unknown: [] };
+      return { kind: 'answer', value };
+    });
+    const { code, text } = await tool('withdraw', folder);
+    server.close();
+    assert.equal(code, 1, `${JSON.stringify(states)}: ${text}`);
+    assert.match(text, /refused only a part of the time/);
+    assert.match(text, /NOT DONE/);
+    assert.doesNotMatch(text, /^CHECKED/m);
+  }
+});
+
+test('a call in an archived session cannot be ended: the tool names it and fails, until the session is restored', async () => {
   await inWorld({ idleMs: 500 }, async (world) => {
     const who = people(world);
     const session = await started(world, ordinary('archived.txt'));
@@ -148,7 +235,7 @@ test('a call in an archived session cannot be confirmed: the tool names it and f
     await waiting.run('refuse');
     const first = await waiting.run('withdraw');
     assert.equal(first.code, 2, first.text);
-    for (const expected of ['CANNOT BE CONFIRMED, because the session is archived', 'ARCHIVED session', 'NOT DONE']) assert.ok(first.text.includes(expected), first.text);
+    for (const expected of ['CANNOT BE CHECKED, because the session is archived', 'ARCHIVED session', 'NOT DONE']) assert.ok(first.text.includes(expected), first.text);
     await who.archive(session, false);
     const second = await waiting.run('withdraw');
     assert.equal(second.code, 0, second.text);
@@ -157,7 +244,7 @@ test('a call in an archived session cannot be confirmed: the tool names it and f
   });
 });
 
-test('a call that waits behind a hundred settled ones, on another page, is found', async () => {
+test('a call that waits behind a hundred settled ones is found, and those cost nothing', async () => {
   await inWorld({}, async (world) => {
     const who = people(world);
     // Asks without running a guard first, so a hundred of them take little time.
@@ -167,7 +254,7 @@ test('a call that waits behind a hundred settled ones, on another page, is found
     const waiting = await toolOf(world, 100);
     const listed = await waiting.run('list');
     assert.equal(listed.code, 1);
-    assert.ok(listed.text.includes('1 waiting call (2 pages read)') && listed.text.includes('check_updates'), listed.text);
+    assert.ok(listed.text.includes('1 waiting call (1 page read)') && listed.text.includes('check_updates'), listed.text);
     await waiting.run('refuse');
     const withdrawn = await waiting.run('withdraw');
     assert.equal(withdrawn.code, 0, withdrawn.text);
@@ -180,7 +267,7 @@ test('whatever the tool cannot find out makes it fail', async () => {
   folders.push(empty);
   const nobody = await tool('list', empty);
   assert.equal(nobody.code, 2);
-  assert.match(nobody.text, /CANNOT BE CONFIRMED: Pi Roam in \S+ cannot be reached/);
+  assert.match(nobody.text, /CANNOT BE CHECKED: Pi Roam in \S+ cannot be reached/);
   assert.equal((await tool('everything', empty)).code, 2);
   const page = { rows: [], next: null };
   const answers: readonly (readonly [string, (args: { do: string }) => unknown, RegExp])[] = [
