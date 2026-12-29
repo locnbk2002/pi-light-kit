@@ -11,6 +11,9 @@ importers:
       '@earendil-works/chord':
         specifier: 1.12.0
         version: 1.12.0(esbuild@0.28.2)(react@19.3.0)(ws@8.23.2)
+      '@earendil-works/elanor-react':
+        specifier: 0.3.3
+        version: 0.3.3(@earendil-works/design-tokens@0.2.3)(@types/react@19.2.14)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@earendil-works/pi-coding-agent':
         specifier: 1.5.0
         version: 1.5.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(ws@8.23.2)
@@ -20,6 +23,12 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+      react:
+        specifier: 19.3.0
+        version: 19.3.0
       tsx:
         specifier: ^4.20.0
         version: 4.23.15
