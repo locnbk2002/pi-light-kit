@@ -6,9 +6,9 @@ import { MachineProcesses } from '@earendil-works/pi-roam/v1/worker/environments
 import { HarnessPlugins, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { noApprovals } from './hosts/roam/guards/approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
+import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
 import { runningPi } from './hosts/roam/guards/roam-settings.ts';
-import { thingKind } from './hosts/roam/guards/thing-kind.ts';
 import { kitPlugin } from './plugin.ts';
 
 export default defineFacet((host) => {
@@ -24,7 +24,7 @@ export default defineFacet((host) => {
         startProcess: (env, options, context) => processes.value.start(env, options, context),
         own: ownInstallation(),
         piFolders: runningPi(dir, process.env),
-        thingKind: (thing, context) => thingKind(thing, session, context),
+        identify: (id, context) => identify(id, session, context),
         approvals: noApprovals,
       }),
     ]);

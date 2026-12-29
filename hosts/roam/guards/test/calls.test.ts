@@ -1,15 +1,17 @@
 // One call through the gate's own hook and wrapper, with stand-ins for Pi Roam around them: what happens when a part
 // hangs, answers something unknown, changes what it was given or belongs to another machine, and what stays behind.
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
+import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from '@earendil-works/pi-roam/v1';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
-import { type ExecutionEnv, NodeExecutionEnv, type TaskId, type ToolHookCall } from '@earendil-works/pi-roam/v1/worker';
+import { type ExecutionEnv, type Extension, NodeExecutionEnv, type TaskId, type ToolHookCall } from '@earendil-works/pi-roam/v1/worker';
 import type { Approvals, Decision, Question } from '../approvals.ts';
 import { gateExtension, type GateOptions, type OpenCall } from '../gate.ts';
-import type { StartProcess } from '../guard-process.ts';
-import { missingParts } from '../self-check.ts';
+import { LIMITS, type StartProcess } from '../guard-process.ts';
+import { missingParts, PROBE, probeAnswer, type Registered } from '../self-check.ts';
+import { ASKS, FENCED_TOOLS, RUNS_AGAIN } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
 
 let folder: string;
@@ -19,6 +21,17 @@ before(async () => {
 after(() => rm(folder, { recursive: true, force: true }));
 
 const HERE = 'this-machine';
+/** Where the conversation of the calls works; `child` is one that a person placed on another machine. */
+const PLACED: Readonly<Record<string, string>> = { conversation: HERE, child: 'other' };
+
+/** `env` with some of it replaced. */
+const withPart = (env: ExecutionEnv, parts: Readonly<Record<string, unknown>>) => new Proxy(env, {
+  get: (target, key) => {
+    if (typeof key === 'string' && Object.hasOwn(parts, key)) return parts[key];
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  },
+});
 
 /** A gate whose guards allow everything at once, with what the test changes. */
 function gate(changes: Partial<GateOptions> = {}) {
@@ -34,16 +47,19 @@ function gate(changes: Partial<GateOptions> = {}) {
     asked.push(question);
     return { kind: 'block', reason: 'nobody is there' };
   };
-  const location = { machine: HERE, folder } as unknown as Location;
   const { startProcess = allows, approvals = refuses, ...rest } = changes;
-  const extension = gateExtension({
+  const extension: Extension = gateExtension({
     name: 'test.gate',
     session: 'session',
-    harness: () => ({ location: async () => location, env: async () => env }),
+    harness: () => ({
+      location: async (conversation) => ({ machine: PLACED[JSON.stringify(conversation).includes('child') ? 'child' : 'conversation'], folder }) as unknown as Location,
+      // As Pi Roam does: none for a machine these agents do not have, also when it is given by its name.
+      env: async ({ machine }) => (machine === HERE ? env : machine === 'other' ? withPart(env, { id: 'pi-env:other' }) : undefined),
+    }),
     startProcess: (...args) => startProcess(...args),
-    own: { node: process.execPath, kit: KIT },
+    own: { node: process.execPath, kit: KIT, version: '1.2.3', requires: ['pi.harness'] },
     piFolders: [],
-    thingKind: async () => undefined,
+    identify: async () => undefined,
     approvals,
     calls,
     ...rest,
@@ -55,20 +71,23 @@ function gate(changes: Partial<GateOptions> = {}) {
   };
   let id = 0;
   /** One call, up to its result; answers with what the hook said and what the tool ran with. */
-  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent }: {
+  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent, conversation = 'conversation', extensions = [extension] }: {
     readonly context?: Context;
     /** What a later plugin's hook does with the call. */
-    readonly later?: (call: ToolHookCall) => void;
+    readonly later?: (call: ToolHookCall) => unknown;
     readonly parent?: string;
+    readonly conversation?: string;
+    /** What the calling agent has. */
+    readonly extensions?: readonly Registered[];
   } = {}) => {
     const taskId = `task-${id++}`;
     const call = { id: taskId, name: tool, arguments: args, ...(parent === undefined ? {} : { parent: { taskId: parent } }) } as unknown as ToolHookCall;
-    const api = { taskId, conversationId: 'conversation', env };
+    const api = { taskId, conversationId: conversation, env, agent: async () => ({ extensions }) };
     let ran: unknown;
     let error: Error | undefined;
     const answer = await beforeTool(call, api, context).catch((thrown: Error) => ({ block: `threw: ${thrown.message}` }));
     if (answer?.block === undefined && !(answer !== undefined && 'sleep' in answer)) {
-      later(call);
+      await later(call);
       const wrap = extension.wraps!.find((one) => one.kind === 'tool' && one.tool === tool);
       const real = { name: tool, execute: async (given: unknown) => { ran = given; return { output: [] }; } };
       const wrapped = wrap === undefined ? real : (wrap.wrap(real as never) as unknown as typeof real);
@@ -78,7 +97,16 @@ function gate(changes: Partial<GateOptions> = {}) {
     const result = answer !== undefined && 'sleep' in answer ? undefined : afterTool(call, { output: [] }, api, context);
     return { answer, ran, error: error?.message, result, taskId };
   };
-  return { run, calls, asked, extension, started: () => started, beforeTool, afterTool };
+  /** The tool's run alone, without the hook before it: after a crash, or after a wait in the tool (`wake`). */
+  const again = async (tool: string, args: object, wake?: object) => {
+    let ran: unknown;
+    const real = { name: tool, execute: async (given: unknown) => { ran = given; return { output: [] }; } };
+    const wrap = extension.wraps!.find((one) => one.kind === 'tool' && one.tool === tool)!;
+    const { execute } = wrap.wrap(real as never) as unknown as { execute: (...all: unknown[]) => Promise<unknown> };
+    const error = await execute(args, { taskId: 'again', conversationId: 'conversation', env, wake }, BACKGROUND_CONTEXT).then(() => undefined, ({ message }: Error) => message);
+    return { ran, error };
+  };
+  return { run, again, calls, asked, extension, started: () => started, beforeTool, afterTool };
 }
 
 const stoppable = () => {
@@ -114,50 +142,198 @@ test('the approvals get the place and copies they cannot change', async () => {
   assert.equal(seen.length, 2);
 });
 
-test('only a decision the gate knows lets a call run', async () => {
-  for (const decision of [{ kind: 'later' }, { kind: 'allow' }, { kind: '' }, {}]) {
+test('only a whole decision the gate knows counts, and any other blocks', async () => {
+  const signals = [{ signal: 'answer', key: 'a' }];
+  for (const decision of [
+    undefined, null, 'run', true, [], {}, { kind: 'later' }, { kind: 'allow' }, { kind: '' }, { kind: ['run'] },
+    { kind: 'block' }, { kind: 'block', reason: '' }, { kind: 'block', reason: ' ' }, { kind: 'block', reason: 1 }, { kind: 'block', reason: null },
+    ...[
+      undefined, null, true, 1, 'soon', {}, [], { until: 'soon' }, { until: NaN }, { until: Infinity }, { until: -1 }, { until: null }, { signals: [] }, { signals: 'answer' },
+      { signals: {} }, { signals: [null] }, { signals: [{}] }, { signals: [{ signal: 'answer' }] }, { signals: [...signals, { signal: '', key: 'a' }] }, { until: '1', signals }, { until: 1, signals: [1] },
+    ].map((sleep) => ({ kind: 'sleep', sleep })),
+  ]) {
     const { run, calls } = gate({ approvals: async () => decision as unknown as Decision });
     for (const [tool, args] of [['bash', { command: 'sleep 0 # pi-roam' }], ['some_tool', {}]] as const) {
       const { answer, ran } = await run(tool, args);
-      assert.match(answer!.block!, /needs a person's approval because .* the answer was not understood/);
+      assert.match(answer?.block ?? '', /needs a person's approval because .* the answer was not understood/, JSON.stringify(decision));
+      assert.equal(ran, undefined);
+    }
+    assert.equal(calls.size, 0);
+  }
+  for (const sleep of [{ until: 0 }, { signals }, { until: 5, signals }]) {
+    const { answer } = await gate({ approvals: async () => ({ kind: 'sleep', sleep }) as unknown as Decision }).run('some_tool', {});
+    assert.deepEqual(answer, { sleep });
+  }
+  assert.deepEqual((await gate({ approvals: async () => ({ kind: 'block', reason: 'no' }) }).run('some_tool', {})).answer, { block: 'no' });
+});
+
+test('an answer that fails, or that waits for the person in the hook itself, blocks soon', async () => {
+  const limits = { ...LIMITS, answerMs: 100 };
+  for (const [approvals, says] of [
+    [() => new Promise<never>(() => {}), /looking up the answer took longer than 0\.1 seconds/],
+    [() => { throw new Error('the store is broken'); }, /the store is broken/],
+  ] as const) {
+    const { run, calls } = gate({ approvals: approvals as Approvals, limits });
+    for (const [tool, args] of [['bash', { command: 'sleep 0 # pi-roam' }], ['some_tool', {}]] as const) {
+      const begun = performance.now();
+      const { answer, ran } = await run(tool, args);
+      assert.ok(performance.now() - begun < 2_000);
+      assert.match(answer!.block!, /did not run: it needs a person's approval because/);
+      assert.match(answer!.block!, says);
       assert.equal(ran, undefined);
     }
     assert.equal(calls.size, 0);
   }
 });
 
+test('the last look before the run has a time limit, and a stop during it starts nothing', async () => {
+  const never = () => new Promise<never>(() => {});
+  let looks = 0;
+  let onLastLook: () => unknown = never;
+  const location = async () => {
+    // The first look is the check's own.
+    if (++looks % 2 === 0) await onLastLook();
+    return { machine: HERE, folder } as unknown as Location;
+  };
+  const { run, calls } = gate({ harness: () => ({ location, env: async () => new NodeExecutionEnv({ cwd: folder }) }), limits: { ...LIMITS, runMs: 100 } });
+  const begun = performance.now();
+  const late = await run('bash', { command: 'true' });
+  assert.ok(performance.now() - begun < 2_000);
+  assert.match(late.error!, /bash did not run: the last look at its place took longer than 0\.1 seconds/);
+  assert.equal(late.ran, undefined);
+  const { stop, context } = stoppable();
+  onLastLook = stop;
+  const stopped = await run('bash', { command: 'true' }, { context });
+  assert.match(stopped.error!, /stopped/);
+  assert.equal(stopped.ran, undefined);
+  assert.equal(calls.size, 0);
+});
+
+test('a link turned to another file between the check and the run is not followed', async () => {
+  const work = join(folder, 'turning');
+  await Promise.all(['one', 'two'].map((name) => mkdir(join(work, name), { recursive: true })));
+  await Promise.all(['one/a.txt', 'two/a.txt'].map((name) => writeFile(join(work, name), name)));
+  const turn = (link: string, to: string) => async () => {
+    await symlink(to, `${link}.new`);
+    await rename(`${link}.new`, link);
+  };
+  const { run } = gate();
+  for (const [link, path] of [[join(work, 'folder'), join(work, 'folder/a.txt')], [join(work, 'file.txt'), join(work, 'file.txt')]] as const) {
+    const [before, after] = link === path ? ['one/a.txt', 'two/a.txt'] : ['one', 'two'];
+    for (const [tool, args] of Object.entries({ read: { path }, write: { path, content: '' }, edit: { path, edits: [] } })) {
+      await turn(link, before)();
+      assert.deepEqual((await run(tool, args)).ran, args);
+      const { ran, error } = await run(tool, args, { later: turn(link, after) });
+      assert.match(error!, /its path names another file than when it was checked/, tool);
+      assert.equal(ran, undefined);
+    }
+  }
+});
+
 test('on another machine nothing runs, not even a guard', async () => {
-  const other = new Proxy(new NodeExecutionEnv({ cwd: folder }), {
-    get: (target, key) => {
-      if (key === 'id') return 'pi-env:other';
-      const value = Reflect.get(target, key, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  }) as ExecutionEnv;
-  const { run, started } = gate({ harness: () => ({ location: async () => ({ machine: 'other', folder }) as unknown as Location, env: async () => other }) });
+  const { run, started } = gate();
   for (const [tool, args] of Object.entries({ read: { path: 'a' }, write: { path: 'a', content: '' }, edit: { path: 'a', edits: [] }, bash: { command: 'true' } })) {
-    const { answer, ran } = await run(tool, args);
+    const { answer, ran } = await run(tool, args, { conversation: 'child' });
     assert.match(answer!.block!, new RegExp(`${tool} did not run: agents work only on the machine Pi Roam runs on`));
     assert.equal(ran, undefined);
   }
   assert.equal(started(), 0);
 });
 
-test('a subagent may start on this machine, and only a person sends one to another', async () => {
-  const { run, asked } = gate();
+test('a subagent goes to another machine for nobody, whatever names it, and one that is there already runs nothing', async () => {
+  const { run, asked, started } = gate({ approvals: async () => ({ kind: 'run' }) });
   for (const tool of ['pi__subagents__tools__spawn', 'pi__subagents__tools__update']) {
-    for (const location of [undefined, null, { folder: '/a' }, { folder: '/a', machine: HERE }]) {
-      assert.equal((await run(tool, { name: 'x', location })).answer, undefined, JSON.stringify(location));
+    for (const conversation of ['conversation', 'child']) {
+      const answerTo = async (location: unknown) => (await run(tool, { name: 'x', location }, { conversation })).answer;
+      for (const location of [undefined, null, { folder: '/a' }, { folder: '/a', machine: HERE }]) assert.equal(await answerTo(location), undefined, JSON.stringify(location));
+      // Also the machine the child works on itself, and this one by its name.
+      for (const machine of ['other', 'This device', '', null, 1]) {
+        assert.match((await answerTo({ folder: '/a', machine }))!.block!, /did not run: agents work only on the machine Pi Roam runs on/, String(machine));
+      }
+      for (const location of ['other', 1]) assert.ok((await answerTo(location))?.block);
     }
-    assert.equal(asked.length, 0);
-    assert.match((await run(tool, { name: 'x', location: { folder: '/a', machine: 'other' } })).answer!.block!, /nobody is there/);
-    assert.match(asked.pop()!.reasons.join(), /to another machine|on another machine/);
+  }
+  assert.equal(asked.length, 0);
+  // A folder alone passes for the child too: what it would run there is refused.
+  assert.match((await run('bash', { command: 'true' }, { conversation: 'child' })).answer!.block!, /agents work only on the machine Pi Roam runs on/);
+  assert.equal(started(), 0);
+});
+
+test('what a person allowed runs once, with exactly those arguments, for every tool that asks', async () => {
+  const seen: Question[] = [];
+  const { run, again, calls, beforeTool, afterTool } = gate({ approvals: async (question) => { seen.push(question); return { kind: 'run' }; } });
+  const args = { workspace: 'w', deep: { list: ['a'] } };
+  for (const tool of Object.keys(ASKS)) {
+    const allowed = await run(tool, args);
+    assert.deepEqual(allowed.ran, args, tool);
+    assert.equal(allowed.answer, undefined);
+    assert.deepEqual(seen.at(-1)?.arguments, args);
+    const changed = await run(tool, structuredClone(args), { later: (call) => Object.assign((call.arguments as typeof args).deep, { list: ['b'] }) });
+    assert.match(changed.error!, /another plugin changed the call after it was checked/, tool);
+    assert.equal(changed.ran, undefined);
+    // After a crash Pi Roam runs a tool that may be repeated again, without the hook.
+    const repeated = await again(tool, args);
+    if (tool === RUNS_AGAIN) assert.deepEqual(repeated.ran, args);
+    else assert.match(repeated.error!, /this call was not checked/, tool);
+  }
+  // One yes is one run, also when another plugin around the tool runs it twice.
+  const call = { id: 'again', name: 'pi__control__plugins__apply', arguments: args } as unknown as ToolHookCall;
+  const api = { taskId: 'again', conversationId: 'conversation' };
+  await beforeTool(call, api, BACKGROUND_CONTEXT);
+  assert.deepEqual((await again(call.name, args)).ran, args);
+  assert.match((await again(call.name, args)).error!, /this call was not checked/);
+  afterTool(call, { output: [] }, api, BACKGROUND_CONTEXT);
+  // A call that waited in its tool goes on.
+  assert.deepEqual((await again('pi__subagents__tools__spawn', args, { kind: 'signal' })).ran, args);
+  assert.ok((await again('bash', { command: 'true' }, { kind: 'signal' })).error);
+  assert.equal(calls.size, 0);
+  assert.ok(FENCED_TOOLS.length > 90);
+});
+
+test('a stop while the person\'s answer arrives starts nothing', async () => {
+  const { stop, context } = stoppable();
+  const { run } = gate({ approvals: async () => { stop(); return { kind: 'run' }; } });
+  assert.equal((await run('pi__control__plugins__apply', {}, { context })).ran, undefined);
+  const late = stoppable();
+  const { error, ran } = await gate({ approvals: async () => ({ kind: 'run' }) }).run('pi__control__plugins__apply', {}, { context: late.context, later: late.stop });
+  assert.match(error!, /stopped/);
+  assert.equal(ran, undefined);
+});
+
+test('no answer of a person lets an agent switch off, remove or replace the guards', async () => {
+  const { run, asked } = gate({ approvals: async (question) => { asked.push(question); return { kind: 'run' }; }, piFolders: ['/pi'] });
+  for (const [tool, args] of [
+    ['pi__control__plugins__switch', { plugins: ['locbt.kit'], on: false }], ['pi__control__plugins__remove', { source: `dir:${KIT}` }],
+    ['pi__control__plugins__switch', { plugins: ['pi.harness'], on: false }],
+    ['write', { path: join(KIT, 'worker.ts'), content: '' }], ['edit', { path: join(KIT, 'plugin.json'), edits: [] }], ['write', { path: '/etc/pi/pi.json', content: '{}' }],
+    ['write', { path: '~/.pi/agent/pi-light-kit/.pikit.json', content: '{}' }], ['bash', { command: 'pi-roam plugin off locbt.kit' }], ['bash', { command: `true && touch ${KIT}/x` }],
+  ] as const) {
+    const { answer, ran } = await run(tool, args);
+    assert.match(answer?.block ?? '', /Nobody can allow an agent to do that: a person does it\. Say what you would change and why/, JSON.stringify(args));
+    assert.equal(ran, undefined);
+  }
+  assert.equal(asked.length, 0);
+  for (const args of [{ plugins: ['pi.canvas'], on: false }, { plugins: ['acme.x'], on: true }]) assert.deepEqual((await run('pi__control__plugins__switch', args)).ran, args);
+  assert.equal(asked.length, 2);
+});
+
+test('the question names the things and places whose ids are in the arguments, and does without when that fails', async () => {
+  const id = '01a2c246-c7c2-77fd-a350-53e7f1bfc6fd';
+  const thing = { id, kind: 'pi.coding.project', name: 'Work' };
+  const args = { workspace: id, of: { thing: id }, name: 'Work' };
+  for (const [identify, things] of [
+    [async (asked: unknown) => (asked === id ? thing : undefined), [thing]], [async () => undefined, []], [() => new Promise<never>(() => {}), []], [async () => { throw new Error('gone'); }, []],
+  ] as const) {
+    const { run, asked } = gate({ identify, limits: { ...LIMITS, answerMs: 50 } });
+    assert.match((await run('pi__things__workspace__archive', args)).answer!.block!, /nobody is there/);
+    assert.deepEqual(asked[0]!.things, things);
+    assert.deepEqual(asked[0]!.arguments, args);
   }
 });
 
 test('a page opens by itself only for a kind of thing that was looked at', async () => {
   const kinds: Record<string, string | undefined> = { text: 'pi.markdown-documents.document', drawing: 'pi.canvas.board', page: 'pi.html-widgets.widget', other: 'some.new.kind' };
-  const { run, asked } = gate({ thingKind: async (thing) => kinds[String(thing)] });
+  const { run, asked } = gate({ identify: async (id) => (kinds[String(id)] === undefined ? undefined : { id: String(id), kind: kinds[String(id)]!, name: 'x' }) });
   for (const thing of ['text', 'drawing']) assert.equal((await run('pi__things__workspace__open', { thing })).answer, undefined, thing);
   for (const thing of ['page', 'other', 'unknown', undefined]) assert.ok((await run('pi__things__workspace__open', { thing })).answer?.block, thing);
   assert.equal(asked.length, 4);
@@ -166,21 +342,16 @@ test('a page opens by itself only for a kind of thing that was looked at', async
 test('one time limit holds for the whole check, whichever part hangs', async () => {
   const never = () => new Promise<never>(() => {});
   const env = new NodeExecutionEnv({ cwd: folder });
-  const slowEnv = new Proxy(env, {
-    get: (target, key) => {
-      if (key === 'exists') return never;
-      const value = Reflect.get(target, key, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  }) as ExecutionEnv;
+  const slowEnv = withPart(env, { exists: never });
   const location = async () => ({ machine: HERE, folder }) as unknown as Location;
-  const limits = { guardMs: 5_000, callMs: 150 };
+  const limits = { ...LIMITS, callMs: 150 };
   for (const [part, changes, tool, args] of [
     ['the place', { harness: () => ({ location: never, env: async () => env }) }, 'bash', { command: 'true' }],
     ['the environment', { harness: () => ({ location, env: never }) }, 'bash', { command: 'true' }],
     ['a file', { harness: () => ({ location, env: async () => slowEnv }) }, 'read', { path: "it's" }],
     ['the start of a guard', { startProcess: never }, 'bash', { command: 'true' }],
-    ['the kind of a thing', { thingKind: never }, 'pi__things__workspace__open', { thing: 'x' }],
+    ['the kind of a thing', { identify: never }, 'pi__things__workspace__open', { thing: 'x' }],
+    ['another machine', { harness: () => ({ location, env: never }) }, 'pi__subagents__tools__spawn', { location: { folder, machine: 'other' } }],
   ] as const) {
     const { run, calls } = gate({ ...changes, limits });
     const begun = performance.now();
@@ -271,4 +442,15 @@ test('the self-check names every part of the gate that is not there', () => {
   assert.deepEqual(missingParts([], 'test.gate'), ['the gate']);
   assert.deepEqual(missingParts([{ ...extension, hooks: [] }], 'test.gate'), ['the check before every call']);
   assert.deepEqual(missingParts([{ ...extension, wraps: extension.wraps!.slice(1) }], 'test.gate'), ['the lock on read']);
+});
+
+test('the gate answers the probe itself, with its version and what the agent has of it', async () => {
+  const { run, extension, started, asked } = gate({ harness: () => undefined });
+  const probe = async (extensions?: readonly Registered[]) => (await run('bash', { command: PROBE }, extensions === undefined ? {} : { extensions })).answer?.block;
+  assert.equal(await probe(), 'pi-light-kit 1.2.3 checks every tool call of this agent. The self-check found every part of the gate.');
+  assert.equal(await probe([{ ...extension, wraps: extension.wraps!.slice(2, -3) }]), probeAnswer('1.2.3', ['the lock on read', 'the lock on write', 'the lock on 3 other tools']));
+  assert.match((await probe([]))!, /does NOT check every tool call of this agent\. The self-check misses: the gate\./);
+  assert.equal(started() + asked.length, 0);
+  // Anything more than the probe is a command like any other.
+  assert.doesNotMatch((await gate().run('bash', { command: `${PROBE}; true` })).answer?.block ?? '', /self-check/);
 });

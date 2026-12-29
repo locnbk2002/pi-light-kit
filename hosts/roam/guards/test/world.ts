@@ -58,6 +58,7 @@ export type AfterGate = {
   readonly bashCommand?: string;
   readonly bashInPlace?: string;
   readonly makeFile?: string;
+  readonly turnLink?: readonly [link: string, to: string];
   readonly holdUntilIn?: string;
 };
 

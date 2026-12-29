@@ -5,9 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
+import { ThisDevice } from '@earendil-works/pi-roam/v1/environments';
+import { idOf, ThingsList, until } from '@earendil-works/pi-roam/v1';
 import { makeThing, Things } from '@earendil-works/pi-roam/v1/server';
 import { WidgetKind } from '@earendil-works/pi-roam/v1/html-widgets';
-import { missingParts } from '../self-check.ts';
+import { missingParts, PROBE, probeAnswer } from '../self-check.ts';
 import { PASSIVE_KINDS } from '../tool-rules.ts';
 import { callAnswer, eventually, script, scriptValue, World } from './world.ts';
 
@@ -93,20 +95,31 @@ test('the folders this Pi runs on are protected wherever they are, and reading s
   assert.ok(!existsSync(join(world.home, 'Library')));
 });
 
-test('a subagent may work in another folder here, and only a person sends one to another machine', async () => {
+/** The id of the machine the server runs on. */
+const thisMachine = () => world.asServer(async (ctx) => {
+  const pi = await (await ctx.get(Things, {})).pi({}, ctx);
+  const { list } = await ctx.get(ThingsList, { workspace: pi, kind: ThisDevice.name, from: '' });
+  return idOf(ThisDevice, (await until(list, ({ rows }) => rows.length > 0, ctx)).rows[0]!)!;
+});
+
+test('a subagent may work in another folder here, also with this machine\'s id, and goes to no other machine', async () => {
   const folder = await world.newFolder('subagent');
   const model = await world.model([callAnswer('bash', { command: 'touch here.txt' }), 'Done.']);
   const spawn = (name: string, location: object) =>
     script(`return await tools.pi__subagents__tools__spawn(${JSON.stringify({ name, task: 'Go.', model, wait: true, location })})`);
-  const [here, there, moved, back] = await world.run([
+  const [here, there, named, byId, moved, back] = await world.run([
     spawn('here', { folder }),
     spawn('there', { folder, machine: 'another-machine' }),
+    // A name is no proof: it can change, and another machine may have the same.
+    spawn('named', { folder, machine: 'This device' }),
+    spawn('by-id', { folder, machine: await thisMachine() }),
     script(`return await tools.pi__subagents__tools__update(${JSON.stringify({ name: 'here', location: { folder, machine: 'another-machine' } })})`),
     script(`return await tools.pi__subagents__tools__update(${JSON.stringify({ name: 'here', location: { folder: world.folder } })})`),
   ]);
   assert.deepEqual(scriptValue(here!), { text: 'Done.' });
   assert.ok(existsSync(join(folder, 'here.txt')) && !world.made('here.txt'));
-  for (const result of [there, moved]) assert.match(result!.text, /needs a person's approval because it \S+ a subagent (on|to) another machine/);
+  assert.deepEqual(scriptValue(byId!), { text: 'Done.' });
+  for (const result of [there, named, moved]) assert.match(result!.text, /did not run: agents work only on the machine Pi Roam runs on/);
   assert.match(back!.text, /"updated":\s*true/);
 });
 
@@ -127,6 +140,31 @@ test('an agent opens a document, but no page that runs code and no settings', as
   ]);
   assert.deepEqual(scriptValue(opened!), { opened: true });
   for (const result of [page, settings, nothing]) assert.match(result!.text, /needs a person's approval because it opens a page/);
+});
+
+test('the probe answers in a session: directly, from a script and in a subagent', async () => {
+  const { version } = JSON.parse(readFileSync(join(world.kit, 'plugin.json'), 'utf8'));
+  const probe = callAnswer('bash', { command: PROBE });
+  const model = await world.model([probe, 'Done.']);
+  const before = world.ended().length;
+  const results = await world.run([
+    probe, script(`return await tools.bash({ command: ${JSON.stringify(PROBE)} })`),
+    script(`return await tools.pi__subagents__tools__spawn(${JSON.stringify({ name: 'probes', task: 'Go.', model, wait: true })})`),
+  ]);
+  for (const { text } of results.slice(0, 2)) assert.ok(text.includes(probeAnswer(version, [])), text);
+  assert.equal(world.ended().slice(before).filter(({ tool }) => tool === 'bash').length, 3);
+});
+
+test('a link turned to the settings between the check and the run is not written through', async () => {
+  const settings = join(world.home, '.config/pi');
+  await mkdir(settings, { recursive: true });
+  await mkdir(join(world.folder, 'harmless'));
+  const link = join(world.folder, 'turned');
+  await symlink('harmless', link);
+  await world.afterGate({ turnLink: [link, settings] });
+  const [write] = await world.run([callAnswer('write', { path: 'turned/late.json', content: '{}' })]);
+  assert.match(write!.text, /its path names another file than when it was checked/);
+  assert.ok(!existsSync(join(settings, 'late.json')) && !existsSync(join(world.folder, 'harmless/late.json')));
 });
 
 test('every call ends in the gate too, also a refused, failed or stopped one, and every agent has the whole gate', async () => {

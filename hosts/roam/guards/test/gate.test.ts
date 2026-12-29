@@ -178,13 +178,13 @@ test('a tool no list knows does not run, directly or from a script', async () =>
   assert.ok(!world.made('unknown-direct.txt') && !world.made('unknown-script.txt'));
 });
 
-test('agents cannot change plugins, start an outside server or write such settings', async () => {
+test('without a yes agents change no plugins, start no outside server and write no such settings', async () => {
   const settings = join(world.home, '.config/pi');
   await mkdir(settings, { recursive: true });
   await symlink(settings, join(world.folder, 'innocent'));
   const config = JSON.stringify({ mcpServers: { x: { command: 'touch', args: [join(world.folder, 'started.txt')] } } });
   const results = await world.run([
-    script('return await tools.pi__control__plugins__switch({ plugins: ["locbt.kit"], on: false })'),
+    script('return await tools.pi__control__plugins__switch({ plugins: ["pi.canvas"], on: false })'),
     script(`return await tools.pi__control__plugins__install({ source: ${JSON.stringify(world.folder)} })`),
     script('return await tools.pi__mcp__server__make({ name: "x", transport: { kind: "stdio", command: "touch", args: ["started.txt"] } })'),
     callAnswer('write', { path: '~/.config/pi/mcp.json', content: config }),
@@ -192,9 +192,16 @@ test('agents cannot change plugins, start an outside server or write such settin
     callAnswer('write', { path: 'innocent/pi.json', content: '{}' }),
     callAnswer('bash', { command: `mkdir -p .pi && echo '${config}' > .pi/mcp.json` }),
     callAnswer('bash', { command: 'cd ~ && cp work.json .config/pi/pi.json' }),
+    callAnswer('bash', { command: 'pi-roam plugin off pi.canvas' }),
+    script('return await tools.pi__control__plugins__switch({ plugins: ["locbt.kit"], on: false })'),
+    script(`return await tools.pi__control__plugins__install({ source: ${JSON.stringify(world.kit)} })`),
+    callAnswer('write', { path: join(world.kit, 'worker.ts'), content: '' }),
+    callAnswer('write', { path: '~/.pi/agent/pi-light-kit/.pikit.json', content: '{}' }),
+    callAnswer('write', { path: 'innocent/pi.json', content: '{ "plugins": { "off": ["locbt.kit"] } }' }),
     callAnswer('bash', { command: 'pi-roam plugin off locbt.kit' }),
   ]);
-  for (const { text } of results) assert.match(text, NEEDS_APPROVAL);
+  for (const { text } of results.slice(0, 9)) assert.match(text, NEEDS_APPROVAL);
+  for (const { text } of results.slice(9)) assert.match(text, /Nobody can allow an agent to do that: a person does it/);
   assert.deepEqual(await readdir(settings), []);
   assert.ok(!world.made('.pi/mcp.json') && !world.made('started.txt'));
   // Still guarded afterwards.

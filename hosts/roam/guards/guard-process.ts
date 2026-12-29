@@ -12,9 +12,16 @@ import { guardFolder, type Installation } from './installation.ts';
 
 export type StartProcess = (env: ExecutionEnv, options: MachineProcessOptions, context: Context) => Promise<MachineProcess>;
 
-/** The CLI's limits: for one guard, and for everything done to check a call. */
-export type Limits = { readonly guardMs: number; readonly callMs: number };
-export const LIMITS: Limits = { guardMs: 5_000, callMs: 10_000 };
+export type Limits = {
+  /** The CLI's, for one guard and for everything done to check a call. */
+  readonly guardMs: number;
+  readonly callMs: number;
+  /** For looking up a person's answer. Nobody waits for the person here: that is what a sleep is for. */
+  readonly answerMs: number;
+  /** For the last look at a checked call, right before it runs. */
+  readonly runMs: number;
+};
+export const LIMITS: Limits = { guardMs: 5_000, callMs: 10_000, answerMs: 5_000, runMs: 5_000 };
 
 const guardScript = (guard: Guard, at: Installation) => `${guardFolder(at.kit)}/hooks/${guard.id}`;
 
