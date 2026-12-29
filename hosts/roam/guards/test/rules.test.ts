@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT as context, type JsonObject, withAbortSignal } from '@earendil-works/pi-roam/v1';
@@ -229,12 +229,15 @@ test('the digest of plugin code changes with everything a build may read, and wi
   await symlink(linked, join(plugin, 'node_modules/words'));
   await symlink(linked, join(plugin, 'words'));
   await symlink(plugin, join(linked, 'round'));
-  const row = { shipped: false, on: true, changed: false };
+  const row = { shipped: false, on: true, changed: false, dir: plugin };
   const list: PluginList = {
-    plugins: [{ ...row, name: 'acme.polls', folder: plugin }, { ...row, name: 'acme.off', folder: off, on: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000, sources: [], asked: null,
+    plugins: [{ ...row, name: 'acme.polls', folder: plugin }, { ...row, name: 'acme.off', folder: off, dir: off, on: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000, sources: [], roots: [], owed: [], asked: null,
   };
-  const code = async (tool: string, args: JsonObject = {}, changed: Partial<PluginList> = {}) =>
-    codeToRun(`pi__control__plugins__${tool}`, args, [join(root, 'plugins')], home, async () => ({ ...list, ...changed }), context);
+  const code = async (tool: string, args: JsonObject = {}, changed: Partial<PluginList> = {}) => {
+    const found = await codeToRun(`pi__control__plugins__${tool}`, args, [join(root, 'plugins')], home, async () => ({ ...list, ...changed }), context);
+    assert.ok(found === undefined || 'digest' in found);
+    return found;
+  };
   const apply = async () => (await code('apply'))!.digest;
   let last = await apply();
   for (let round = 0; round < 5; round++) assert.equal(await apply(), last);
@@ -244,7 +247,7 @@ test('the digest of plugin code changes with everything a build may read, and wi
     ['its time', () => utimes(join(linked, 'index.js'), 1, 1), true],
     ['another text of the same length with the old time', async () => { await writeFile(join(linked, 'index.js'), 'owt'); await utimes(join(linked, 'index.js'), 1, 1); }, true],
     ['a new plugin', () => mkdir(join(root, 'plugins/more')), true], ['its file', () => writeFile(join(root, 'plugins/more/server.ts'), ''), true],
-    ['git\'s own files', () => writeFile(join(plugin, '.git/HEAD'), 'two'), false], ['a plugin that is off', () => writeFile(join(off, 'server.ts'), 'two'), false], ['reading', () => readFile(join(plugin, 'polls/server.ts')), false],
+    ['git\'s own files', () => writeFile(join(plugin, '.git/HEAD'), 'two'), false], ['a plugin that is off', () => writeFile(join(off, 'server.ts'), 'two'), true], ['reading', () => readFile(join(plugin, 'polls/server.ts')), false],
   ] as const) {
     await change();
     const now = await apply();
@@ -254,15 +257,79 @@ test('the digest of plugin code changes with everything a build may read, and wi
   assert.notEqual((await code('apply', {}, { plugins: list.plugins.map((one) => ({ ...one, on: true })) }))!.digest, last, 'a plugin switched on');
   assert.equal((await code('restart'))!.digest, last);
 
-  assert.match((await code('apply', {}, { since: 0 }))!.what, /^acme\.polls \(\S+\/suite; changed: \S+\/words\/index\.js, polls\/server\.ts\) and more \(\S+\/plugins\/more; new\)$/);
-  assert.match((await code('apply', {}, { base: ['src/x.ts'] }))!.what, /Pi Roam's own code \(.*; changed: src\/x\.ts\)/);
-  assert.match((await code('switch', { plugins: ['acme.off', 'acme.none'], on: true }))!.what, /^acme\.off \(.*\) and acme\.none \(not known to Pi Roam; /);
-  const sources = [{ source: 'npm:@acme/a', label: 'npm:@acme/a@^1', folder: null, revision: 'version 1.2.0' }, { source: `dir:${off}`, label: off, folder: off, revision: null }];
-  assert.match((await code('retry', { source: 'npm:@acme/a' }, { sources }))!.what, /exactly version 1\.2\.0/);
+  assert.match((await code('apply', {}, { since: 0 }))!.what!, /^acme\.polls \(\S+\/suite; changed: \S+\/words\/index\.js, polls\/server\.ts\) and acme\.off \(\S+\/off; switched off, changed: server\.ts\) and more \(\S+\/plugins\/more; new\)$/);
+  assert.match((await code('apply', {}, { base: ['src/x.ts'] }))!.what!, /Pi Roam's own code \(.*; changed: src\/x\.ts\)/);
+  assert.match((await code('switch', { plugins: ['acme.off', 'acme.none'], on: true }))!.what!, /^acme\.off \(.*\) and acme\.none \(not known to Pi Roam; /);
+  const sources = [
+    { source: 'npm:@acme/a', label: 'npm:@acme/a@^1', folder: null, revision: 'version 1.2.0', waits: true, inFile: false },
+    { source: `dir:${off}`, label: off, folder: off, revision: null, waits: false, inFile: false },
+  ];
+  // Pi Roam tries a source again that is not installed when it starts, and not at an apply.
+  assert.match((await code('restart', {}, { sources }))!.what!, /npm:@acme\/a \(npm:@acme\/a@\^1; not installed yet, .*exactly version 1\.2\.0/);
+  assert.doesNotMatch((await code('apply', {}, { sources }))!.what!, /npm:@acme/);
+  assert.match((await code('retry', { source: 'npm:@acme/a' }, { sources }))!.what!, /exactly version 1\.2\.0/);
   // An update takes what it finds then, whatever was wanted before.
-  assert.match((await code('update', {}, { sources }))!.what, /^npm:@acme\/a \(npm:@acme\/a@\^1; its revision is not fixed[^;]*\)$/);
-  assert.match((await code('new', { folder: '~/fresh', name: 'acme.fresh' }))!.what, /^acme\.fresh \(\S+\/fresh; new, from Pi Roam's own template\)$/);
-  for (const [tool, args] of [['switch', { plugins: ['acme.polls'], on: false }], ['remove', { source: 'npm:@acme/a' }], ['check_updates', {}]] as const) assert.equal(await code(tool, args as unknown as JsonObject), undefined, tool);
+  assert.match((await code('update', {}, { sources }))!.what!, /^npm:@acme\/a \(npm:@acme\/a@\^1; its revision is not fixed[^;]*\)$/);
+  assert.match((await code('new', { folder: '~/fresh', name: 'acme.fresh' }))!.what!, /^acme\.fresh \(\S+\/fresh; new, from Pi Roam's own template\)$/);
+  for (const [tool, args] of [['switch', { plugins: ['acme.polls'], on: false }], ['remove', { source: 'npm:@acme/a' }]] as const) assert.equal((await code(tool, args as unknown as JsonObject))!.what, undefined, tool);
+  assert.equal(await code('check_updates'), undefined);
+});
+
+test('the digest of an apply holds everything where Pi Roam looks for plugins, and what cannot be read blocks', async () => {
+  const root = await mkdtemp(join(home, 'roots-'));
+  const [suite, links, own] = [join(root, 'elsewhere/suite'), join(root, 'plugin-sources'), join(root, 'plugins')];
+  const write = async (folder: string, name: string) => {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'plugin.json'), JSON.stringify({ name }));
+    await writeFile(join(folder, 'server.ts'), '');
+  };
+  await Promise.all([write(join(suite, 'one'), 'acme.one'), mkdir(links, { recursive: true }), mkdir(own)]);
+  await writeFile(join(suite, 'package.json'), '{ "chord": { "plugins": ["*"] } }');
+  await symlink(suite, join(links, 'dir-suite'));
+  const list: PluginList = {
+    plugins: [{ name: 'acme.one', folder: join(links, 'dir-suite'), dir: join(suite, 'one'), shipped: false, on: false, changed: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000,
+    sources: [{ source: `dir:${suite}`, label: suite, folder: suite, revision: null, waits: false, inFile: false }], roots: [links], owed: [], asked: null,
+  };
+  const code = async (verb: string, changed: Partial<PluginList> = {}, maxFiles?: number) => {
+    const found = await codeToRun(`pi__control__plugins__${verb}`, {}, [own], home, async () => ({ ...list, ...changed }), context, maxFiles);
+    assert.ok(found !== undefined && 'digest' in found);
+    return { ...found, what: found.what! };
+  };
+  // A new plugin in a source whose plugins are all off, or that has none on the list, counts and has its name in the question.
+  for (const verb of ['apply', 'restart']) {
+    for (const plugins of [list.plugins, []]) {
+      const before = await code(verb, { plugins });
+      assert.doesNotMatch(before.what, /acme\.two/);
+      await write(join(suite, 'two'), 'acme.two');
+      const after = await code(verb, { plugins });
+      assert.notEqual(after.digest, before.digest);
+      assert.match(after.what, /acme\.two \(\S+\/suite\/two; new\)/);
+      await rm(join(suite, 'two'), { recursive: true });
+    }
+  }
+  // A source that Pi Roam has not linked yet, and a folder of the device policy that is only among the roots.
+  assert.match((await code('apply', { plugins: [], roots: [] })).what, /acme\.one \(\S+\/suite\/one; new\)/);
+  assert.match((await code('apply', { plugins: [], sources: [] })).what, /acme\.one \(\S+\/suite\/one; new\)/);
+  // What was left undone has its place in the question of the apply.
+  assert.match((await code('apply', { owed: [{ name: suite, folder: join(links, 'dir-suite'), on: true }] })).what, /^acme\.one \(\S+\/suite; left over from an earlier change.*, switched off\)$/);
+  assert.match((await code('apply', { owed: [{ name: 'acme.gone', folder: join(links, 'npm-gone'), on: true }] })).what, /^acme\.gone \(\S+\/npm-gone; left over/);
+
+  // One limit for all folders together; a file that several folders lead to counts once.
+  await code('apply', {}, 60);
+  for (let file = 0; file < 30; file++) await Promise.all([writeFile(join(suite, `one/${file}.ts`), ''), writeFile(join(own, `${file}.ts`), '')]);
+  await code('apply', {}, 100);
+  await assert.rejects(code('apply', {}, 60), /hold more than 60 files together.*Move what no plugin needs out of them, or ask a person/);
+
+  // Not there is empty, not readable is an error.
+  await code('apply', { roots: [links, join(root, 'not-there')] });
+  for (const closed of [own, suite, links, join(suite, 'one')]) {
+    await chmod(closed, 0);
+    try {
+      for (const verb of ['apply', 'restart']) await assert.rejects(code(verb), /cannot be read, so nobody can tell which code would run \(EACCES\)/, closed);
+    } finally {
+      await chmod(closed, 0o755);
+    }
+  }
 });
 
 test('reading in a protected folder does not ask, except by a program that can write a file or start another one', async () => {
@@ -401,6 +468,11 @@ test('files are found by their real place', async () => {
   const main = `${home}/.config/pi/server/default/pi.json`;
   assert.equal(await finding(main, '{ "port": 9000 }'), 'asks');
   assert.equal(await finding(main, '{ "plugins": { "off": ["pi.canvas"] } }'), 'refused');
+  // Pi Roam tries a source from this file that is not installed again as soon as any setting in it changes.
+  const port = { tool: 'write', path: main, real: main, args: { path: main, content: '{ "port": 1 }' } } as const;
+  const refusal = async (waiting: readonly string[]) => (await settingsFile(port, { home, kit, requires: [], pi: [], waiting }, context)).findings.map(({ refused }) => refused);
+  assert.deepEqual(await refusal([]), [undefined]);
+  assert.match((await refusal(['acme/broken']))[0]!, /try again to install acme\/broken and run it.*__retry/);
   assert.equal(await finding(main, '{ "plugins": { "off": ["locbt.kit"] } }'), 'refused');
   await mkdir(join(main, '..'), { recursive: true });
   await writeFile(main, `{ "plugins": { "sources": ["${kit}"] } }`);

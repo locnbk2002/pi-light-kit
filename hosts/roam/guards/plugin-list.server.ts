@@ -1,37 +1,54 @@
 // The server's side of the plugin list: read only, from what Pi Roam itself keeps, for the workers of its sessions.
 
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { allow, constant, type Context, deny, epochOf, type FacetHost, type FollowAttach, type PiRoamPrincipal, type PluginRow } from '@earendil-works/pi-roam/v1';
 import { type ListedSource, ServerRuntime } from '@earendil-works/pi-roam/v1/server';
 import { type PluginList, PluginLists } from './plugin-list.ts';
 
 const STARTED = epochOf(performance.timeOrigin);
-type Source = PluginList['sources'][number];
+type Source = NonNullable<PluginList['asked']>;
 type Artifact = NonNullable<ListedSource['wanted']>;
 
 export function servePluginList(host: FacetHost<PiRoamPrincipal>): void {
   host.serve(PluginLists, (_params, _principal, _admitted, self) => {
     const runtime = self.registry(ServerRuntime);
     return {
+      started: async () => STARTED,
       read: async ({ source }, ctx) => {
-        const { plugins } = runtime.value;
-        const [marks, lastApply, listing] = await Promise.all([now(plugins.marks, ctx), now(plugins.lastApply, ctx), now(plugins.sources.listed, ctx)]);
+        const { plugins, dataDir } = runtime.value;
+        const [marks, lastApply, listing, owed, { problems }] = await Promise.all([
+          now(plugins.marks, ctx), now(plugins.lastApply, ctx), now(plugins.sources.listed, ctx), now(plugins.owed, ctx), now(plugins.discovery, ctx),
+        ]);
         const rows = plugins.rows().all;
-        const shippedRoot = rows.find(({ rootRequired }) => rootRequired)?.root;
+        const shippedRoots = new Set(rows.filter(isShipped).map(({ root }) => root));
+        const [shippedRoot] = shippedRoots;
+        // Pi Roam keeps a link to each source in this folder, also to a folder somewhere else.
+        const links = join(dataDir, 'plugin-sources');
         if (shippedRoot === undefined || listing.kind !== 'ready') throw new Error('Pi Roam is still finding its plugins');
         const waits = new Set<string>([...marks.dirty, ...marks.install]);
         return {
           plugins: rows.map((row) => ({
             name: row.manifest?.name ?? row.plugin,
-            folder: row.rootRequired ? row.dir : `${row.root}/${row.plugin.split('/')[0]}`,
-            shipped: row.rootRequired,
+            folder: isShipped(row) || row.dir === row.root ? row.dir : join(row.root, repositoryOf(row.plugin)),
+            dir: row.dir,
+            shipped: isShipped(row),
             on: mayRun(row),
             changed: waits.has(row.plugin),
           })),
           base: [...marks.base],
           own: dirname(shippedRoot),
           since: Math.max(STARTED, lastApply?.appliedAt ?? 0),
-          sources: listing.sources.map(({ source, label, wanted }) => ({ source, label, folder: folderOf(source), revision: wanted === null ? null : revisionOf(wanted) })),
+          sources: listing.sources.map((listed) => ({
+            source: listed.source, label: listed.label, folder: folderOf(listed.source), revision: listed.wanted === null ? null : revisionOf(listed.wanted),
+            waits: listed.admitted && listed.case !== 'current' && listed.case !== 'dropped', inFile: listed.layer === 'file',
+          })),
+          roots: [...new Set([links, ...[...rows, ...problems].map(({ root }) => root).filter((root) => !shippedRoots.has(root))])],
+          owed: [
+            ...Object.entries(owed.plugins).map(([name, to]) => ({ name, folder: null, on: to === 'on' })),
+            ...owed.repositories.map(({ repository, source }) => ({
+              name: listing.sources.find((one) => one.source === source)?.label ?? source, folder: join(links, repository), on: true,
+            })),
+          ],
           asked: source === undefined ? null : readSource(plugins.sources.request(source, undefined)),
         };
       },
@@ -41,6 +58,12 @@ export function servePluginList(host: FacetHost<PiRoamPrincipal>): void {
       constant(principal.kind === 'worker' && principal.session === session ? allow({}) : deny("the session's own worker only")),
   });
 }
+
+/** Whether Pi Roam came with it. A folder the device policy names is as required, and still somebody else's code. */
+const isShipped = ({ origin }: PluginRow): boolean => origin === 'earendil';
+
+/** The folder of a plugin's repository in its root: the first part of its path there, two for `@scope/name`. */
+const repositoryOf = (plugin: string): string => plugin.split('/').slice(0, plugin.startsWith('@') ? 2 : 1).join('/');
 
 /** Whether `row` runs, or would once it is whole or nothing stands before it: only a switch that is off says no. */
 const mayRun = ({ switch: current }: PluginRow): boolean => current === null || current.kind === 'required' || current.on;

@@ -35,7 +35,7 @@ const withPart = (env: ExecutionEnv, parts: Readonly<Record<string, unknown>>) =
 });
 
 /** What Pi Roam's server says of a Pi with nothing but its own plugins. */
-const NO_PLUGINS: PluginList = { plugins: [], base: [], own: '/nowhere', since: 0, sources: [], asked: null };
+const NO_PLUGINS: PluginList = { plugins: [], base: [], own: '/nowhere', since: 0, sources: [], roots: [], owed: [], asked: null };
 
 /** A gate whose guards allow everything at once, with what the test changes. */
 function gate(changes: Partial<GateOptions> = {}) {
@@ -65,6 +65,7 @@ function gate(changes: Partial<GateOptions> = {}) {
     piFolders: [],
     identify: async () => undefined,
     plugins: async () => NO_PLUGINS,
+    serverStart: async () => 1,
     approvals,
     calls,
     ...rest,
@@ -281,9 +282,7 @@ test('what a person allowed runs once, with exactly those arguments, for every t
     assert.match(changed.error!, /another plugin changed the call after it was checked/, tool);
     assert.equal(changed.ran, undefined);
     // After a crash Pi Roam runs a tool that may be repeated again, without the hook.
-    const repeated = await again(tool, args);
-    if (tool === RUNS_AGAIN) assert.deepEqual(repeated.ran, args);
-    else assert.match(repeated.error!, /this call was not checked/, tool);
+    if (tool !== RUNS_AGAIN) assert.match((await again(tool, args)).error!, /this call was not checked/, tool);
   }
   // One yes is one run, also when another plugin around the tool runs it twice.
   const call = { id: 'again', name: 'pi__control__plugins__apply', arguments: args } as unknown as ToolHookCall;
@@ -297,6 +296,68 @@ test('what a person allowed runs once, with exactly those arguments, for every t
   assert.ok((await again('bash', { command: 'true' }, { kind: 'signal' })).error);
   assert.equal(calls.size, 0);
   assert.ok(FENCED_TOOLS.length > 90);
+});
+
+test('a restart that Pi Roam repeats only says how it went, and never starts one', async () => {
+  let start = 100;
+  let restarts = 0;
+  const memos = new Map<string, unknown>();
+  const api = {
+    taskId: 'restart', conversationId: 'conversation',
+    memo: async (name: string, ...rest: unknown[]) => {
+      if (rest.length > 1 && !memos.has(name)) memos.set(name, rest[0]);
+      return memos.get(name);
+    },
+  };
+  const { extension, beforeTool, calls } = gate({ approvals: async () => ({ kind: 'run' }), serverStart: async () => start });
+  // Pi Roam's own tool, as far as it decides whether to restart.
+  const real = {
+    name: RUNS_AGAIN,
+    execute: async (_args: object, { memo }: typeof api, context: Context) => {
+      if ((await memo('the tool', start, context)) !== start) return 'restarted';
+      restarts++;
+      return 'asked';
+    },
+  };
+  const wrap = extension.wraps!.find((one) => one.kind === 'tool' && one.tool === RUNS_AGAIN)!;
+  const { execute } = wrap.wrap(real as never) as unknown as typeof real;
+  const call = { id: 'restart', name: RUNS_AGAIN, arguments: {} } as unknown as ToolHookCall;
+  // Never allowed.
+  await assert.rejects(execute({}, api, BACKGROUND_CONTEXT), /cut off before the server restarted.*Make the call again/);
+  assert.equal(await beforeTool(call, api, BACKGROUND_CONTEXT), undefined);
+  // Cut off after the yes and before the tool kept anything.
+  calls.clear();
+  await assert.rejects(execute({}, api, BACKGROUND_CONTEXT), /cut off before the server restarted.*Make the call again/);
+  assert.equal(memos.has('the tool'), false);
+  start = 200;
+  assert.equal(await execute({}, api, BACKGROUND_CONTEXT), 'restarted');
+  assert.equal(restarts, 0);
+  // The usual way: it restarts once, and answers after that.
+  memos.clear();
+  assert.equal(await beforeTool(call, api, BACKGROUND_CONTEXT), undefined);
+  assert.equal(await execute({}, api, BACKGROUND_CONTEXT), 'asked');
+  calls.clear();
+  await assert.rejects(execute({}, api, BACKGROUND_CONTEXT), /cut off before the server restarted/);
+  start = 300;
+  assert.equal(await execute({}, api, BACKGROUND_CONTEXT), 'restarted');
+  assert.equal(restarts, 1);
+});
+
+test('a change that Pi Roam left undone lets only an apply run, also when it turns up after the question', async () => {
+  let owed: PluginList['owed'] = [{ name: 'acme.left', folder: null, on: true }];
+  const { run, asked } = gate({ approvals: async (question) => { asked.push(question); return { kind: 'run' }; }, plugins: async () => ({ ...NO_PLUGINS, owed }) });
+  const others = [['remove', { source: 'npm:@acme/a' }], ['switch', { plugins: ['acme.x'], on: false }], ['switch', { plugins: ['acme.x'], on: true }], ['restart', {}],
+    ['install', { source: 'npm:@acme/b' }], ['new', { folder: '/nowhere/x', name: 'acme.x' }], ['update', {}], ['retry', { source: 'npm:@acme/a' }]] as const;
+  for (const [verb, args] of others) assert.match((await run(`pi__control__plugins__${verb}`, args)).answer!.block!, /has not finished an earlier change of acme\.left.*Run apply first/, verb);
+  assert.equal(asked.length, 0);
+  assert.deepEqual((await run('pi__control__plugins__apply', {})).ran, {});
+  assert.match(asked[0]!.reasons[0]!, /acme\.left \(.*left over from an earlier change/);
+  for (const [verb, args] of others) {
+    owed = [];
+    const { ran, error } = await run(`pi__control__plugins__${verb}`, args, { later: () => { owed = [{ name: 'acme.left', folder: null, on: true }]; } });
+    assert.equal(ran, undefined, verb);
+    assert.match(error!, /did not run: .*Run apply first/, verb);
+  }
 });
 
 test('a stop while the person\'s answer arrives starts nothing', async () => {

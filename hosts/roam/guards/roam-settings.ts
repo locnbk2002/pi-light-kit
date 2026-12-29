@@ -57,6 +57,8 @@ export type Places = {
   readonly pi: readonly string[];
   /** The plugins that are switched on, each with its folder. */
   readonly running?: readonly { readonly name: string; readonly folder: string }[];
+  /** The plugin sources from a `pi.json` that are not installed: any change of that file makes Pi Roam try them again. */
+  readonly waiting?: readonly string[];
 };
 
 /** Something a call would change. */
@@ -235,7 +237,9 @@ export async function settingsFile({ tool, path, real, args }: FileCall, places:
   const files = await piJsonFiles(places, context);
   if (targets.some((target) => isPiJson(target, files, folders))) {
     const content = await contentOf(real);
-    const { what, refused } = piJsonChange(path, content, textAfter(tool, args, content), places.kit);
+    const { waiting = [] } = places;
+    const { what, refused = waiting.length === 0 ? undefined : `Pi Roam would also try again to install ${waiting.join(', ')} and run it. First do that with pi__control__plugins__retry, which asks about that code` } =
+      piJsonChange(path, content, textAfter(tool, args, content), places.kit);
     return { content, findings: [{ what, ...(refused === undefined ? {} : { refused: refused === 'person' ? ONLY_A_PERSON : refused }) }] };
   }
   const starts = targets.some((target) => fold(target).endsWith('/mcp.json'));

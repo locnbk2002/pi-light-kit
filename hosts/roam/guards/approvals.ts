@@ -5,7 +5,8 @@
 //
 // One case comes from Pi Roam and is accepted: when it stops in the middle of an approved call and starts again, it runs
 // a tool that says it may be repeated ("replay: safe") a second time with the stored arguments, without this hook. That
-// concerns only tools the gate does not know: the wrapper around all others lets an approved call run once.
+// concerns only tools the gate does not know: the wrapper around all others lets an approved call run once,
+// and a restart that is repeated only say how it went.
 //
 // An answer is looked up here, never waited for: the gate gives up after a few seconds and blocks. A call that waits for
 // a person is one that sleeps; the person's answer wakes it.

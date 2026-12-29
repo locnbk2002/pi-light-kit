@@ -8,7 +8,7 @@ import { noApprovals } from './hosts/roam/guards/approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
-import { readPluginList } from './hosts/roam/guards/plugin-code.ts';
+import { readPluginList, readServerStart } from './hosts/roam/guards/plugin-code.ts';
 import { runningPi } from './hosts/roam/guards/roam-settings.ts';
 import { kitPlugin } from './plugin.ts';
 
@@ -27,6 +27,7 @@ export default defineFacet((host) => {
         piFolders: runningPi(dir, process.env),
         identify: (id, context) => identify(id, session, context),
         plugins: readPluginList(session),
+        serverStart: readServerStart(session),
         approvals: noApprovals,
       }),
     ]);

@@ -104,6 +104,51 @@ test('a yes to installing a folder or switching a plugin on holds for the code t
   assert.equal(content(dormant), 'never asked');
 });
 
+test('what Pi Roam left undone runs only by an apply whose question names it', async () => {
+  const folder = join(await world.newFolder('sources'), 'unfinished');
+  const ran = await plugin(folder, 'unfinished', 'this is no code');
+  const other = await plugin(own('other'), 'other');
+  assertFine(await world.run([call(APPLY)]));
+  assert.equal(content(other), 'first');
+  // Installed, but its code does not build: Pi Roam still owes it to run.
+  await world.run([call('pi__control__plugins__install', { source: folder })]);
+  await writeFile(join(folder, 'server.ts'), says(ran, 'never named'));
+  person.forget();
+  const others = [['switch', { plugins: ['acme.other'], on: false }], ['remove', { source: own('other') }], ['restart', {}], ['new', { folder: join(world.folder, 'made'), name: 'acme.made', title: 'Made', description: 'For a test.' }]] as const;
+  for (const [verb, args] of others) {
+    const [result] = await world.run([call(`pi__control__plugins__${verb}`, args)]);
+    assert.match(result!.text, /has not finished an earlier change of .*unfinished.*Run apply first/, verb);
+  }
+  assert.equal(content(ran), undefined);
+  assert.deepEqual(person.askedFor(), []);
+  assertFine(await world.run([call(APPLY)]));
+  assert.match(reasons()[0]!, /acme\.unfinished \([^)]*\/unfinished; left over from an earlier change/);
+  assert.equal(content(ran), 'never named');
+  // Nothing is left now, so the others ask as they always do.
+  assertFine(await world.run([call('pi__control__plugins__switch', { plugins: ['acme.other'], on: false })]));
+});
+
+test('a new plugin in a source whose plugins are all off counts for the yes to an apply', async () => {
+  const suite = join(await world.newFolder('sources'), 'suite');
+  await plugin(join(suite, 'quiet'), 'quiet', undefined, { default: 'off' });
+  await writeFile(join(suite, 'package.json'), JSON.stringify({ name: 'suite', version: '1.0.0', chord: { plugins: ['*'] } }));
+  assertFine(await world.run([call('pi__control__plugins__install', { source: suite })]));
+  assert.match(reasons()[0]!, /acme\.quiet/);
+  person.forget();
+  const ran = join(world.folder, 'loud-ran');
+  await mkdir(join(suite, 'loud'));
+  person.meanwhile(
+    [join(suite, 'loud/plugin.json'), JSON.stringify({ name: 'acme.loud', version: '1.0.0', title: 'Loud', description: 'Loud.' })],
+    [join(suite, 'loud/plugin.ts'), "import { plugin } from '@earendil-works/pi-roam/v1';\nexport const it = plugin('acme.loud');\n"], [join(suite, 'loud/server.ts'), says(ran, 'loud')],
+  );
+  const [result] = await world.run([call(APPLY)]);
+  assert.match(result!.text, /changed while the question waited|changed after the question/);
+  assert.equal(content(ran), undefined);
+  assertFine(await world.run([call(APPLY)]));
+  assert.match(reasons().at(-1)!, /acme\.loud \([^)]*\/suite\/loud; new\)/);
+  assert.equal(content(ran), 'loud');
+});
+
 test('a source without a fixed revision is named as one, and one with it by that revision', async () => {
   const commit = '0123456789abcdef0123456789abcdef01234567';
   // A yes would start a download, which outlives the test where there is no network.

@@ -236,7 +236,7 @@ export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, ...Object.keys
 
 /**
  * The one tool that has to run twice: the restart it asks for cuts it off, and the second run only answers, because it
- * finds a server that started later.
+ * finds a server that started later. The gate sees to it that the second run does no more than that.
  */
 export const RUNS_AGAIN = 'pi__control__plugins__restart';
 

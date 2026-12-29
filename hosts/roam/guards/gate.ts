@@ -9,7 +9,8 @@
 // file stays an instant in which another program could still swap a link: Pi Roam's tools take a path, not an open file.
 // The other tools get their approved arguments; what they look up by a name while they run is their own affair, but for
 // plugin code: a yes to run it holds for the code the question named. The same goes for the text of a `pi.json` a call
-// changes. Both are looked at again when an answer arrives and directly before the run.
+// changes. Both are looked at again when an answer arrives and directly before the run. `read` changes nothing, so it is
+// the one guarded tool that does without the server's list of plugins.
 
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -49,6 +50,8 @@ export type GateOptions = {
   readonly identify: (id: unknown, context: Context) => Promise<Identified | undefined>;
   /** Which plugins there are, from Pi Roam's server. */
   readonly plugins: ReadPluginList;
+  /** When Pi Roam's server started. */
+  readonly serverStart: (context: Context) => Promise<number>;
   readonly approvals: Approvals;
   readonly limits?: Limits;
   /** Where the calls on their way are kept: a map of its own by default. */
@@ -104,6 +107,9 @@ const MAX_THINGS = 8;
 
 /** The memo that keeps what the first question of a call was about while the call waits. */
 const ASKED_ABOUT = 'locbt.kit.asked-about';
+
+/** The memo that keeps the start of the server which a person allowed to restart. */
+const ALLOWED_TO_RESTART = 'locbt.kit.allowed-to-restart';
 
 const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -177,10 +183,11 @@ export function gateExtension(options: GateOptions): Extension {
   };
 
   const placesOf = async ({ home, kit: folder, requires }: Installation, context: Context): Promise<Places> => {
-    const { plugins } = await options.plugins(undefined, context);
+    const { plugins, sources } = await options.plugins(undefined, context);
     const own = await realPlace(folder, context);
     const running = await Promise.all(plugins.filter(({ on }) => on).map(async (one) => ({ name: one.name, folder: await realPlace(one.folder, context) })));
-    return { home, kit: folder, requires, pi: piFolders, running: running.filter((one) => one.folder !== own) };
+    const waiting = sources.filter(({ waits, inFile }) => waits && inFile).map(({ label }) => label);
+    return { home, kit: folder, requires, pi: piFolders, running: running.filter((one) => one.folder !== own), waiting };
   };
 
   /** Everything between a call of a guarded tool and the question whether it may run. */
@@ -254,8 +261,14 @@ export function gateExtension(options: GateOptions): Extension {
       if (await toolChangesKit(call.name, args, kit)) return { no: `it would switch off, remove or replace the guards of pi-light-kit. ${ONLY_A_PERSON}` };
       const run = (soon: Context) => codeToRun(call.name, args, folders, home, options.plugins, soon);
       const [location, code] = await Promise.all([locationOf(api.conversationId, limited), run(limited)]);
-      const basis: Basis | undefined = code && { name: 'the plugin code', digest: code.digest, now: async (soon) => (await run(soon))?.digest ?? '' };
-      return { location, basis, reason: code === undefined ? rule.why : `${rule.why}: ${code.what}` };
+      if (code !== undefined && 'refused' in code) return { no: code.refused };
+      const now = async (soon: Context) => {
+        const later = await run(soon);
+        if (later !== undefined && 'refused' in later) throw new Error(`${call.name} did not run: ${later.refused}.`);
+        return later?.digest ?? '';
+      };
+      const basis: Basis | undefined = code && { name: 'the plugin code', digest: code.digest, now };
+      return { location, basis, reason: code?.what === undefined ? rule.why : `${rule.why}: ${code.what}` };
     });
     if (found === 'harmless') {
       open.permit = { arguments: args };
@@ -265,6 +278,9 @@ export function gateExtension(options: GateOptions): Extension {
     const { location, basis, reason } = found;
     const decision = await ask({ call, arguments: args, location, reasons: [reason], basis }, api, context);
     if (decision !== undefined) return decision;
+    if (call.name === RUNS_AGAIN) {
+      await within(limits.answerMs, context, async (limited) => api.memo(ALLOWED_TO_RESTART, await options.serverStart(limited), limited), 'keeping the answer');
+    }
     open.permit = { arguments: args, ...(basis === undefined ? {} : { basis }) };
     return undefined;
   };
@@ -308,8 +324,21 @@ export function gateExtension(options: GateOptions): Extension {
         execute: async (args, api, context) => {
           const no = (why: string) => new Error(`${name} did not run: ${why}`);
           const open = calls.get(api.taskId);
+          // Pi Roam runs a call that was cut off again, without the hook. A restart cuts its own call off, so that one may
+          // say how the restart went, once there was one. It never starts one: nobody looked at the code since.
+          if (name === RUNS_AGAIN && open === undefined) {
+            const [allowed, started] = await within(limits.runMs, context, (limited) =>
+              Promise.all([api.memo<number>(ALLOWED_TO_RESTART, limited), options.serverStart(limited)]), `${name} did not run: looking up when the server started`);
+            if (allowed === undefined || allowed === started) {
+              throw no('it was cut off before the server restarted, and it is not repeated by itself. Make the call again, which asks a new question.');
+            }
+            // The tool keeps the server's start before it restarts, and only answers when it kept another one before. This one
+            // is no server's, so it only answers, whatever it kept.
+            const memo = (async () => -1) as unknown as typeof api.memo;
+            return tool.execute(args, { ...api, memo }, context);
+          }
           // A call that waited in the tool itself, such as for a subagent, goes on: its start was checked.
-          if (!isGuarded(name) && (api.wake !== undefined || (name === RUNS_AGAIN && open === undefined))) return tool.execute(args, api, context);
+          if (!isGuarded(name) && api.wake !== undefined) return tool.execute(args, api, context);
           const permit = open?.permit;
           if (open !== undefined) delete open.permit;
           if (permit === undefined) throw no('this call was not checked. Make it again.');
