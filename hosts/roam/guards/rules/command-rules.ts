@@ -68,7 +68,8 @@ export const COMMAND_RULES: readonly CommandRule[] = [
   ...all(['gh repo edit', 'gh repo archive', 'gh repo rename', 'gh repo deploy-key', 'gh ssh-key add', 'gh gpg-key add'], { why: 'changes who can reach a repository, or how', risk: 'access', extra: true }),
   ...all(['gh release create', 'gh release delete', 'gh release edit', 'gh release upload', 'gh release delete-asset'], { why: RELEASES, risk: 'release' }),
   { run: 'glab release', except: ['list', 'view'], why: RELEASES, risk: 'release' },
-  ...all(['gh api', 'glab api'], { with: API_WRITES, why: API }),
+  // It can merge, release or change access as well.
+  ...all(['gh api', 'glab api'], { with: API_WRITES, why: API, risk: 'unknown' }),
   ...all(['glab ci run', 'glab ci retry', 'glab ci cancel', 'glab ci delete'], { why: 'starts or stops automation, which may deploy', risk: 'deploy' }),
   ...all(['gh workflow run', 'gh workflow enable', 'gh workflow disable', 'gh run rerun', 'gh run cancel', 'gh run delete'], { why: 'starts or stops automation, which may deploy', risk: 'deploy', extra: true }),
   ...all(['gh secret', 'gh auth login', 'gh auth logout', 'gh auth refresh', 'gh auth token', 'gh auth setup-git', 'glab auth login', 'glab auth logout'], { why: SECRETS, risk: 'credentials', extra: true }),
@@ -146,7 +147,7 @@ export const COMMAND_RULES: readonly CommandRule[] = [
   { run: 'pi', with: ['--auto-approve', '--unrestricted', '--no-extensions', '-ne'], why: 'starts the Pi CLI without its guards', risk: 'settings' },
 ];
 
-/** Hosts `curl` may reach without a question. The machine's own setting file can add some. */
+/** Hosts `curl` may reach without a question. */
 export const CURL_HOSTS = [
   'localhost', '127.0.0.1', '[::1]', 'api.github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'api.npmjs.org',
   'context7.com', 'archlinux.org', 'wiki.archlinux.org', 'aur.archlinux.org',

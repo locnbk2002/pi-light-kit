@@ -13,6 +13,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1';
 import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { checkRules } from '../rules/check.ts';
 import { checkCommand } from '../rules/check-command.ts';
+import { RISKS } from '../rules/risks.ts';
 import { RULE_CASES, type RuleCase, type Verdict } from './rule-cases.ts';
 import { KIT, newFolder } from './world.ts';
 
@@ -71,6 +72,21 @@ test('leaving the working folder asks wherever it stands', () => {
     if (typeof call !== 'string' || !STAYS_IN_TMP.test(call)) continue;
     const { touches } = checkCommand(call, '/work/project', '/home/u');
     assert.ok(touches.some(({ path, writes }) => writes && !path.startsWith('/work/project')), call);
+  }
+});
+
+test('what only the owner may allow is told apart, however it is put', async () => {
+  const cases: readonly (readonly [command: string, risk: keyof typeof RISKS | undefined])[] = [
+    ['git push', 'push'], ['env A=1 git push', 'push'], ['sh -c "git push"', 'push'], ['echo main | xargs git push', 'push'], ['gh pr merge 3', 'merge'],
+    ['gh release create v1', 'release'], ['npm publish', 'publish'], ['kubectl delete pod x', 'deploy'], ['gh auth token', 'credentials'], ['cat .env', 'credentials'],
+    ['sudo ls', 'root'], ['gh api -X PUT repos/a/b/pulls/3/merge', 'unknown'], ['ssh build-host git push', 'unknown'], ['$X push', 'unknown'],
+    ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined], ['npm install -g x', undefined],
+  ];
+  for (const [command, risk] of cases) {
+    const { verdict, risks } = await inRoam([command, 'ask']);
+    assert.equal(verdict, 'ask', command);
+    if (risk === undefined) assert.deepEqual(risks, [], command);
+    else assert.ok(risks.includes(RISKS[risk]), `${command}: ${risks.join()}`);
   }
 });
 

@@ -150,7 +150,7 @@ class Check {
     if (name === 'rm') this.#rm(words, state);
     if (name === 'curl') this.#curl(words, command);
     if (name === 'wget') this.#wget(words);
-    if (name === 'ssh') this.#ask('runs something on another machine (ssh)');
+    if (name === 'ssh') this.#ask('runs something on another machine (ssh)', 'unknown');
     if (name === 'rsync' && words.slice(1).some(({ text }) => text.includes(':'))) this.#ask('copies files to or from another machine (rsync)');
     if (name === 'git') this.#gitConfig(words);
     this.#files(name, words, state);
