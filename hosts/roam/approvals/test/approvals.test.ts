@@ -29,7 +29,9 @@ afterEach(async () => {
   await world.afterGate({});
   await front.rewrite(undefined);
   assert.ok(world.homeIsWhole());
-  assert.deepEqual(world.server.errors, []);
+  // Archiving a session ends its worker, sometimes while it tells the server that its call ended: that is made up for
+  // when the worker starts again (worker-part.ts).
+  assert.deepEqual(world.server.errors.filter((error) => (error as { error?: { kind?: string } }).error?.kind !== 'transaction_cancelled'), []);
 });
 after(async () => {
   await world?.close();

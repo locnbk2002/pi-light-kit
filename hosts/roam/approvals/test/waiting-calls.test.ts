@@ -98,11 +98,13 @@ test('after refusing and withdrawing, nothing waits in any session, and switchin
     await who.asked(several, 4);
     await Promise.all([who.asked(single), who.asked(spawning)]);
     await eventually('every session sleeps', () => allAsleep(world));
+    // One that never ran has told nothing about itself yet.
+    await world.session(['Done.']);
 
     const waiting = await toolOf(world);
     const listed = await waiting.run('list');
     assert.equal(listed.code, 1, listed.text);
-    for (const expected of ['NOT refused', '6 waiting calls (', 'single.txt', 'by-helper.txt', 'NOT DONE']) assert.ok(listed.text.includes(expected), listed.text);
+    for (const expected of ['NOT refused', '1 session has never said', '6 waiting calls (', 'single.txt', 'by-helper.txt', 'NOT DONE']) assert.ok(listed.text.includes(expected), listed.text);
     assert.ok(waiting.seen.filter((args) => (args as { do: string }).do === 'page').length > 1);
     // Without the switch new questions would follow, so nothing is withdrawn.
     assert.equal((await waiting.run('withdraw')).code, 1);
@@ -152,6 +154,24 @@ test('a call in an archived session cannot be confirmed: the tool names it and f
     assert.equal(second.code, 0, second.text);
     waiting.close();
     assert.ok(!world.made('archived.txt'));
+  });
+});
+
+test('a call that waits behind a hundred settled ones, on another page, is found', async () => {
+  await inWorld({}, async (world) => {
+    const who = people(world);
+    // Asks without running a guard first, so a hundred of them take little time.
+    const session = await started(world, script(`for (let index = 0; index < 101; index++) await tools.pi__control__plugins__check_updates({}).catch(() => {});`));
+    for (let answered = 0; answered < 100; answered++) await who.decline((await who.asked(session))[0]!.request);
+    await who.asked(session);
+    const waiting = await toolOf(world, 100);
+    const listed = await waiting.run('list');
+    assert.equal(listed.code, 1);
+    assert.ok(listed.text.includes('1 waiting call (2 pages read)') && listed.text.includes('check_updates'), listed.text);
+    await waiting.run('refuse');
+    const withdrawn = await waiting.run('withdraw');
+    assert.equal(withdrawn.code, 0, withdrawn.text);
+    waiting.close();
   });
 });
 

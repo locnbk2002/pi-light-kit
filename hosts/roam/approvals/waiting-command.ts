@@ -34,7 +34,8 @@ type Needs = {
  * `{ do: 'state' }`: since when every call is refused, if so.
  * `{ do: 'refuse', on }`: refuses every call from now on, or checks them as usual again; answers the state.
  * `{ do: 'page', after?, limit? }`: a page of the questions that are open, or whose calls still wait.
- * `{ do: 'working' }`: the sessions with an agent at work, which a waiting call counts as, whoever knows of it.
+ * `{ do: 'working' }`: the sessions with an agent at work, which a waiting call counts as, whoever knows of it; and
+ *   apart from them those that never reported, because their worker never ran since they were made or changed form.
  * `{ do: 'withdraw', session }`: withdraws all questions of one session and answers how many of its calls still wait.
  */
 export async function waitingCommand(needs: Needs, args: JsonValue | undefined, context: Context): Promise<JsonValue> {
@@ -49,7 +50,7 @@ export async function waitingCommand(needs: Needs, args: JsonValue | undefined, 
       if (after !== undefined && typeof after !== 'string') break;
       if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > PAGE) break;
       return page(needs, after, Number(limit), context);
-    case 'working': return { sessions: await working(needs, context) };
+    case 'working': return working(needs, context);
     case 'withdraw':
       if (typeof session !== 'string' || session === '') break;
       return withdraw(needs, session as SessionId, context);
@@ -81,17 +82,18 @@ async function page({ questions, things, host }: Needs, after: string | undefine
 }
 
 /** From what each session's worker reported last, which stays when the worker sleeps. */
-async function working({ host }: Needs, context: Context): Promise<string[]> {
+async function working({ host }: Needs, context: Context): Promise<JsonValue> {
   return host().root(async (root) => {
     const all = await root.get(SelectionList, { screen: kitPlugin.id('waiting-calls'), selection: LiveSessions.name, workspace: PI_WORKSPACE });
     // The list has a window only while it is followed.
     const watching = await all.list.watch(root);
     try {
       while (all.list.value.moreAfter) await all.more(root);
-      // No summary: nothing is known of that session, so it counts as working.
-      return all.list.value.rows
-        .filter(({ summary }) => summary === null || (summary as { readonly busy?: unknown }).busy !== 0)
-        .map(({ row }) => row);
+      const { rows } = all.list.value;
+      return {
+        sessions: rows.filter(({ summary }) => summary !== null && summary.busy !== 0).map(({ row }) => row),
+        unknown: rows.filter(({ summary }) => summary === null).map(({ row }) => row),
+      };
     } finally {
       await watching.stop();
     }

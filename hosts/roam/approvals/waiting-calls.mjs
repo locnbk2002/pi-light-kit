@@ -91,16 +91,16 @@ export async function look(ask) {
     after = page.next;
   }
   const working = await ask({ do: 'working' });
-  if (!Array.isArray(working?.sessions)) throw new Unconfirmed('the list of sessions at work was not understood');
-  return { refusing, calls, pages, working: working.sessions };
+  if (!Array.isArray(working?.sessions) || !Array.isArray(working.unknown)) throw new Unconfirmed('the list of sessions at work was not understood');
+  return { refusing, calls, pages, working: working.sessions, unknown: working.unknown };
 }
 
-const isDone = ({ refusing, calls, working }) => refusing !== null && calls.length === 0 && working.length === 0;
+const isDone = ({ refusing, calls, working, unknown }) => refusing !== null && calls.length === 0 && working.length === 0 && unknown.length === 0;
 
 /** Control characters written out: a title comes from an agent and must not steer the terminal. */
 const plain = (text) => String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (sign) => `\\u{${sign.codePointAt(0).toString(16)}}`);
 
-function report({ refusing, calls, pages, working }, say) {
+function report({ refusing, calls, pages, working, unknown }, say) {
   say(refusing === null
     ? 'Calls are NOT refused: agents can still start new ones and ask for more approvals. Run `refuse` first.'
     : `Every call is refused since ${new Date(refusing).toISOString()}.`);
@@ -112,6 +112,7 @@ function report({ refusing, calls, pages, working }, say) {
   if (calls.length > LISTED) say(`  … and ${calls.length - LISTED} more`);
   if (working.length > 0) say(`${working.length} session${working.length === 1 ? ' still has' : 's still have'} agents at work; stop them and their subagents:`);
   for (const session of working.slice(0, LISTED)) say(`  session ${plain(session)}`);
+  if (unknown.length > 0) say(`${unknown.length} session${unknown.length === 1 ? ' has' : 's have'} never said how they stand; \`withdraw\` starts and asks them.`);
 }
 
 async function set(on, ask, say) {
@@ -136,26 +137,26 @@ export async function withdraw(ask, say, settleMs = SETTLE_MS) {
     say('Nothing was withdrawn: new questions would only follow.');
     return 1;
   }
-  let unknown = false;
-  const sessions = [...new Set(found.calls.map(({ session }) => session))];
+  let unconfirmed = false;
+  const sessions = [...new Set([...found.calls.map(({ session }) => session), ...found.unknown])];
   for (const [index, session] of sessions.entries()) {
     const { waiting, why } = (await ask({ do: 'withdraw', session })) ?? {};
     const count = `${index + 1}/${sessions.length} session ${plain(session)}`;
-    if (waiting === 0) say(`${count}: withdrawn`);
+    if (waiting === 0) say(`${count}: nothing waits`);
     else if (Number.isInteger(waiting)) say(`${count}: ${waiting} still wait`);
     else {
-      unknown = true;
+      unconfirmed = true;
       say(`${count}: CANNOT BE CONFIRMED, because ${plain(why ?? 'its answer was not understood')}`);
     }
   }
   const end = Date.now() + settleMs;
   found = await look(ask);
-  while (!isDone(found) && !unknown && Date.now() < end) {
+  while (!isDone(found) && !unconfirmed && Date.now() < end) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     found = await look(ask);
   }
   report(found, say);
-  if (unknown) return 2;
+  if (unconfirmed) return 2;
   return isDone(found) ? 0 : 1;
 }
 
