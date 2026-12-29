@@ -39,7 +39,11 @@ export const people = (world: World) => {
       }),
 
     answer: (request: RequestId, allow: boolean, who = world.owner) =>
-      as(who, async (ctx) => (await ctx.get(Request, { request })).answer!({ answer: { allow } }, ctx)),
+      as(who, async (ctx) => {
+        const held = await ctx.get(Request, { request });
+        const { digest } = (await held.read!({}, ctx)).input as unknown as ShownCall;
+        await held.answer!({ answer: { allow, card: digest } }, ctx);
+      }),
     decline: (request: RequestId, who = world.owner) =>
       as(who, async (ctx) => (await ctx.get(Request, { request })).decline!({}, ctx)),
     read: (request: RequestId, who = world.owner) =>

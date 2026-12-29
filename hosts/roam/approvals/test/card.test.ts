@@ -1,7 +1,7 @@
 // The card in a real page, on a desktop and on a phone: what it shows of a call, and that its buttons decide. Runs only
 // when asked, with a Chromium: PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=<binary> PI_ROAM_SHOTS=<folder for pictures>.
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { type SessionId, SIGN_IN_STORAGE } from '@earendil-works/pi-roam/v1';
@@ -100,16 +100,21 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
   test(`${name}: text of the agent stays text, hidden characters show, and a long command says how long it is`, { skip: BROWSER_SKIP }, async () => {
     const lines = Array.from({ length: 60 }, (_, index) => `echo "step ${index}"`).join('\n');
     const command = `env A=1 sh -c '<img src=x onerror="document.title=1"> **bold** \u202Emoc.elpmaxe\u202C'\n${lines}\nenv A=1 rm -rf ./the-last-line`;
-    const session = await asking(callAnswer('bash', { command }));
+    const session = await asking(callAnswer('bash', { command, timeout: 30 }));
     const browser = await page(at(session), viewport, world.owner, 'dark');
     await browser.wait(`document.querySelector('${CARD} pre') !== null`);
     assert.equal(await browser.evaluate(`document.querySelector('${CARD} img, ${CARD} strong') === null`), true);
     const folded = await browser.text(CARD);
     assert.ok(folded.includes('<img src=x') && folded.includes('**bold**') && folded.includes('\\u{202e}'), folded);
+    assert.ok(folded.includes('timeout = 30') && folded.includes('Characters that a page does not show are written as'), folded);
     assert.match(folded, /Long text: 62 lines, 998 characters/);
     assert.match(folded, /step 7"\n\[… 50 lines not shown …\]\n[\s\S]*the-last-line/);
+    // Only what was opened can be allowed.
+    assert.equal(await browser.evaluate(`${button('Allow once')}.disabled && !${button('Refuse')}.disabled`), true);
+    assert.ok(folded.includes('Open the whole text before you allow it'));
     await shot(browser, `long-folded-${name}`);
     await press(browser, 'Show all');
+    await browser.wait(`!${button('Allow once')}.disabled`);
     assert.ok((await browser.text(CARD)).includes('echo "step 40"'));
     assert.equal(await fits(browser), true);
     await shot(browser, `long-open-${name}`);
@@ -161,6 +166,22 @@ test('phone: the questions of one script stand below each other, in the chat and
   }
   await world.finished(session);
   assert.deepEqual(Array.from({ length: 10 }, (_, index) => world.made(`ten-${index}.txt`)), Array.from({ length: 10 }, (_, index) => index % 2 === 0));
+});
+
+test('phone: an edit shows the old and the new text, and where the file really is', { skip: BROWSER_SKIP }, async () => {
+  const real = await world.newFolder('real');
+  await writeFile(join(real, 'mine.envrc'), 'one\ntwo\n');
+  await symlink(real, join(world.folder, 'linked'));
+  const session = await asking(callAnswer('edit', { path: 'linked/mine.envrc', edits: [{ oldText: 'two', newText: 'three\nfour' }] }));
+  const browser = await page(at(session), PHONE);
+  await browser.wait(`document.querySelector('${CARD} pre') !== null`);
+  const text = await browser.text(CARD);
+  for (const part of ['Leads to', join(real, 'mine.envrc'), '- two\n+ three\n+ four']) assert.ok(text.includes(part), text);
+  assert.equal(await fits(browser), true);
+  await shot(browser, 'edit-phone');
+  await press(browser, 'Allow once');
+  await world.finished(session);
+  assert.equal(await readFile(join(real, 'mine.envrc'), 'utf8'), 'one\nthree\nfour\n');
 });
 
 test('phone: a change of Pi Roam shows the tool and what was submitted, with its ids', { skip: BROWSER_SKIP }, async () => {

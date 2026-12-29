@@ -1,11 +1,11 @@
 // The questions of one session, from its worker: withdraws those whose calls ended without the gate noticing (its
 // worker was killed, the kit was switched off meanwhile), and all of them when the server asks.
-import { allow, constant, type Context, contribute, type Ctx, deny, type FacetHost, type PiRoamPrincipal, type RequestId, type SessionId, until } from '@earendil-works/pi-roam/v1';
-import { chord, type TaskId, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
+import { allow, constant, type Context, contribute, type Ctx, deny, type FacetHost, type PiRoamPrincipal, type RequestId, type SessionId, SessionRequests, until } from '@earendil-works/pi-roam/v1';
+import { chord, type Cursor, type TaskId, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { type OpenHarness, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { kitPlugin } from '../../../plugin.ts';
-import { settle, withdraw } from '../guards/approvals.ts';
-import { Answers, WaitingCalls } from './contract.ts';
+import { isUnrecorded, settle, withdraw } from '../guards/approvals.ts';
+import { Answers, QUESTIONS, WaitingCalls } from './contract.ts';
 
 /** How long the server waits for the calls to end once their questions are gone. */
 const WITHDRAW_MS = 30_000;
@@ -24,6 +24,7 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
       const open = (await until(harness, (value) => value !== undefined, ctx))!;
       await open.ready(ctx);
       await settleEnded(runtime.value.session, open, ctx);
+      await withdrawUnrecorded(runtime.value.session, open, ctx);
     });
   });
 
@@ -34,6 +35,7 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
         const open = (await until(harness, (value) => value !== undefined, ctx))!;
         await open.ready(ctx);
         const end = Date.now() + WITHDRAW_MS;
+        await withdrawUnrecorded(session, open, ctx);
         for (;;) {
           const waiting = await settleEnded(session, open, ctx);
           if (waiting.length === 0 || Date.now() > end) return { waiting: waiting.length };
@@ -57,6 +59,39 @@ export async function settleEnded(session: SessionId, open: Pick<OpenHarness, 'd
     else await settle(session, each.request, ctx);
   }
   return still;
+}
+
+/**
+ * Withdraws the questions whose worker ended after Pi Roam had taken them and before the server wrote down for which
+ * call: they stand in no list of the kit. A call that is still about to write its question down asks for the same one
+ * again, so nothing is withdrawn while there is one. The order of the three lookups matters: a question found first was
+ * raised by a call that is seen second, or is in the list read last.
+ */
+export async function withdrawUnrecorded(session: SessionId, open: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
+  const asked: RequestId[] = [];
+  const requests = await ctx.get(SessionRequests, { session });
+  for (let after: string | undefined; ;) {
+    const { rows, next } = await requests.page({ closed: false, limit: 100, ...(after === undefined ? {} : { after }) }, ctx);
+    asked.push(...rows.filter(({ type }) => QUESTIONS.has(type)).map(({ request }) => request));
+    if (next === undefined) break;
+    after = next;
+  }
+  if (asked.length === 0 || (await isAsking(open, ctx))) return;
+  const known = new Set((await (await ctx.get(Answers, { session })).waiting({}, ctx)).map(({ request }) => request));
+  for (const request of asked) if (!known.has(request)) await withdraw(session, request, ctx);
+}
+
+/** Whether a call of the session is between its question and the server's record of it. */
+async function isAsking({ durable }: Pick<OpenHarness, 'durable'>, context: Context): Promise<boolean> {
+  for (const status of ['pending', 'running', 'waiting', 'sleeping'] as const) {
+    for (let cursor: Cursor | undefined; ;) {
+      const { items, next } = await durable.commit((tx) => tx.scanTasks({ status }, 100, cursor), context);
+      if (items.some((task) => isUnrecorded(task.memos))) return true;
+      if (next === undefined) break;
+      cursor = next;
+    }
+  }
+  return false;
 }
 
 async function isLive({ durable }: Pick<OpenHarness, 'durable'>, task: TaskId, context: Context): Promise<boolean> {

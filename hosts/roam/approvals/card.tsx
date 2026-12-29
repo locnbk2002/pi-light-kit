@@ -2,17 +2,17 @@
 // Pi Roam draws the frame, the heading (`headline`) and the reasons (`why`) around it.
 //
 // Every text of the call is a child of an element, so React writes it as text. A long one starts folded, with its size
-// beside it, and says so; the answer buttons stand below it.
+// beside it, and can be allowed only after it was opened. An answer names the card (`digest`) it is for.
 
 import { Button, Notice, Stack, Text } from '@earendil-works/elanor-react';
 import { type RequestFormProps, useMessages, useTargetNames } from '@earendil-works/pi-roam/v1/web';
 import type { ThingId } from '@earendil-works/pi-roam/v1';
 import { type ReactNode, useMemo, useState } from 'react';
 import styles from './card.module.css';
-import type { ShownCall } from './contract.ts';
+import type { ShownCall, Verdict } from './contract.ts';
 import { messages } from './messages.ts';
 
-type Props = RequestFormProps<ShownCall, { readonly allow: boolean }>;
+type Props = RequestFormProps<ShownCall, Verdict>;
 
 /** What fits a phone's screen together with the buttons. */
 const FOLDED_LINES = 12;
@@ -20,17 +20,22 @@ const FOLDED_CHARACTERS = 700;
 
 export function ApprovalForm({ input, workspace, canAnswer, pending, failed, answer, mine }: Props) {
   const { t } = useMessages(messages);
-  const { path, folder, risks, omitted } = input;
+  const { path, target, options, folder, risks, digest } = input;
+  const long = input.lines > FOLDED_LINES || input.text.length > FOLDED_CHARACTERS;
+  const [opened, setOpened] = useState(false);
+  const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value])].some((text) => text?.includes('\\u{'));
   return (
     <Stack align="stretch" gap="small" data-kit-approval="">
       <dl className={styles.facts}>
         {input.kind === 'tool' && <Fact name={t('tool')}>{input.tool}</Fact>}
         {path !== undefined && <Fact name={t('file')}>{path}</Fact>}
+        {target !== undefined && <Fact name={t('target')}>{target}</Fact>}
+        {options.map(({ name, value }) => <Fact key={name} name={t('option')}>{`${name} = ${value}`}</Fact>)}
         {folder !== undefined && <Fact name={t('folder')}>{folder}</Fact>}
         {input.machine !== undefined && <Fact name={t('machine')}><Machine id={input.machine} at={workspace} /></Fact>}
       </dl>
-      {input.text !== '' && <CallText input={input} />}
-      {omitted > 0 && <Text className={styles.warning}>{t('omitted', omitted)}</Text>}
+      {input.text !== '' && <CallText input={input} long={long} onOpen={() => setOpened(true)} />}
+      {escaped && <Text className={styles.hint}>{t('escaped')}</Text>}
       {risks.length > 0 && <Text className={styles.warning}>{t('ownerOnly', risks.join('; '))}</Text>}
       {mine != null && <Text className={styles.warning}>{t(mine.allow ? 'youAllowed' : 'youRefused')}</Text>}
       {failed && (
@@ -41,12 +46,12 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
       )}
       {canAnswer && (
         <div className={styles.actions}>
-          <Text className={styles.hint}>{t('onceOnly')}</Text>
+          <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>
           <Stack align="center" direction="row" gap="small">
-            <Button type="button" hierarchy="secondary" disabled={pending} onClick={() => void answer({ allow: false })}>
+            <Button type="button" hierarchy="secondary" disabled={pending} onClick={() => void answer({ allow: false, card: digest })}>
               {t('refuse')}
             </Button>
-            <Button type="button" hierarchy="primary" disabled={pending} onClick={() => void answer({ allow: true })}>
+            <Button type="button" hierarchy="primary" disabled={pending || (long && !opened)} onClick={() => void answer({ allow: true, card: digest })}>
               {t('allow')}
             </Button>
           </Stack>
@@ -73,10 +78,15 @@ function Machine({ id, at }: { readonly id: string; readonly at: Props['workspac
   return useTargetNames({ things, at }).things.get(thing)?.name ?? id;
 }
 
-function CallText({ input: { text, lines, characters } }: { readonly input: ShownCall }) {
+type CallTextProps = { readonly input: ShownCall; readonly long: boolean; readonly onOpen: () => void };
+
+function CallText({ input: { text, lines, characters }, long, onOpen }: CallTextProps) {
   const { t } = useMessages(messages);
   const [whole, setWhole] = useState(false);
-  const long = lines > FOLDED_LINES || text.length > FOLDED_CHARACTERS;
+  const toggle = () => {
+    if (!whole) onOpen();
+    setWhole(!whole);
+  };
   return (
     <Stack align="stretch" gap="xSmall">
       {/* Reachable by keyboard, because it scrolls. */}
@@ -84,7 +94,7 @@ function CallText({ input: { text, lines, characters } }: { readonly input: Show
       {long && (
         <Stack align="center" direction="row" gap="small" wrap="wrap">
           <Text className={styles.warning}>{t('long', lines, characters)}</Text>
-          <Button type="button" density="compact" hierarchy="tertiary" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+          <Button type="button" density="compact" hierarchy="tertiary" aria-expanded={whole} onClick={toggle}>
             {t(whole ? 'showLess' : 'showAll')}
           </Button>
         </Stack>

@@ -2,7 +2,7 @@
 // make decide, not the answers the agent gets.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import {
@@ -11,7 +11,9 @@ import {
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
 import { refused } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, script, scriptValue, World } from '../../guards/test/world.ts';
-import { Answers, WaitingCalls } from '../contract.ts';
+import { Answers, EditorApproval, type ShownCall, WaitingCalls } from '../contract.ts';
+import { cardDigest } from '../digest.ts';
+import { QuestionStore } from '../store.ts';
 import { beforeGate } from './before-gate.ts';
 import { people } from './people.ts';
 
@@ -147,6 +149,59 @@ test('other arguments, another folder or other reasons after the question run no
   assert.ok(!existsSync(join(elsewhere, 'moved.txt')));
 });
 
+test('a call that was asked about and needs no person by now does not run without its answer', async () => {
+  // Another plugin in front of the gate makes it harmless.
+  const changed = await started(ordinary('was-asked.txt'));
+  const [question] = await who.asked(changed);
+  await front.quiet();
+  await front.rewrite('touch harmless-by-now.txt');
+  await who.answer(question!.request, true);
+  assert.match((await texts(changed))[0]!, /a person was asked about it\. The call, its place or the reasons are no longer[\s\S]*make the call again/);
+  await front.rewrite(undefined);
+  assert.ok(!world.made('harmless-by-now.txt') && !world.made('was-asked.txt'));
+
+  // An update of the kit puts a tool on the list of harmless ones.
+  const listed = await started(callAnswer('make_file', { name: 'by-update.txt' }));
+  const [about] = await who.asked(listed);
+  const rules = join(world.kit, 'hosts/roam/guards/tool-rules.ts');
+  const text = readFileSync(rules, 'utf8');
+  const update = text.replace(/(export function toolRule\(name: string\)[^{]*\{)/, "$1\n  if (name === 'make_file') return { kind: 'allow' };");
+  assert.notEqual(update, text);
+  await writeFile(rules, update);
+  try {
+    await world.server.apply(context);
+    assert.match((await texts(listed))[0]!, /a person was asked about it/);
+    assert.equal((await who.read(about!.request)).outcome?.kind, 'closed');
+    assert.ok(!world.made('by-update.txt'));
+    await world.run([callAnswer('make_file', { name: 'by-update.txt' })]);
+    assert.ok(world.made('by-update.txt'));
+  } finally {
+    await writeFile(rules, text);
+    await world.server.apply(context);
+  }
+});
+
+test('a file that a link leads to: the card names the real place, and another place after the question runs nothing', async () => {
+  const [one, two] = [await world.newFolder('one'), await world.newFolder('two')];
+  const link = join(world.folder, 'link');
+  await symlink(one, link);
+  const write = callAnswer('write', { path: 'link/mine.envrc', content: 'x' });
+  const session = await started(write, write);
+  const [first] = await who.asked(session);
+  assert.deepEqual([first!.input.path, first!.input.target], [join(link, 'mine.envrc'), join(one, 'mine.envrc')]);
+  await front.quiet();
+  await rm(link);
+  await symlink(two, link);
+  await who.answer(first!.request, true);
+  const [second] = await who.asked(session);
+  assert.equal(second!.input.target, join(two, 'mine.envrc'));
+  await who.answer(second!.request, true);
+  const [no, yes] = await texts(session);
+  assert.match(no!, /no longer what the person was asked about/);
+  assert.doesNotMatch(yes!, /did not run/);
+  assert.ok(!existsSync(join(one, 'mine.envrc')) && existsSync(join(two, 'mine.envrc')));
+});
+
 test('a command that the rules refuse by now does not run, although a person allowed it', async () => {
   const session = await started(ordinary('changed-guard.txt'));
   const [asked] = await who.asked(session);
@@ -255,6 +310,36 @@ test('an archived session\'s question is closed, and its call does not run after
   assert.ok(!world.made('archived.txt'));
 });
 
+test('a yes that a call did not use before its session was archived counts for nothing after the restore', async () => {
+  // The plugin after the gate holds the call between the yes and the start of the command.
+  await world.afterGate({ holdUntilIn: '/nowhere' });
+  const session = await started(ordinary('unused-yes.txt'));
+  const [asked] = await who.asked(session);
+  await who.answer(asked!.request, true);
+  await eventually('the gate let the call through', () => world.holding());
+  await who.archive(session, true);
+  await eventually('its worker ended', () => !world.holding());
+  await world.afterGate({});
+  await who.archive(session, false);
+  assert.match((await texts(session))[0]!, /The answer counts for nothing, because its session was archived before the call ran\. If it is still needed, make the call again/);
+  assert.ok(!world.made('unused-yes.txt'));
+});
+
+test('a subagent that starts from a copy of the conversation asks for itself, and gets nothing of the answer to the first', async () => {
+  const fork = await world.model([ordinary('by-fork.txt'), 'Done.']);
+  const session = await started(script(`
+    const own = tools.bash({ command: "env A=1 touch by-fork.txt" }).then(() => "ran", (error) => ({ error: String(error) }));
+    await tools.pi__subagents__tools__spawn(${JSON.stringify({ name: 'copy', task: 'Go.', context: 'fork', model: fork })});
+    return await own;`));
+  const [first, second] = await who.asked(session, 2);
+  assert.notEqual(first!.request, second!.request);
+  assert.notEqual(first!.conversation!.key, second!.conversation!.key);
+  await who.answer(first!.request, false);
+  await who.answer(second!.request, false);
+  assert.match((await world.finished(session))[0]!.text, /A person refused it/);
+  assert.ok(!world.made('by-fork.txt'));
+});
+
 test('an ordinary question: a Viewer and a Participant may not answer, an Editor may', async () => {
   const [viewer, participant, editor] = await Promise.all([who.person('Vi', 'viewer'), who.person('Pa', 'participant'), who.person('Edi', 'editor')]);
   const session = await started(ordinary('by-editor.txt'));
@@ -329,9 +414,9 @@ test("a session learns nothing of another session's answer, and of its own only 
     await refused(ctx.get(WaitingCalls, { session: mine }), 'forbidden');
     await refused(ctx.get(SessionRequests, { session: mine }), 'forbidden');
     const own = await ctx.get(Answers, { session: other });
-    const theirs = { request: asked!.request, conversation: '1', call, action: 'x' };
+    const theirs = { request: asked!.request, conversation: '1', call, task: '1', action: 'x', card: 'x' };
     await refused(own.answer(theirs, ctx), 'forbidden');
-    await refused(own.record({ ...theirs, task: '1', title: 'x' }, ctx), 'forbidden');
+    await refused(own.record({ ...theirs, title: 'x' }, ctx), 'forbidden');
     await own.ended({ request: asked!.request }, ctx);
     assert.deepEqual((await own.waiting({}, ctx)).map(({ request }) => request), [foreign!.request]);
   });
@@ -339,16 +424,13 @@ test("a session learns nothing of another session's answer, and of its own only 
     const own = await ctx.get(Answers, { session: mine });
     // What the other session said about this request changed nothing.
     assert.deepEqual((await own.waiting({}, ctx)).map(({ request }) => request), [asked!.request]);
-    for (const wrong of [{ conversation: '2' }, { call: 'another' }, { action: 'another' }]) {
-      await refused(own.answer({ request: asked!.request, conversation: '1', call, action: 'x', ...wrong }, ctx), 'forbidden');
-    }
     // Written once: it cannot be bound to something else later.
-    await refused(own.record({ request: asked!.request, conversation: '1', call, action: 'x', task: '1', title: 'x' }, ctx), 'forbidden');
+    await refused(own.record({ request: asked!.request, conversation: '1', call, action: 'x', task: '1', card: asked!.input.digest, title: 'x' }, ctx), 'forbidden');
     // A question of another kind is none of the kit's.
     const raised = await (await ctx.get(SessionRequestWrites, { session: mine })).raise({
       type: 'pi.things.question', input: { question: 'Go on?' }, why: 'x', origin: { conversation: '1', toolCall: 'c' }, invocation: '1',
     }, ctx);
-    await refused(own.record({ request: raised.request, conversation: '1', call: 'c', action: 'x', task: '1', title: 'x' }, ctx), 'forbidden');
+    await refused(own.record({ request: raised.request, conversation: '1', call: 'c', action: 'x', task: '1', card: 'x', title: 'x' }, ctx), 'forbidden');
   });
   for (const principal of [world.owner, { kind: 'server' }] as const) {
     const client = principal.kind === 'server' ? undefined : await world.server.client(principal, context);
@@ -358,36 +440,92 @@ test("a session learns nothing of another session's answer, and of its own only 
   assert.ok(!world.made('mine.txt') && !world.made('other.txt'));
 });
 
-test('a signal that only looks like an answer wakes the call and runs nothing', async () => {
+/** A question as another plugin in the same worker could raise it, for a call that is none. */
+const card = (text: string): ShownCall => {
+  const shown = { tool: 'bash', kind: 'command', text, options: [], characters: text.length, lines: 1, reasons: [], risks: [] } as const;
+  return { ...shown, options: [], reasons: [], risks: [], digest: cardDigest(shown as unknown as ShownCall) };
+};
+const raise = async (ctx: Parameters<Parameters<typeof who.as>[1]>[0], session: SessionId, input: ShownCall, invocation: string) =>
+  (await (await ctx.get(SessionRequestWrites, { session })).raise({
+    type: EditorApproval.name, input, why: 'x', origin: { conversation: '1', toolCall: 'c' }, invocation,
+  }, ctx)).request;
+
+test('an answer counts only for the card that was shown, for every part of the call, and until the call ended', async () => {
+  const session = await world.session(['Done.']);
+  const right = card('right');
+  const about = (request: RequestId, digest: string) => ({ request, conversation: '1', call: 'c', task: '900', action: 'x', card: digest });
+  await asWorker(session, async (ctx) => {
+    const own = await ctx.get(Answers, { session });
+    // The same request with other content on the card than the call it is written down for.
+    const other = await raise(ctx, session, card('something else'), '900');
+    await own.record({ ...about(other, right.digest), title: 'x' }, ctx);
+    await refused(own.record({ ...about(other, card('something else').digest), title: 'x' }, ctx), 'forbidden');
+    await who.answer(other, true);
+    assert.deepEqual(await own.answer(about(other, right.digest), ctx), { kind: 'void', why: 'the person was shown something else' });
+
+    // A card that claims to be another one takes no answer.
+    const lying = await raise(ctx, session, { ...card('something else'), digest: right.digest }, '901');
+    await refused(who.answer(lying, true), 'invalid');
+
+    const request = await raise(ctx, session, right, '902');
+    await own.record({ ...about(request, right.digest), title: 'x' }, ctx);
+    assert.equal((await own.answer(about(request, right.digest), ctx)).kind, 'open');
+    await who.answer(request, true);
+    assert.equal((await own.answer(about(request, right.digest), ctx)).kind, 'allowed');
+    for (const wrong of [{ conversation: '2' }, { call: 'd' }, { task: '903' }, { action: 'y' }, { card: 'y' }]) {
+      await refused(own.answer({ ...about(request, right.digest), ...wrong }, ctx), 'forbidden');
+    }
+    await own.ended({ request }, ctx);
+    await refused(own.answer(about(request, right.digest), ctx), 'forbidden');
+  });
+});
+
+test('a question that was asked but never written down is withdrawn when the worker starts', async () => {
+  const session = await started(ordinary('beside-lost.txt'));
+  const [asked] = await who.asked(session);
+  const lost = await asWorker(session, (ctx) => raise(ctx, session, card('lost'), '900'));
+  assert.equal((await who.asked(session, 2)).length, 2);
+  await world.restart();
+  await world.results(session);
+  await eventually('the lost question is withdrawn', async () => (await who.read(lost)).outcome?.kind === 'closed');
+  assert.deepEqual((await who.asked(session)).map(({ request }) => request), [asked!.request]);
+  await who.decline(asked!.request);
+  await world.finished(session);
+});
+
+test('a signal that only looks like an answer wakes the call and runs nothing; the real answer still counts', async () => {
   const session = await started(ordinary('forged.txt'));
   const [asked] = await who.asked(session);
-  await front.forge(asked!.request);
+  await front.forge(session, asked!.request);
   await eventually('the forged signal was sent', () => front.forged());
-  // It ends in an error or waits on; either way the server's record decides.
   await new Promise((resolve) => setTimeout(resolve, 1_500));
   assert.ok(!world.made('forged.txt'));
-  await world.stop(session);
-  assert.ok(!world.made('forged.txt'));
+  assert.equal((await world.results(session)).length, 0);
+  await who.answer(asked!.request, true);
+  await world.finished(session);
+  assert.ok(world.made('forged.txt'));
 });
 
 test('a yes of somebody who was removed since counts for nothing', async () => {
   const editor = await who.person('Gone', 'editor');
-  await world.afterGate({});
+  // Between the yes and the start of the command the person is removed and the server restarts: the gate looks again.
+  await world.afterGate({ holdUntilIn: '/nowhere' });
   const session = await started(ordinary('by-removed.txt'));
   const [asked] = await who.asked(session, 1, editor);
-  // The call sleeps while the person is removed right after the answer: the answer goes with them.
   await who.answer(asked!.request, true, editor);
-  await world.finished(session);
+  await eventually('the gate let the call through', () => world.holding());
   await who.as(world.owner, async (ctx) => (await ctx.get(AllPeople, {})).removePerson({ person: editor.person }, ctx));
-  const { answerOf } = await import('../server-part.ts');
-  assert.equal(answerOf({ kind: 'resolved', request: asked!.request, at: 1 as never, result: { allow: true }, answers: [] }, false, world.owner.person).kind, 'refused');
+  await world.restart();
+  await world.afterGate({});
+  assert.match((await texts(session))[0]!, /did not run/);
+  assert.ok(!world.made('by-removed.txt'));
 });
 
 test('what is too long for a person to check is not asked at all', async () => {
   await mkdir(join(world.folder, 'long'), { recursive: true });
   const session = await started(script('return await tools.bash({ command: "env A=1 touch long.txt # " + "x".repeat(25_000) })'));
   const [text] = await texts(session);
-  assert.match(text!, /Nobody was asked, because it is 25,\d{3} characters long/);
+  assert.match(text!, /Nobody was asked, because it is 25,\d{3} characters long[\s\S]*Split it into smaller calls/);
   assert.ok(!world.made('long.txt'));
 });
 
@@ -398,6 +536,10 @@ test('a question nobody answers in time ends the call, and an answer after that 
     const text = readFileSync(contract, 'utf8');
     assert.ok(text.includes('lasts: 7 * 86_400_000'));
     await writeFile(contract, text.replace('lasts: 7 * 86_400_000', 'lasts: 4_000'));
+    const store = join(kit, 'hosts/roam/approvals/store.ts');
+    const kept = readFileSync(store, 'utf8');
+    assert.ok(kept.includes('const KEPT_MS = 30 * 86_400_000;'));
+    await writeFile(store, kept.replace('const KEPT_MS = 30 * 86_400_000;', 'const KEPT_MS = 1_000;'));
   } });
   try {
     const there = people(short);
@@ -408,7 +550,38 @@ test('a question nobody answers in time ends the call, and an answer after that 
     assert.match(result!.text, /Nobody answered in time\. Do not try another way/);
     await assert.rejects(there.answer(asked!.request, true));
     assert.ok(!short.made('expired.txt'));
+
+    // The kit's own row of it goes when it is old and another question is asked.
+    const row = () => short.asServer(async (ctx) => (await ctx.get(QuestionStore, {})).get({ request: asked!.request }, ctx));
+    assert.equal((await row())?.waiting, false);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const next = await short.session([ordinary('next.txt'), 'Done.']);
+    await short.send(next);
+    await there.asked(next);
+    await eventually('the old row is gone', async () => (await row()) === null);
   } finally {
     await short.close();
+  }
+});
+
+test('a server that never gives an answer ends the call after a while, and nothing runs', async () => {
+  const broken = await World.start({ questions: 'open', prepare: async ({ kit }) => {
+    for (const [file, from, to] of [
+      ['approvals/server-part.ts', 'const known = await questions.get({ request }, ctx);', "throw new Error('broken for the test');"],
+      ['guards/approvals.ts', 'const RETRY_MS = 5_000;', 'const RETRY_MS = 50;'],
+      ['guards/approvals.ts', 'const RETRIES = 30;', 'const RETRIES = 3;'],
+    ] as const) {
+      const path = join(kit, 'hosts/roam', file);
+      const text = readFileSync(path, 'utf8');
+      assert.ok(text.includes(from), from);
+      await writeFile(path, text.replace(from, to));
+    }
+  } });
+  try {
+    const [result] = await broken.run([ordinary('no-answer.txt')]);
+    assert.match(result!.text, /The answer could not be looked up: /);
+    assert.ok(!broken.made('no-answer.txt'));
+  } finally {
+    await broken.close();
   }
 });

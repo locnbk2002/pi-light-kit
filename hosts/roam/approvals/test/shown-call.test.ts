@@ -6,19 +6,28 @@ import { ids } from '@earendil-works/pi-roam/v1/testing';
 import { ASKS } from '../../guards/tool-rules.ts';
 import { RISKS, toolRisks } from '../../guards/rules/risks.ts';
 import { headline, TEXT_MAX } from '../contract.ts';
-import { shownCall } from '../shown-call.ts';
+import { cardDigest } from '../digest.ts';
+import { shownCall, visible } from '../shown-call.ts';
 
 const base = { location: { folder: ids.folder('/work'), machine: 'm-1' as Location['machine'] }, reasons: ['it asks'], risks: [] };
-const shown = (tool: string, args: Record<string, unknown>, more: { path?: string } = {}) => {
+const shown = (tool: string, args: Record<string, unknown>, more: { path?: string; target?: string } = {}) => {
   const call = shownCall({ ...base, tool, arguments: args, ...more });
   assert.ok(!('tooLong' in call), 'too long');
   return call;
 };
 
-test('a command is shown whole, with its other arguments', () => {
-  assert.equal(shown('bash', { command: 'a\nb', timeout: 5 }).text, 'a\nb\n# {"timeout":5}');
-  assert.equal(shown('read', { path: 'x', offset: 3 }, { path: '/work/x' }).text, '{"offset":3}');
+test('a command is shown whole, and its other arguments apart from it', () => {
+  const call = shown('bash', { command: 'a\nb # {"timeout":1}', timeout: 5 });
+  assert.equal(call.text, 'a\nb # {"timeout":1}');
+  assert.deepEqual(call.options, [{ name: 'timeout', value: '5' }]);
+  const read = shown('read', { path: 'x', offset: 3 }, { path: '/work/x' });
+  assert.deepEqual([read.text, read.options], ['', [{ name: 'offset', value: '3' }]]);
   assert.deepEqual([shown('bash', { command: 'x' }).folder, shown('bash', { command: 'x' }).machine], ['/work', 'm-1']);
+});
+
+test('a file shows where its path leads, when that is another place', () => {
+  assert.equal(shown('write', { path: 'x', content: '' }, { path: '/work/x', target: '/etc/x' }).target, '/etc/x');
+  assert.equal(shown('write', { path: 'x', content: '' }, { path: '/work/x', target: '/work/x' }).target, undefined);
 });
 
 test('characters that hide or turn text are written out, everywhere', () => {
@@ -26,29 +35,69 @@ test('characters that hide or turn text are written out, everywhere', () => {
   for (const character of hidden) {
     const written = `\\u{${character.codePointAt(0)!.toString(16)}}`;
     assert.equal(shown('bash', { command: `a${character}b` }).text, `a${written}b`);
-    assert.equal(shown('write', { path: 'x', content: '' }, { path: `/work/${character}` }).path, `/work/${written}`);
+    const file = shown('write', { path: 'x', content: '', [`n${character}`]: character }, { path: `/work/${character}`, target: `/etc/${character}` });
+    assert.deepEqual([file.path, file.target, file.options], [`/work/${written}`, `/etc/${written}`, [{ name: `n${written}`, value: written }]]);
     // JSON writes some of them out by itself, in its own way.
     assert.ok(!shown('some_tool', { value: character }).text.includes(character), written);
   }
   assert.equal(shown('bash', { command: 'xin chào 👋 日本' }).text, 'xin chào 👋 日本');
+  // On one line, a line end or a tab hides as well.
+  assert.equal(shown('read', { path: 'x' }, { path: '/work/a\n\tb' }).path, '/work/a\\u{a}\\u{9}b');
+  assert.equal(shownCallReasons(['writes to /a\nb']), 'writes to /a\\u{a}b');
+});
+const shownCallReasons = (reasons: readonly string[]) => {
+  const call = shownCall({ ...base, reasons, tool: 'bash', arguments: { command: 'x' } });
+  return 'tooLong' in call ? undefined : call.reasons[0];
+};
+
+test('text that only looks written out is told apart from what was, whatever stands before it', () => {
+  const seen = new Map<string, string>();
+  for (let slashes = 0; slashes < 6; slashes++) {
+    for (const end of ['\u202E', 'u{202e}', '\u202Eu{202e}', 'u{202e}\u202E']) {
+      const text = `x${'\\'.repeat(slashes)}${end}`;
+      const out = visible(text);
+      assert.equal(seen.get(out), undefined, JSON.stringify([out, text, seen.get(out)]));
+      seen.set(out, text);
+    }
+  }
+  assert.equal(visible('\\u{202e}'), '\\\\u{202e}');
+  // Backslashes elsewhere stay as they are.
+  assert.equal(visible('a\\nb \\\\x \\users u{1}'), 'a\\nb \\\\x \\users u{1}');
 });
 
-test("only a file's content may lose its middle, and says how much; any other long call is not asked about", () => {
-  const long = `start${'x'.repeat(TEXT_MAX)}end`;
-  const file = shown('write', { path: 'x', content: long }, { path: '/work/x' });
-  assert.equal(file.characters, long.length);
-  assert.equal(file.omitted, long.length - TEXT_MAX);
-  assert.ok(file.text.startsWith('start') && file.text.endsWith('end') && file.text.includes(`${file.omitted} characters left out`));
-  for (const [tool, args] of [['bash', { command: long }], ['some_tool', { value: long }], ['read', { path: 'x', limit: long }]] as const) {
-    assert.ok('tooLong' in shownCall({ ...base, tool, arguments: args }), tool);
-  }
-  // Hidden characters count as they are shown.
-  assert.ok('tooLong' in shownCall({ ...base, tool: 'bash', arguments: { command: '\u200B'.repeat(TEXT_MAX / 2) } }));
+test('nobody is asked about a call too long to show whole, a file\'s content neither', () => {
+  const long = 'x'.repeat(TEXT_MAX + 1);
+  const calls = [
+    ['bash', { command: long }], ['some_tool', { value: long }], ['read', { path: 'x', limit: long }], ['write', { path: 'x', content: long }],
+    ['edit', { path: 'x', edits: [{ oldText: 'a', newText: long }] }], ['bash', { command: long.slice(0, TEXT_MAX / 2), note: long.slice(0, TEXT_MAX / 2) }],
+    // Hidden characters count as they are shown.
+    ['bash', { command: '\u200B'.repeat(TEXT_MAX / 2) }],
+  ] as const;
+  for (const [tool, args] of calls) assert.ok('tooLong' in shownCall({ ...base, tool, arguments: args }), tool);
+  assert.equal(shown('write', { path: 'x', content: 'x'.repeat(TEXT_MAX - 100) }, { path: '/work/x' }).text.length, TEXT_MAX - 100);
+});
+
+test('line ends of Windows are said once, and a file that mixes them shows each', () => {
+  const windows = shown('write', { path: 'x', content: 'a\r\nb\r\n' });
+  assert.deepEqual([windows.text, windows.options], ['a\nb\n', [{ name: 'line ends', value: 'Windows (CR LF)' }]]);
+  const mixed = shown('write', { path: 'x', content: 'a\r\nb\n' });
+  assert.deepEqual([mixed.text, mixed.options], ['a\\u{d}\nb\n', []]);
+});
+
+test('the digest stands for everything on the card', () => {
+  const call = shown('bash', { command: 'x' });
+  assert.equal(call.digest, cardDigest(call));
+  const others = [
+    { ...call, text: 'y' }, { ...call, options: [{ name: 'timeout', value: '5' }] }, { ...call, reasons: [] }, { ...call, folder: '/other' }, { ...call, risks: ['x'] },
+  ];
+  for (const other of others) assert.notEqual(cardDigest(other), call.digest);
 });
 
 test('an edit shows what goes and what comes', () => {
   const edits = [{ oldText: 'a\nb', newText: 'c' }, { oldText: 'd', newText: '' }];
   assert.equal(shown('edit', { path: 'x', edits }, { path: '/work/x' }).text, '- a\n- b\n+ c\n\n- d\n+ ');
+  // Whatever else an edit says is shown too.
+  assert.ok(shown('edit', { path: 'x', edits: [{ ...edits[0], all: true }] }, { path: '/work/x' }).text.includes('"all": true'));
 });
 
 test('a change of Pi Roam shows the tool and exactly what was submitted, ids too', () => {

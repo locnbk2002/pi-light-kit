@@ -14,36 +14,47 @@ import {
 import { kitPlugin } from '../../../plugin.ts';
 import { messages } from './messages.ts';
 
-/** The longest text of a call a person is shown; see `shown-call.ts` for what happens to longer ones. */
+/** How long all texts of a call together may be: nobody is asked about a longer one. */
 export const TEXT_MAX = 20_000;
 export const REASON_MAX = 1_000;
 export const REASONS_MAX = 20;
 
-/** The exact call as a person reads it. Its texts come from the agent: they are shown as text, never as markup. */
+/**
+ * The whole call as a person reads it. Its texts come from the agent: they are shown as text, never as markup, and with
+ * `visible` of shown-call.ts applied to all of them.
+ */
 export const ShownCall = obj({
   tool: str({ max: 300 }),
   /** `text` is a command, the content for a file, or a tool's arguments as JSON. */
   kind: union([lit('command'), lit('file'), lit('tool')]),
   /** The file a `read`, `write` or `edit` names, in full. */
-  path: opt(str({ max: 5_000 })),
-  text: str({ max: TEXT_MAX + 200 }),
-  /** Characters and lines of the whole text, and how many characters are left out of `text`: more than 0 is said. */
+  path: opt(str({ max: TEXT_MAX })),
+  /** Where that leads with links followed, when it is another place. */
+  target: opt(str({ max: TEXT_MAX })),
+  /** The other arguments, each apart from the text: an agent cannot write one that is none. */
+  options: arr(obj({ name: str({ max: TEXT_MAX }), value: str({ max: TEXT_MAX }) }), { max: 100 }),
+  text: str({ max: TEXT_MAX }),
   characters: int({ min: 0 }),
   lines: int({ min: 0 }),
-  omitted: int({ min: 0 }),
-  folder: opt(str({ max: 5_000 })),
+  folder: opt(str({ max: TEXT_MAX })),
   /** The machine's id as a thing; the page looks up its name. */
   machine: opt(str({ max: 200 })),
   reasons: arr(str({ max: REASON_MAX }), { max: REASONS_MAX }),
   /** Why only the owner may answer, in a few words each; empty for an ordinary question. */
   risks: arr(str({ max: 100 }), { max: 20 }),
+  /** Stands for all of the above (`cardDigest`). An answer names it, and the server accepts it only for this very card. */
+  digest: str({ min: 1, max: 100 }),
 });
 export type ShownCall = Static<typeof ShownCall>;
+
+/** `card`: the `digest` of what the person was shown. */
+export const Verdict = obj({ allow: bool(), card: str({ max: 100 }) });
+export type Verdict = Static<typeof Verdict>;
 
 const declaration = {
   version: 1,
   input: ShownCall,
-  answer: obj({ allow: bool() }),
+  answer: Verdict,
   // Raised by the session's worker from the call that waits, so the card stands in that conversation.
   raisedBy: 'agents',
   workerRaise: true,
@@ -62,39 +73,48 @@ export function headline({ kind, tool, path, text }: ShownCall): string {
   const more = cut.length < line.trim().length ? ' …' : '';
   return `${kind === 'command' ? 'Run' : kind === 'file' ? FILE_VERBS[tool] ?? tool : 'Use'}: ${cut}${more}`;
 }
-const HEADLINE = 120;
+const HEADLINE = 100;
 const FILE_VERBS: Readonly<Record<string, string>> = { read: 'Read', write: 'Write', edit: 'Edit' };
 
-/** An ordinary question: who may change things in the session may answer it. */
-export const EditorApproval = kitPlugin.request('approval', {
-  ...declaration,
-  title: messages.message('title'),
-  answeredBy: { atLeast: editor },
-  waiting: 'Waiting for a person',
-});
+/** The two requests; `validateAnswer` is the server's (server-part.ts). */
+export const approvalRequests = (validateAnswer?: (card: ShownCall, answer: Verdict) => void) => {
+  const checked = { ...declaration, ...(validateAnswer === undefined ? {} : { validateAnswer }) };
+  return {
+    /** An ordinary question: who may change things in the session may answer it. */
+    editor: kitPlugin.request('approval', {
+      ...checked,
+      title: messages.message('title'),
+      answeredBy: { atLeast: editor },
+      waiting: 'Waiting for a person',
+    }),
+    /**
+     * A high-risk question. The worker addresses it to the owner alone (`to`), and Pi Roam refuses everybody else's
+     * answer. The server's record checks the answerer once more.
+     */
+    owner: kitPlugin.request('owner-approval', {
+      ...checked,
+      title: messages.message('ownerTitle'),
+      answeredBy: { atLeast: admin },
+      waiting: 'Waiting for the owner',
+    }),
+  };
+};
+export const { editor: EditorApproval, owner: OwnerApproval } = approvalRequests();
 
-/**
- * A high-risk question. The worker addresses it to the owner alone (`to`), and Pi Roam refuses everybody else's answer.
- * The server's record checks the answerer once more.
- */
-export const OwnerApproval = kitPlugin.request('owner-approval', {
-  ...declaration,
-  title: messages.message('ownerTitle'),
-  answeredBy: { atLeast: admin },
-  waiting: 'Waiting for the owner',
-});
-
-/** The kit's requests: `Answers` records these and no other. */
-export const QUESTIONS = [EditorApproval, OwnerApproval] as const;
+/** The names of the kit's requests: `Answers` records these and no other. */
+export const QUESTIONS: ReadonlySet<string> = new Set([EditorApproval.name, OwnerApproval.name]);
 
 const RequestIdText = str<RequestId>({ min: 1, max: 200 });
-/** What a question is about: opaque to the server, compared character by character. */
-const Action = str({ min: 1, max: 200 });
 const CallIds = {
   request: RequestIdText,
   conversation: str({ min: 1, max: 200 }),
   call: str({ min: 1, max: 500 }),
-  action: Action,
+  /** The task of the call in its session: the one run of it that asks. */
+  task: str({ min: 1, max: 200 }),
+  /** What a question is about: opaque to the server, compared character by character. */
+  action: str({ min: 1, max: 200 }),
+  /** The `digest` of the card that was to be shown. */
+  card: str({ min: 1, max: 100 }),
 };
 
 /** Who answered, as the server's own store has it; `owner`: they are the owner of this Pi now. */
@@ -107,12 +127,17 @@ export const Answer = union([
   obj({ kind: lit('expired') }),
   /** Withdrawn, or its session was archived or removed. */
   obj({ kind: lit('closed') }),
+  /** A yes that no longer counts, and why. */
+  obj({ kind: lit('void'), why: str() }),
 ]);
 export type Answer = Static<typeof Answer>;
 
 /**
  * Session `session`'s questions on the server, for that session's worker alone. A question is told apart by its request,
- * conversation, call and action together: with any of them different, the server says nothing about it.
+ * conversation, call, task, action and card together: with any of them different, the server says nothing about it.
+ *
+ * All plugins in a worker speak for its session, so the server cannot tell the kit from another one there: they are code
+ * the owner installed, and trusted.
  */
 export const Answers = kitPlugin.remote('answers', {
   version: 1,
@@ -122,8 +147,9 @@ export const Answers = kitPlugin.remote('answers', {
   methods: {
     /** Whom high-risk questions are addressed to. */
     owner: method(obj({}), obj({ person: PersonId })),
-    /** Writes down what a request was raised for, once. Refused for a request of another session or plugin. */
-    record: method(obj({ ...CallIds, task: str({ min: 1, max: 200 }), title: str({ max: 300 }) })),
+    /** Writes down what a request was raised for, once. Refused for a request of another session, and while every call is refused. */
+    record: method(obj({ ...CallIds, title: str({ max: 200 }) })),
+    /** Refused once the call ended, and while every call is refused. */
     answer: method(obj(CallIds), Answer),
     /** The call ended, or never waited: nothing waits for this request any more. */
     ended: method(obj({ request: RequestIdText })),
