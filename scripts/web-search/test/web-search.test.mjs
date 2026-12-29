@@ -144,6 +144,8 @@ test('secrets, long questions and wrong options are refused before anything star
   assert.ok(!refused.includes('ghp_'));
   codeOf(command(['my login fails, password: sunshine']), 'refused');
   codeOf(command([], { input: 'my key does not open, passphrase: "the correct horse battery staple"' }), 'refused');
+  codeOf(command(["I don't know why password: ' the correct horse' fails"]), 'refused');
+  codeOf(command([], { input: 'Codex\'s login fails, password: \'!the correct horse' }), 'refused');
   codeOf(command([], { input: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc' }), 'refused');
   assert.match(codeOf(command([], { input: 'x'.repeat(1024 * 1024) }), 'refused'), /too long/);
   for (const args of [[], [' '], ['two', 'questions'], ['--timeout', '9', 'q'], ['--timeout', '1e2', 'q'], ['--max-answer', '-5', 'q'], ['--max-sources', '21', 'q']]) {
@@ -385,6 +387,19 @@ test('one search runs at a time, and the next can start when it is done', async 
   assert.equal((await search('four')).answer, 'Paris.');
 });
 
+test('the lock lies with the kit\'s state, or in the folder the caller names', async (t) => {
+  const { search, home, folder } = setUp(t);
+  const usual = path.join(home, '.pi/agent/pi-light-kit/state/web-search');
+  const own = path.join(folder, 'own/state');
+  await search('q', { lockFolder: own });
+  assert.equal(fs.readdirSync(own).length, 1);
+  assert.ok(!fs.existsSync(usual));
+  await search('q');
+  assert.equal(fs.readdirSync(usual).length, 1);
+  assert.deepEqual(fs.readdirSync(home).sort(), ['.codex', '.pi']);
+  for (const lockFolder of ['relative', 5, '']) await assert.rejects(search('q', { lockFolder }), { code: 'usage' });
+});
+
 test('a temporary folder that cannot be removed does not keep the lock', async (t) => {
   const { search } = setUp(t);
   const { rmSync } = fs;
@@ -508,8 +523,12 @@ test('the npm launcher is replaced by the program it would start; launchers that
   const launcher = write(path.join(modules, '@openai/codex/bin/codex.js'), '#!/usr/bin/env node\n');
   assert.equal(pinProgram(launcher), null);
   const platform = path.join(modules, `@openai/codex/node_modules/@openai/codex-${process.platform}-${process.arch}`);
-  write(path.join(platform, 'package.json'), '{}');
   const [triple] = { linux: { x64: ['x86_64-unknown-linux-musl'], arm64: ['aarch64-unknown-linux-musl'] }, darwin: { x64: ['x86_64-apple-darwin'], arm64: ['aarch64-apple-darwin'] } }[process.platform][process.arch];
+  // Without the package for this platform, the launcher starts the program that came with it. With a broken one, none.
+  const bundled = write(path.join(modules, '@openai/codex/vendor', triple, 'bin/codex'), 'bundled');
+  assert.equal(pinProgram(launcher).file, bundled);
+  write(path.join(platform, 'package.json'), '{}');
+  assert.equal(pinProgram(launcher), null);
   const native = write(path.join(platform, 'vendor', triple, 'bin/codex'), 'native');
   const link = path.join(folder, 'home/.local/bin/codex');
   fs.mkdirSync(path.dirname(link), { recursive: true });

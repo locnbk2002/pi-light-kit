@@ -20,13 +20,15 @@ const SQLITE_BUSY = 5;
  * The lock is SQLite's lock on an empty file. The system itself frees it when the process ends, however it ends, so
  * there is never an old lock to judge or to clear away. The file stays.
  *
- * @param {string} home the user's home folder
+ * Deleting the file during a search splits the lock: the next search makes a new file and gets a lock on that one, while
+ * the first still holds the old one. So the folder must be one that nothing cleans up, never a cache or a temporary one.
+ *
+ * @param {string} folder full path of the folder for the file, the same for all searches of a user
  * @returns {(() => void)|null} the function that frees the lock, or null while another search runs
  */
-export function takeSearchLock(home) {
-  const folder = path.join(home, '.cache', 'pi-light-kit');
+export function takeSearchLock(folder) {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const database = new DatabaseSync(path.join(folder, 'web-search-lock.sqlite'));
+  const database = new DatabaseSync(path.join(folder, 'lock.sqlite'));
   try {
     database.exec('PRAGMA journal_mode = OFF; BEGIN EXCLUSIVE'); // no second file, as nothing is ever written
   } catch (error) {

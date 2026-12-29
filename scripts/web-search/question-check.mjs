@@ -44,7 +44,7 @@ const looksRandom = (word) => /^[A-Za-z0-9+/_=.~-]{20,}$/.test(word) && /\d/.tes
 // `--password x`. A plural or a longer word (`max_tokens`, `tokenizer`) is not such a field.
 const FIELD = new RegExp([
   /(?<![\p{L}\p{N}_])(?<flag>--)?(?<name>[\p{L}\p{N}_.-]{0,40}?(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|authorization|cookie|(?:api|access|private|secret|auth|account)[ _-]?key|mật khẩu|mat khau)(?<suffix>[_-][\p{L}\p{N}_-]{0,40}|\d{1,3})?)/,
-  /["'`]?(?:(?<sign>\s*(?::=|=>|={1,3}|:(?![:/])))\s*|(?<space>\s+))/,
+  /["'`“”‘’]?(?:(?<sign>\s*(?::=|=>|={1,3}|:(?![:/])))\s*|(?<space>\s+))/,
 ].map(({ source }) => source).join(''), 'giu');
 
 const ABOUT_THE_FIELD = /[_-](?:counts?|types?|limits?|endpoints?|urls?|uris?|length|size|names?|ids?|expir\w*|expires\w*|ttl|policy|policies|fields?|min|max|format|header|file|path)$/iu;
@@ -67,31 +67,37 @@ là làm có cách tại vì khi thế bao gì nào như và hay hoặc của ch
 const CLOSING = { '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’' };
 const SCHEME = /^(?:bearer|basic|digest|token|negotiate|apikey)(?![\p{L}\p{N}])\s*/iu;
 
-/** What stands between the quotes at the start of `rest`, or null when no quoted value starts there. */
-function quotedValue(before, rest) {
-  const [run, quote] = /^(["'`“‘])\1*/.exec(rest) ?? [];
+/**
+ * The value when `rest` begins with a quote, else null. Only what follows the field counts: quotes and apostrophes
+ * elsewhere in the question say nothing about this one. Without its closing quote, the value goes on to the end.
+ */
+function quotedValue(rest) {
+  const [begin, run, quote] = /^[([\s]*((["'`“‘])\2*)/.exec(rest) ?? [];
   if (!quote) return null;
-  // In `the "password:" field`, the quote ends what an earlier one began.
-  if (/^.(?:[\s?.,;:!)\]}]|$)/u.test(rest) && before.split(quote).length % 2 === 0) return '';
-  if (run.length === 2) return '';
-  const end = rest.indexOf(CLOSING[quote], run.length);
-  return rest.slice(run.length, end < 0 ? undefined : end).trim();
+  const isPair = run.length === 2; // nothing between them
+  const inside = rest.slice(begin.length);
+  // An apostrophe inside a word closes nothing.
+  const end = isPair ? 0 : inside.search(new RegExp(`${CLOSING[quote]}(?![\\p{L}\\p{N}])`, 'u'));
+  const value = (end < 0 ? inside : inside.slice(0, end)).trim();
+  if (value || end < 0) return value;
+  const after = inside.slice(isPair ? 0 : 1);
+  if (/^[,;})\]]/.test(after)) return ''; // the next part of some code
+  return /^[?.:!]*(?:\s|$)/.test(after) && !(isPair && after.includes(run)) ? '' : after; // ''value''
 }
 
 function hasValueInField(text) {
   for (const { groups, index, 0: match } of text.matchAll(FIELD)) {
     if (groups.space && !groups.flag) continue; // "token lifetime"
     if (groups.suffix && ABOUT_THE_FIELD.test(groups.suffix)) continue;
-    const start = index + match.length;
-    let rest = text.slice(start);
+    let rest = text.slice(index + match.length);
     if (/cookie$/i.test(groups.name)) {
-      const [, name] = /^["'`]?([\w.-]+)=[^\s;]/.exec(rest) ?? [];
+      const [, name] = /^["'`“‘]?\s*([\w.-]+)=[^\s;]/.exec(rest) ?? [];
       if (!name || /^(?:samesite|path|domain|max-age|expires|priority)$/i.test(name)) continue;
       return true;
     }
     const isAuthorization = /authorization$/i.test(groups.name);
     if (isAuthorization) rest = rest.replace(SCHEME, '');
-    let quoted = quotedValue(text.slice(0, start), rest);
+    let quoted = quotedValue(rest);
     if (quoted !== null) {
       if (isAuthorization) quoted = quoted.replace(SCHEME, '');
       if (!quoted || standsForAnother(quoted)) continue;

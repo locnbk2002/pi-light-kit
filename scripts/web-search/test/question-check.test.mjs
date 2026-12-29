@@ -39,10 +39,11 @@ test('questions about secrets pass', () => {
     'config: { token: "YOUR-ACCESS-TOKEN", secret: "***", password: "..." }',
     'JSON schema { "password": "string", "token": null }',
     'Why is password: "" accepted?',
-    // the quote ends the quotation, it does not begin a value
-    'What does "password:" mean in this file?',
-    "Explain 'Authorization: Bearer' please",
-    'Is the header `X-Api-Key:` case sensitive?',
+    'Why does {"password":"","user":"x"} fail?',
+    "Why isn't password: '' accepted? It's odd.",
+    "Don't I need 'password': '<your password>' here?",
+    'Is “password”: “<your password>” valid JSON?',
+    'What does "password" mean in this file?',
   ]) assert.equal(containsSecret(question), false, question);
 });
 
@@ -95,6 +96,35 @@ test('a credential field or header with a value is refused, whatever the value l
     // these only begin like a placeholder
     'password: $ecret', 'password: <3mydog', 'password: your-mother', 'password: example99', 'password: "xxx but longer"', 'password: (abc)def', 'password: "<b> and more"',
   ]) assert.equal(containsSecret(question), true, question);
+});
+
+test('a quoted value is seen whatever stands before and after it', () => {
+  const values = ['the correct horse', ' the leading space', '!the punctuation', '...and then some', '? why', "the dog's bone", 'example of a phrase'];
+  const quotes = [['"', '"'], ["'", "'"], ['`', '`'], ['“', '”'], ['‘', '’'], ['„', '“'], ['«', '»'], ['"""', '"""'], ["''", "''"], ['("', '")'], ['["', '"]'], ['"', ''], ["'", ''], ['“', '']];
+  const around = [
+    ['', ''], ["I don't know why ", ' fails'], ["Codex's config has ", ", and it doesn't work"], ["don't, can't: ", ''], ['it’s "odd" that ', ' isn’t read'],
+    ['a 5" disk, ', ''], ['`x` and `y ', ''],
+  ];
+  for (const value of values) {
+    for (const [open, close] of quotes) {
+      for (const [before, after] of around) {
+        for (const field of ['password: ', 'passphrase=', '"password": ', "'secret' => ", '“password”: ', '--password ', 'Authorization: Bearer ']) {
+          const question = `${before}${field}${open}${value}${close}${after}`;
+          assert.equal(containsSecret(question), true, question);
+        }
+      }
+    }
+  }
+  assert.equal(containsSecret("password: 'example's the best'"), true); // that apostrophe closes nothing
+  assert.equal(containsSecret('Cookie: “session=abc”'), true);
+});
+
+test('a quote after the separator always begins a value, also where it only ends a quotation', () => {
+  // Telling these apart would need a guess about the rest of the question. Without the colon they pass.
+  for (const question of ['What does "password:" mean in this file?', "Explain 'Authorization: Bearer' please", 'Is the header `X-Api-Key:` case sensitive?']) {
+    assert.equal(containsSecret(question), true, question);
+    assert.equal(containsSecret(question.replace(':', '')), false, question);
+  }
 });
 
 test('the reason never repeats the question', () => {

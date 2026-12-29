@@ -9,7 +9,7 @@ import { takeSearchLock } from '../search-lock.mjs';
 
 const MODULE = new URL('../search-lock.mjs', import.meta.url).href;
 
-function home(t) {
+function place(t) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'plk-search-lock-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   return folder;
@@ -25,7 +25,7 @@ async function holder(folder) {
 }
 
 test('three callers: only one has it, and an old release does not free it for others', (t) => {
-  const folder = home(t);
+  const folder = place(t);
   const first = takeSearchLock(folder);
   assert.ok(first);
   assert.equal(takeSearchLock(folder), null);
@@ -41,7 +41,7 @@ test('three callers: only one has it, and an old release does not free it for ot
 });
 
 test('a killed holder frees it at once, and of several waiting processes only one gets it', async (t) => {
-  const folder = home(t);
+  const folder = place(t);
   const killed = await holder(folder);
   assert.equal(killed.answer, 'taken');
   assert.equal(takeSearchLock(folder), null);
@@ -52,24 +52,24 @@ test('a killed holder frees it at once, and of several waiting processes only on
 });
 
 test('what an earlier process left behind means nothing', (t) => {
-  const folder = home(t);
+  const folder = place(t);
   takeSearchLock(folder)();
-  const before = fs.readdirSync(path.join(folder, '.cache/pi-light-kit'));
+  const before = fs.readdirSync(folder);
   assert.equal(before.length, 1); // the empty file that stays
   const free = takeSearchLock(folder);
   assert.ok(free);
   free();
-  assert.deepEqual(fs.readdirSync(path.join(folder, '.cache/pi-light-kit')), before);
+  assert.deepEqual(fs.readdirSync(folder), before);
 });
 
 test('another failure is not taken for a busy lock', (t) => {
-  const folder = home(t);
-  fs.writeFileSync(path.join(folder, '.cache'), 'a file in the way');
-  assert.throws(() => takeSearchLock(folder));
+  const folder = place(t);
+  fs.writeFileSync(path.join(folder, 'file'), 'in the way');
+  assert.throws(() => takeSearchLock(path.join(folder, 'file')));
 });
 
 test('taking it prints nothing', (t) => {
-  const folder = home(t);
+  const folder = place(t);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import { takeSearchLock } from ${JSON.stringify(MODULE)}; takeSearchLock(${JSON.stringify(folder)})();`], { encoding: 'utf8' });
   assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
 });

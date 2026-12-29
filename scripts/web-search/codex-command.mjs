@@ -17,8 +17,13 @@ const NPM_TARGETS = {
 /** The program that npm's launcher `codex.js` would start; it looks for it again each time. */
 function programBehindLauncher(launcher) {
   const target = `${process.platform}-${process.arch}`;
-  const manifest = createRequire(launcher).resolve(`@openai/codex-${target}/package.json`);
-  return fs.realpathSync(path.join(path.dirname(manifest), 'vendor', NPM_TARGETS[target], 'bin', 'codex'));
+  let from;
+  try {
+    from = path.dirname(createRequire(launcher).resolve(`@openai/codex-${target}/package.json`));
+  } catch {
+    from = path.join(path.dirname(launcher), '..'); // without that package, the launcher uses what came with it
+  }
+  return fs.realpathSync(path.join(from, 'vendor', NPM_TARGETS[target], 'bin', 'codex'));
 }
 
 /** The start of a script that a shell or `env` runs. */

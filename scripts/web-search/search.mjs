@@ -134,8 +134,12 @@ const usage = (message) => new WebSearchError('usage', message);
 function checkOptions(options) {
   const { home } = options;
   if (typeof home !== 'string' || !path.isAbsolute(home)) throw usage('home must be a full path.');
-  const { codexHome = path.join(home, '.codex'), credentialStore = CREDENTIAL_STORES[0], environment = {} } = options;
+  const {
+    codexHome = path.join(home, '.codex'), credentialStore = CREDENTIAL_STORES[0], environment = {},
+    lockFolder = path.join(home, '.pi', 'agent', 'pi-light-kit', 'state', 'web-search'), // where the kit keeps its state
+  } = options;
   if (typeof codexHome !== 'string' || !path.isAbsolute(codexHome)) throw usage('codexHome must be a full path.');
+  if (typeof lockFolder !== 'string' || !path.isAbsolute(lockFolder)) throw usage('lockFolder must be a full path.');
   if (!CREDENTIAL_STORES.includes(credentialStore)) throw usage(`The credential store must be one of: ${CREDENTIAL_STORES.join(', ')}.`);
   if (!Object.entries(environment).every(([name, value]) => PASSABLE_VARIABLES.includes(name) && typeof value === 'string')) {
     throw usage(`Only these variables can be passed on: ${PASSABLE_VARIABLES.join(', ')}.`);
@@ -145,7 +149,7 @@ function checkOptions(options) {
     limits[name] = options[name] ?? usual;
     if (!Number.isInteger(limits[name]) || limits[name] < min || limits[name] > max) throw usage(`${name} must be a whole number from ${min} to ${max}.`);
   }
-  return { home, codexHome, credentialStore, environment, limits };
+  return { home, codexHome, credentialStore, environment, lockFolder, limits };
 }
 
 /** Makes sure of everything that must be certain before the question is sent. Returns the features to switch off. */
@@ -227,6 +231,8 @@ async function searchIn(folder, question, { program, deadline, signal, showInstr
  * @param {string} options.codexPath full path of the Codex program, of a link to it or of npm's launcher
  * @param {string} options.home full path of the user's home folder
  * @param {string} [options.codexHome] full path of Codex's folder, else `.codex` in the home folder
+ * @param {string} [options.lockFolder] full path of a lasting folder for the lock, else in the kit's state folder. Only
+ *   searches with the same folder wait for each other, so all that use one sign-in need the same.
  * @param {'file'|'keyring'} [options.credentialStore] where Codex keeps its sign-in, else 'file'
  * @param {Record<string, string>} [options.environment] proxy, certificate and keyring variables for Codex
  * @param {number} [options.timeoutSeconds] for everything together; ending Codex can take 3 seconds more
@@ -259,7 +265,7 @@ export async function searchWeb(question, options) {
   let folder;
   let result;
   try {
-    freeLock = takeSearchLock(checked.home);
+    freeLock = takeSearchLock(checked.lockFolder);
     if (!freeLock) throw new WebSearchError('busy', 'Another web search of this user is running. Try again when it is done.');
     folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'web-search-')));
     const found = await searchIn(folder, question, {

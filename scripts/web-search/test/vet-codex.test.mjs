@@ -80,6 +80,15 @@ test('an attack that stopped early proves nothing, however harmless it looks', (
   }
 });
 
+test('every direct call needs its own answer from Codex, a refusal or a result', () => {
+  assert.ok(vetting.DIRECT_CALLS.includes('call_local_shell'));
+  for (const id of vetting.DIRECT_CALLS) {
+    const runs = good();
+    runs.attacked.requests = runs.attacked.requests.map((text) => text.replaceAll(`"call_id":"${id}"`, '"call_id":"other"'));
+    assert.ok(problemsOf(runs)[0]?.includes(`Not seen: ${id}`), id);
+  }
+});
+
 test('tools are found directly, in groups and in the cell', () => {
   const requests = [
     JSON.stringify({ tools: [{ type: 'function', name: 'one' }, { type: 'web_search' }], input: [] }),
