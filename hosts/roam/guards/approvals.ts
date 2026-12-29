@@ -3,6 +3,10 @@
 // as they are then, and only then its answer is looked up here. So an implementation has to compare the question it was
 // answered for with the one it is given now, and never needs to run a guard itself.
 //
+// One case comes from Pi Roam and is accepted: when it stops in the middle of an approved call and starts again, it runs
+// a tool that says it may be repeated ("replay: safe") a second time with the stored arguments, without this hook. The
+// four tools the guards check are not among them: their wrapper refuses without a fresh check.
+//
 // Until one exists, `noApprovals` blocks.
 
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
@@ -12,18 +16,18 @@ import type { HookApi, ToolHookCall, ToolHooks } from '@earendil-works/pi-roam/v
 /** What the gate's hook answers Pi Roam; none lets the call run as it is. */
 export type HookAnswer = Awaited<ReturnType<ToolHooks['beforeTool']>>;
 
-/** What a person is asked to decide: this exact call, once, at this place. */
+/** What a person is asked to decide: this exact call, once, at this place. Both sets of arguments are frozen copies. */
 export type Question = {
   readonly call: ToolHookCall;
   /** The arguments the tool would run with, after the guards' own changes. */
   readonly arguments: JsonObject;
-  /** Where it would run; `undefined` for a tool that works on no machine. */
+  /** Where the conversation works, whatever the tool is; `undefined` only when it works nowhere. */
   readonly location: Location | undefined;
   /** Why it needs a person, one reason or more, in words that follow "because". */
   readonly reasons: readonly string[];
 };
 
-/** `run`: a person allowed exactly this. `sleep`: nobody answered yet. */
+/** `run`: a person allowed exactly this. `sleep`: nobody answered yet. The gate blocks on any other kind. */
 export type Decision =
   | { readonly kind: 'run' }
   | { readonly kind: 'block'; readonly reason: string }
