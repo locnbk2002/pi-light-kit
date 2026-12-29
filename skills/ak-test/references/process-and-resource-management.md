@@ -21,8 +21,8 @@ leaving processes behind or taking another session's resources.
   and temporary root.
 - Prefer the runtime's background-run facility, which reports exit, over a
   detached process you cannot observe.
-- Give long commands an explicit timeout, and treat a timeout as unverified, not
-  as a pass.
+- Give long commands an explicit timeout, and report a timeout as
+  `INCONCLUSIVE`, never as passed.
 
 ## After the run
 

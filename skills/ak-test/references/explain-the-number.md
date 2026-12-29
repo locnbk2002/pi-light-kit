@@ -6,9 +6,9 @@ saving, or any before/after comparison, answer the seven questions below, then
 give exactly one verdict. A number that skipped this check is reported as raw
 data, not as a conclusion.
 
-Tag each answer by its evidence: `measured` (observed by a run in this session),
-`inferred` (derived from evidence, not run), or `guessed` (no evidence). A
-`guessed` answer cannot support `faster`, `slower` or `no measurable difference`.
+Tag each answer by its evidence, `measured`, `inferred` or `guessed`, as defined
+in [evidence-and-verdicts.md](evidence-and-verdicts.md). A `guessed` answer
+cannot support `faster`, `slower` or `no measurable difference`.
 
 ## The seven questions
 

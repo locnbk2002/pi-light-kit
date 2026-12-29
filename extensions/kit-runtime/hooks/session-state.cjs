@@ -13,6 +13,7 @@ try {
     persistProjectCheckpoint,
     refreshStatuslineSnapshot
   } = require('./lib/session-state-manager.cjs');
+  const { takePlanReminder } = require('./lib/plan-reminder-delivery.cjs');
 
   if (!isHookEnabled('session-state')) process.exit(0);
 
@@ -35,6 +36,8 @@ try {
       await refreshStatuslineSnapshot(context, data);
     } else if (eventType === 'Stop') {
       await persistProjectCheckpoint(context, data);
+      const planReminder = takePlanReminder(context);
+      if (planReminder) process.stdout.write(JSON.stringify({ continue: true, systemMessage: planReminder }));
     }
 
     if (eventType === 'PostToolUse') {
