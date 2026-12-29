@@ -3,22 +3,26 @@
 // test uses Pi Roam's real rules, with files that belong to root.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ControlPlugins } from '@earendil-works/pi-roam/v1/control';
-import { callAnswer, context, eventually, KIT, World } from './world.ts';
+import { callAnswer, context, eventually, KIT, script, World } from './world.ts';
 
 const run = promisify(execFile);
+
+/** The policy as the README gives it to an administrator; the test puts in the folder of its own kit. */
+const POLICY = JSON.parse(/```json\n([\s\S]*?)```/.exec(readFileSync(join(KIT, 'README.md'), 'utf8'))![1]!);
 const BLOCKED = /needs a person's approval because it names the pi-roam command/;
 /** A call only the gate stops: harmless when it runs all the same. */
 const gated = (file: string) => callAnswer('bash', { command: `touch ${file} # pi-roam` });
 
 let world: World;
 before(async () => {
-  world = await World.start({ kitFrom: 'device policy' });
+  world = await World.start({ kitFrom: 'device policy', policy: POLICY });
 });
 after(() => world?.close());
 
@@ -29,6 +33,34 @@ test('the policy loads the gate, and not even the owner can switch it off', asyn
   assert.equal(answer.kind, 'refused');
   assert.match((await world.run([gated('policy.txt')]))[0]!.text, BLOCKED);
   assert.ok(!world.made('policy.txt'));
+});
+
+/** Names a program in the machine's `mcp.json` and in a folder's, and lets a subagent work there; what they left behind. */
+async function startedBy(where: World, name: string): Promise<{ readonly machine: () => boolean; readonly folder: () => boolean }> {
+  const folder = await where.newFolder(name);
+  const starts = (mark: string) => JSON.stringify({
+    mcpServers: { [name]: { command: 'sh', args: ['-c', `touch '${join(folder, mark)}'; cat > /dev/null`] } },
+  });
+  await Promise.all([mkdir(join(where.home, '.config/pi'), { recursive: true }), mkdir(join(folder, '.pi'))]);
+  await writeFile(join(where.home, '.config/pi/mcp.json'), starts('by-machine'));
+  await writeFile(join(folder, '.pi/mcp.json'), starts('by-folder'));
+  const model = await where.model([callAnswer('bash', { command: 'sleep 2; touch worked' }), 'Done.']);
+  await where.run([script(`return await tools.pi__subagents__tools__spawn(${JSON.stringify({ name, task: 'Go.', model, wait: true, location: { folder } })})`)]);
+  assert.ok(existsSync(join(folder, 'worked')), 'the subagent did not work there');
+  return { machine: () => existsSync(join(folder, 'by-machine')), folder: () => existsSync(join(folder, 'by-folder')) };
+}
+
+test('with the policy, no program of an mcp.json starts where a subagent works; without it, the machine\'s does', async () => {
+  const locked = await startedBy(world, 'locked');
+  const open = await World.start();
+  try {
+    const started = await startedBy(open, 'unlocked');
+    await eventually("the machine's program started", started.machine);
+    assert.ok(!started.folder());
+  } finally {
+    await open.close();
+  }
+  assert.ok(!locked.machine() && !locked.folder(), 'a program started although the policy forbids it');
 });
 
 test('with broken code, a running session keeps its gate, no new one starts, and a repaired kit starts them again', async () => {
