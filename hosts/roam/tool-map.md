@@ -36,7 +36,7 @@ return await tools.pi__subagents__tools__spawn({
 
 Always name the role file, model, thinking level and tools. Pi Roam does not read a role file's header, so nothing fills them in, and what you leave out is copied from you.
 
-- **Model:** give all three fields. The `<model-list>` section of your prompt holds the models a person chose, each as a value you pass as it is. Take the first of these that exists:
+- **Model:** give all three fields. The `<model-list>` section of your prompt holds the models a person chose, each as a value you pass as it is; when it says that the list can't be checked now, look models up instead. Take the first of these that exists:
   1. the list's line for this role;
   2. the `model` in the role file's header, if it is on offer: `pi__providers__model_provider__models({ query })` lists each `provider` id with its models and their `thinkingLevels`;
   3. the list's preferred model, and its fallbacks when that one fails;
@@ -65,7 +65,7 @@ Always name the role file, model, thinking level and tools. Pi Roam does not rea
 - `["read", "write", "edit"]`: `project-manager`.
 - `kongming` means `counsel`.
 - `advisor` is an interview, not a subagent: follow its role file yourself, in this conversation.
-- **Reviews of your own work** (code, security, plans, or counsel that judges it) run on a model from a different vendor than yours: the list's line for the role, unless it says "no independent review", else its line "Reviewer of your work". When there is no list or it names no reviewer, choose a model of another vendor from the models on offer. If there is none, say so, and never call a same-vendor review independent. Name the reviewing model in your report.
+- **Reviews of your own work** (code, security, plans, or counsel that judges it) run on a model from a different vendor than yours: the list's line for the role, unless it says "no independent review", else its line "Reviewer of your work". When there is neither, choose from the models on offer, but only when you know the vendor of both models for certain: from the brand or the vendor in the model's id, never from the provider, because gateways and own endpoints serve models of any vendor. Otherwise say that the review is not independent. Never call a review independent when the vendor is yours or unknown. Name the reviewing model in your report.
 
 ## If you are a subagent
 - Your final answer is the whole report; do not also send it. You cannot start subagents, so where your role says to consult `kongming` or to delegate, do the work yourself or name the open question in your answer.

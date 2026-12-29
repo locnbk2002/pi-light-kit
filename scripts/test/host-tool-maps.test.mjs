@@ -145,6 +145,9 @@ test('the Pi Roam text names no model: people choose theirs in the model list', 
   const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/kit' });
   assert.deepEqual(text.match(MODEL_NAME) ?? [], []);
   assert.match(text, /`<model-list>`/);
+  // Without a reviewer from the list, an unknown vendor is no other vendor.
+  assert.match(text, /only when you know the vendor of both models for certain/);
+  assert.match(text, /Never call a review independent when the vendor is yours or unknown\./);
   for (const name of ['GPT-6.2 Sol', '`claude-opus-5-6`', 'Claude reviews it', 'gemini-3-pro', 'o3']) {
     assert.notEqual(name.match(MODEL_NAME), null, name);
   }
