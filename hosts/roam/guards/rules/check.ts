@@ -86,8 +86,11 @@ async function fileFindings(touches: readonly Touch[], env: ExecutionEnv, at: In
   return findings;
 }
 
-/** Where `path` leads, links followed: also a link before a `..`, which then leaves the folder the link leads to. */
-async function followed(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
+/**
+ * Where `path` leads, links followed; `undefined` for a link that leads nowhere yet. A `..` behind a link leaves the
+ * folder the link leads to.
+ */
+export async function followed(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
   for (let left = path; ;) {
     const up = /[^/]\/+\.\.(?=\/|$)/.exec(left);
     if (up === null) return realPlace(env, posix.normalize(left), context);

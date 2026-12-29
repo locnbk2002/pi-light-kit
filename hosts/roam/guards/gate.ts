@@ -19,7 +19,7 @@ import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-pro
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
 import { findInstallation, type Installation } from './installation.ts';
 import { settingsCommand, settingsFile } from './roam-settings.ts';
-import { checkRules } from './rules/check.ts';
+import { checkRules, followed } from './rules/check.ts';
 import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
 import { GUARDED_TOOLS, type GuardedTool, toolRule } from './tool-rules.ts';
 
@@ -104,15 +104,19 @@ export function gateExtension(options: GateOptions): Extension {
       risks.push(RISKS.settings);
     }
     const path = tool === 'bash' ? undefined : await fullPath(String(args.path), env, context);
+    const target = path === undefined ? undefined : await followed(env, path, context);
     const ruled = await checkRules({ tool, arguments: args, path, env, at }, context);
     if (ruled.verdict === 'deny') return { block: `${tool} did not run: ${ruled.reasons.join('; and ')}. No approval opens this. Do not try another way.` };
     // The privacy guard's own question names the file already.
     reasons.push(...ruled.reasons.filter((reason) => outcome.verdict !== 'ask' || reason !== DOTENV));
     risks.push(...ruled.risks);
     if (reasons.length > 0) {
-      const question = { call, arguments: args, location, reasons, risks: [...new Set(risks)], ...(path === undefined ? {} : { path }) };
+      const question = { call, arguments: args, location, reasons, risks: [...new Set(risks)], ...(path === undefined ? {} : { path }), ...(target === undefined ? {} : { target }) };
       const decision = await ask(question, api, context);
       if (decision !== undefined) return decision;
+    } else {
+      const unasked = await options.approvals.unasked(call, api, context);
+      if (unasked !== undefined) return { block: unasked };
     }
     warn(api.taskId, outcome.warnings);
     permits.set(api.taskId, { arguments: args, location, env });
@@ -127,10 +131,13 @@ export function gateExtension(options: GateOptions): Extension {
         beforeTool: async (call, api, context) => {
           permits.delete(api.taskId);
           const refused = await options.refusal(context);
-          if (refused !== undefined) return { block: `${call.name} did not run: every call is refused at the moment, because ${refused}. Stop here and tell the person.` };
+          if (refused !== undefined) return { block: refusedNow(call.name, refused) };
           const rule = toolRule(call.name);
           switch (rule.kind) {
-            case 'allow': return undefined;
+            case 'allow': {
+              const unasked = await options.approvals.unasked(call, api, context);
+              return unasked === undefined ? undefined : { block: unasked };
+            }
             case 'refuse': return { block: `${call.name} is switched off for agents: ${rule.why}.` };
             case 'ask': return ask({ call, arguments: call.arguments as JsonObject, reasons: [rule.why], risks: toolRisks(call.name) }, api, context);
             case 'guard': return guard(call.name as GuardedTool, call, api, context);
@@ -168,12 +175,17 @@ export function gateExtension(options: GateOptions): Extension {
               `${name} did not run: this session moved to another folder or machine while the call was checked. Make it again.`,
             );
           }
+          // Switched on since the check: nothing starts any more.
+          const refused = await options.refusal(context);
+          if (refused !== undefined) throw new Error(refusedNow(name, refused));
           return tool.execute(args, { ...api, env: permit.env }, context);
         },
       }),
     })),
   });
 }
+
+const refusedNow = (tool: string, why: string) => `${tool} did not run: every call is refused at the moment, because ${why}. Stop here and tell the person.`;
 
 /** A block's text: the reason, then what the guards before it remarked. */
 const withRemarks = ({ reason, warnings }: Outcome) => [reason, ...warnings].filter((text) => text !== '').join('\n\n');

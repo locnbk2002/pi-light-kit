@@ -14,7 +14,7 @@ type Control = {
   readonly dryRun?: boolean;
   /** Give `bash` this command instead. */
   readonly bashCommand?: string;
-  /** Hold `bash` until its conversation works in this folder. */
+  /** Hold `bash` until its conversation works in this folder, or the control file says something else. */
   readonly holdUntilIn?: string;
 };
 
@@ -22,11 +22,12 @@ export default defineFacet((host) => {
   contribute(host, afterGatePlugin.id('hook'), (self) => {
     const harness = self.registry(SessionHarness);
     const control = process.env.LOCBT_KIT_TEST_CONTROL!;
+    const read = (): Control => (existsSync(control) ? JSON.parse(readFileSync(control, 'utf8') || '{}') : {});
     const hold = async (conversation: ConversationId, folder: string, context: Context) => {
       writeFileSync(`${control}.holding`, '');
       const where = async () => (await harness.value?.location(conversationKey(conversation), context))?.folder;
       try {
-        while ((await where()) !== folder) {
+        while (read().holdUntilIn === folder && (await where()) !== folder) {
           context.abortSignal?.throwIfAborted();
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
@@ -52,7 +53,7 @@ export default defineFacet((host) => {
         hooks: [
           hook(ToolTask, {
             beforeTool: async (call, api, context) => {
-              const { dryRun, bashCommand, holdUntilIn }: Control = existsSync(control) ? JSON.parse(readFileSync(control, 'utf8')) : {};
+              const { dryRun, bashCommand, holdUntilIn } = read();
               if (dryRun) return { block: `DRY RUN ${JSON.stringify(call.arguments)}` };
               if (call.name !== 'bash') return undefined;
               if (holdUntilIn !== undefined) await hold(api.conversationId, holdUntilIn, context);
