@@ -31,6 +31,11 @@ export type Question = {
   readonly reasons: readonly string[];
   /** The things and places whose ids are in the arguments, with their kinds and names as they are now. */
   readonly things: readonly Identified[];
+  /**
+   * A digest of what the question is about besides the call: the plugin code it would run, or the `pi.json` it changes. An
+   * answer holds for this digest alone, and the gate blocks a call whose digest changed since its first question.
+   */
+  readonly basis?: string | undefined;
 };
 
 /**
