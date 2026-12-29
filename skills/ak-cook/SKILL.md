@@ -7,7 +7,7 @@ keywords: [implementation, workflow, feature, pipeline]
 argument-hint: "[task|plan-path] [--interactive|--fast|--parallel|--auto|--no-test] [--tdd] [--advice] [--yagni] [--skip-journal]"
 metadata:
   author: agentkit
-  version: "2.5.3"
+  version: "2.5.4"
   workflow:
     follows: [ak-plan]
     precedes: [ak-test]
@@ -59,7 +59,12 @@ For cross-skill sequence decisions use `references/workflow-routing.md`.
    for a changed product decision, destructive action without authorization, or an
    evidenced blocker.
 6. Reconcile existing plan state, update impacted docs, and report result, evidence and
-   unresolved limitations. Commit/publish only within the user's authorized scope.
+   unresolved limitations. Give each acceptance criterion one verdict: `VERIFIED`,
+   `NOT VERIFIED` (shown not to hold) or `INCONCLUSIVE` (unchecked or unsettled; never a
+   pass; name what limited it). Tag its evidence `measured`, `inferred` or `guessed`, or
+   cite `file:line` for what a file says, as defined in
+   `../ak-test/references/evidence-and-verdicts.md`.
+   Commit/publish only within the user's authorized scope.
 
 ## Journal step — opt-out
 

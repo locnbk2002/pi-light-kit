@@ -7,7 +7,7 @@ keywords: [test, unit, integration, e2e, coverage]
 argument-hint: "[context] OR run|exec [context] OR ui [url] OR create|update|optimize|audit|review [scope] [--report] [--advice] [--ultra] [--interview]"
 metadata:
   author: agentkit
-  version: "1.5.0"
+  version: "1.6.0"
   workflow:
     precedes: [ak-git]
 ---
@@ -129,6 +129,11 @@ failure, and change an assertion only where the accepted contract changed.
 
 **Load when:** a run starts servers, watchers, browsers, containers or temporary
 roots, or runs beside other sessions or worktrees.
+
+### 12. Evidence Tags and Verdicts (`references/evidence-and-verdicts.md`)
+
+**Load when:** a report tags claims `measured`, `inferred` or `guessed`, or gives
+work a `VERIFIED`, `NOT VERIFIED` or `INCONCLUSIVE` verdict.
 
 The UI workflow routes to `references/agentic-e2e-workflow.md` only for a project
 already using that engine or a user-requested setup. Ordinary runs need neither it
