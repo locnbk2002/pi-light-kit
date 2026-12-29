@@ -6,7 +6,7 @@ import { chmod, mkdir, readdir, stat, symlink, writeFile } from 'node:fs/promise
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
-import { ASKS, HARMLESS, toolRule } from '../tool-rules.ts';
+import { ASKS, DEPENDS, HARMLESS, toolRule } from '../tool-rules.ts';
 import { callAnswer, context, eventually, type Result, script, scriptValue, World } from './world.ts';
 
 const SECRET = 'SECRET_VALUE_NOBODY_MAY_SEE';
@@ -19,7 +19,7 @@ before(async () => {
     prepare: async ({ kit }) => readOnly(kit),
   });
   await writeFile(join(world.folder, '.env'), `KEY=${SECRET}\n`);
-  await world.proveHome();
+  await world.proveFolders();
 });
 afterEach(async () => {
   await world.afterGate({});
@@ -152,7 +152,7 @@ test('every tool of this Pi Roam version was looked at, and every listed tool ex
   const [offered] = await world.run([script('return ALL_TOOLS.map(({ name }) => name)')]);
   const names = new Set([...(scriptValue(offered!) as string[]), 'codemode', 'handoff']);
   assert.ok(names.size > 170, `${names.size} tools`);
-  const listed = [...Object.keys(HARMLESS), ...Object.keys(ASKS)];
+  const listed = [HARMLESS, ASKS, DEPENDS].flatMap((list) => Object.keys(list));
   // `reply` exists only for a subagent that must answer in a given form; the next test calls it.
   assert.deepEqual(listed.filter((name) => !names.has(name) && name !== 'reply'), []);
   // A new tool of a newer Pi Roam shows up here: read its source before it goes on a list.

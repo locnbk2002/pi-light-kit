@@ -12,7 +12,11 @@ export type ToolRule =
   /** Never runs, whoever would approve it. */
   | { readonly kind: 'refuse'; readonly why: string }
   /** A person decides. */
-  | { readonly kind: 'ask'; readonly why: string };
+  | { readonly kind: 'ask'; readonly why: string }
+  /** Runs without a check on the machine the agent works on; for any other a person decides. */
+  | { readonly kind: 'place'; readonly why: string }
+  /** Runs without a check for a thing of a `PASSIVE_KINDS` kind; for any other a person decides. */
+  | { readonly kind: 'thing'; readonly why: string };
 
 /** The tools whose calls the kit's guard scripts check. */
 export const GUARDED_TOOLS = ['read', 'write', 'edit', 'bash'] as const;
@@ -32,17 +36,14 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__context__tools__read: 'reads this conversation',
 
   // Subagents: every tool they call passes this gate too.
-  pi__subagents__tools__spawn: 'starts a subagent, whose calls are checked like these',
   pi__subagents__tools__send: 'messages a subagent of this session',
   pi__subagents__tools__answer: "reads a subagent's last answer",
-  pi__subagents__tools__update: "changes a subagent's model, folder or tools; its calls stay checked where it works then",
   pi__subagents__tools__stop: 'stops a subagent of this session',
   pi__subagents__tools__list: "lists this session's subagents",
 
   // Places and things.
   pi__things__workspace__things: 'lists things the agents may see',
   pi__things__workspace__workspaces: 'lists places the agents have a role in',
-  pi__things__workspace__open: 'shows a thing beside the conversation, only to people who may see it',
   pi__things__workspace__rename: 'changes a name, which can be changed back',
   pi__things__workspace__archived: 'lists archived places',
   pi__things__workspace__preview_move: 'says what a move would change and moves nothing',
@@ -107,6 +108,29 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__tools__coding__config: SWITCHES,
   pi__vcs__tools__config: SWITCHES,
 };
+
+/** Tools whose arguments decide, each with the reason a person reads when it asks. */
+export const DEPENDS: Readonly<Record<string, Extract<ToolRule, { readonly kind: 'place' | 'thing' }>>> = {
+  // A subagent's calls pass this gate too, but Pi Roam also starts what the other machine's own settings name.
+  pi__subagents__tools__spawn: { kind: 'place', why: 'it starts a subagent on another machine (leave `machine` out for this one)' },
+  pi__subagents__tools__update: { kind: 'place', why: 'it moves a subagent to another machine (leave `machine` out for this one)' },
+  // The page of a thing opens by itself for everybody who looks at the session.
+  pi__things__workspace__open: { kind: 'thing', why: 'it opens a page for everybody in this session that may run code or change settings' },
+};
+
+/** Kinds of things whose page only shows what people wrote or what agents said. */
+export const PASSIVE_KINDS: ReadonlySet<string> = new Set(['pi.markdown-documents.document', 'pi.canvas.board', 'pi.sessions.agent']);
+
+/**
+ * Whether `location`, as `spawn` and `update` take it, stays on `machine`: it names none, or this one by its id. A name
+ * counts as another one: names can change, and several machines may share one.
+ */
+export function staysOn(location: unknown, machine: string | undefined): boolean {
+  if (location === undefined || location === null) return true;
+  if (typeof location !== 'object') return false;
+  const named = (location as { readonly machine?: unknown }).machine;
+  return named === undefined || (machine !== undefined && named === machine);
+}
 
 const PLUGINS = "changes which code runs in Pi Roam, with access to all of this Pi's data";
 const MCP = 'can start a program or change which outside tools the agents get';
@@ -223,6 +247,7 @@ export function toolRule(name: string): ToolRule {
   }
   // `Object.hasOwn`: a tool may be named like a property every object has.
   if (Object.hasOwn(HARMLESS, name)) return { kind: 'allow', why: HARMLESS[name]! };
+  if (Object.hasOwn(DEPENDS, name)) return DEPENDS[name]!;
   if (Object.hasOwn(ASKS, name)) return { kind: 'ask', why: `it ${ASKS[name]}` };
   return { kind: 'ask', why: 'it is not on the list of reviewed tools' };
 }

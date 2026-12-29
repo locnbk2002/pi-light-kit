@@ -2,17 +2,21 @@
 // pipe, its environment is built from nothing, and it is killed with everything it started when its time is up, when it
 // says too much, or when the run is stopped.
 
+import { readFile } from 'node:fs/promises';
 import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import type { MachineProcess, MachineProcessOptions } from '@earendil-works/pi-roam/v1/worker/environments';
-import { type Answer, type Guard, MAX_OUTPUT_BYTES, type RunScript } from './guard-scripts.ts';
+import type { TimeLeft } from './deadline.ts';
+import { type Answer, type Guard, isWhole, MAX_OUTPUT_BYTES, type RunScript } from './guard-scripts.ts';
 import { guardFolder, type Installation } from './installation.ts';
 
 export type StartProcess = (env: ExecutionEnv, options: MachineProcessOptions, context: Context) => Promise<MachineProcess>;
 
-/** The CLI's limits: for one guard, and for all guards of a call together. */
+/** The CLI's limits: for one guard, and for everything done to check a call. */
 export type Limits = { readonly guardMs: number; readonly callMs: number };
 export const LIMITS: Limits = { guardMs: 5_000, callMs: 10_000 };
+
+const guardScript = (guard: Guard, at: Installation) => `${guardFolder(at.kit)}/hooks/${guard.id}`;
 
 /** The command line of `guard`, with `env -i`: a program on a machine otherwise gets all variables of Pi Roam's own. */
 export function guardCommand(guard: Guard, at: Installation, session: string): readonly string[] {
@@ -25,25 +29,28 @@ export function guardCommand(guard: Guard, at: Installation, session: string): r
   };
   return [
     '/usr/bin/env', '-i', ...Object.entries(variables).map(([name, value]) => `${name}=${value}`),
-    at.node, ...(guard.required ? ['--require', `${folder}/security-sentinel.cjs`] : []), `${folder}/hooks/${guard.id}`,
+    at.node, ...(guard.required ? ['--require', `${folder}/security-sentinel.cjs`] : []), guardScript(guard, at),
   ];
 }
 
-/** A runner for the guards of one call, all within `limits` from now on. */
+/** A runner for the guards of one call, each within `guardMs` and all within the time `left` for the check. */
 export function guardRunner(
-  { start, env, at, session, limits }: {
+  { start, env, at, session, guardMs, left }: {
     readonly start: StartProcess;
     readonly env: ExecutionEnv;
     readonly at: Installation;
     readonly session: string;
-    readonly limits: Limits;
+    readonly guardMs: number;
+    readonly left: TimeLeft;
   },
   context: Context,
 ): RunScript {
-  const end = performance.now() + limits.callMs;
   return async (guard, input) => {
-    const ms = Math.min(limits.guardMs, end - performance.now());
-    if (ms <= 0) throw new Error(`the guards took longer than ${limits.callMs / 1000} seconds together`);
+    // A script that is empty or cut off says nothing and ends well, which would count as "allowed".
+    if (guard.required && !isWhole(await readFile(guardScript(guard, at), 'utf8'))) throw new Error('its file is not whole');
+    const ms = Math.min(guardMs, left());
+    if (ms <= 0) throw new Error('no time was left for it');
+    context.abortSignal?.throwIfAborted();
     return runProcess((options) => start(env, options, context), guardCommand(guard, at, session), input, ms, context.abortSignal);
   };
 }
@@ -59,7 +66,6 @@ async function runProcess(
   // Nobody may be waiting when it rejects.
   gaveUp.promise.catch(() => {});
   const stopped = () => gaveUp.reject(new Error('the run was stopped'));
-  if (stop?.aborted === true) stopped();
   stop?.addEventListener('abort', stopped, { once: true });
   const timer = setTimeout(() => gaveUp.reject(new Error(`it did not answer within ${(ms / 1000).toFixed(1)} seconds`)), ms);
   let bytes = 0;

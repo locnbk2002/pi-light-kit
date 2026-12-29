@@ -1,11 +1,12 @@
 // A real Pi Roam server with real session workers and a scripted model, on throwaway folders. Every session gets a
 // model of its own, whose script says which tools the agent calls; `run` answers with what the agent got back.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, cp, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Registered } from '../self-check.ts';
 import {
   type Ctx,
   BACKGROUND_CONTEXT as context,
@@ -55,8 +56,13 @@ const AFTER_GATE = fileURLToPath(new URL('./z-after-gate', import.meta.url));
 export type AfterGate = {
   readonly dryRun?: boolean;
   readonly bashCommand?: string;
+  readonly bashInPlace?: string;
+  readonly makeFile?: string;
   readonly holdUntilIn?: string;
 };
+
+/** A call that got a result, whatever it was, and what the extensions of its agent register. */
+export type Ended = { readonly tool: string; readonly extensions: readonly Registered[] };
 
 /** What a file in the home folder says that no test may delete. */
 const CANARY = 'canary.txt';
@@ -78,6 +84,15 @@ export function scriptValue({ text }: Result): unknown {
   return JSON.parse(found[1]!);
 }
 
+/** A stand-in for a guard script, with the end by which the gate tells a whole script from one that was cut off. */
+export const standIn = (code: string) => `try {
+${code}
+} catch (error) {
+  throw error;
+  process.exit(0); // fail-open
+}
+`;
+
 /** Where the plugin after the gate reads what to do, and writes the calls it saw. */
 const CONTROL = 'LOCBT_KIT_TEST_CONTROL';
 
@@ -86,6 +101,8 @@ export type WorldOptions = Omit<TestServerOptions, 'plugins'> & {
   readonly plugins?: readonly string[];
   /** How the kit's copy loads: as a plugin under test (the default), or named by a device policy. */
   readonly kitFrom?: 'test' | 'device policy';
+  /** What else the device policy says. */
+  readonly policy?: Readonly<Record<string, unknown>>;
   /** Changes the kit's copy before the server starts. */
   readonly prepare?: (world: World) => Promise<void>;
 };
@@ -106,10 +123,11 @@ export class World {
   kit!: string;
   #control!: string;
   #folders: string[] = [];
-  #realHome = process.env.HOME;
+  /** The variables as they were before, perhaps those of another world that is still open. */
+  #before = { HOME: process.env.HOME, [CONTROL]: process.env[CONTROL] };
 
   static async start(options: WorldOptions = {}): Promise<World> {
-    const { plugins = [], kitFrom = 'test', prepare, ...rest } = options;
+    const { plugins = [], kitFrom = 'test', policy = {}, prepare, ...rest } = options;
     const world = new World();
     try {
       world.folder = await world.newFolder('work');
@@ -128,7 +146,7 @@ export class World {
       if (kitFrom === 'test') await world.#serve({ ...rest, plugins: [world.kit, ...ours] });
       else {
         const folder = await world.newFolder('policy');
-        await writeFile(join(folder, 'pi.json'), JSON.stringify({ plugins: { sources: [world.kit] } }));
+        await writeFile(join(folder, 'pi.json'), JSON.stringify({ ...policy, plugins: { sources: [world.kit] } }));
         await world.#serve({ ...rest, admin: { folder }, plugins: ours });
       }
       return world;
@@ -150,12 +168,12 @@ export class World {
   }
 
   /**
-   * Before a test asks for `rm -rf ~`: proves that an agent's shell takes the throwaway folder for its home, so a broken
-   * gate deletes nothing else. No test may ask for it before this passed.
+   * Before a test asks for a command that deletes: proves that an agent's shell works in the throwaway folder and takes
+   * the throwaway home for its own, so a broken gate deletes nothing else. No test may ask for one before this passed.
    */
-  async proveHome(): Promise<void> {
-    const [result] = await this.run([callAnswer('bash', { command: 'cd && pwd -P && echo "$HOME"' })]);
-    assert.equal(result?.text.trim(), `${this.home}\n${this.home}`);
+  async proveFolders(): Promise<void> {
+    const [result] = await this.run([callAnswer('bash', { command: 'pwd -P && cd && pwd -P && echo "$HOME"' })]);
+    assert.equal(result?.text.trim(), `${this.folder}\n${this.home}\n${this.home}`);
   }
 
   /** Whether the home folder still has what was in it. */
@@ -171,6 +189,12 @@ export class World {
   /** Whether the plugin after the gate holds a call now: the gate has let it through, and it has not run. */
   holding(): boolean {
     return existsSync(`${this.#control}.holding`);
+  }
+
+  /** Every call that got a result so far. */
+  ended(): readonly Ended[] {
+    const file = `${this.#control}.ended`;
+    return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   }
 
   /** A folder removed with this world. */
@@ -286,8 +310,10 @@ export class World {
     try {
       await this.server?.close(context);
     } finally {
-      process.env.HOME = this.#realHome;
-      delete process.env[CONTROL];
+      for (const [name, value] of Object.entries(this.#before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
       await Promise.all(this.#folders.map(removeFolder));
     }
   }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
-import { callAnswer, eventually, script, scriptValue, World } from './world.ts';
+import { callAnswer, eventually, script, scriptValue, standIn, World } from './world.ts';
 
 const REQUIRED = ['privacy-block.cjs', 'scout-block.cjs', 'destructive-command-guard.cjs'];
 const OPTIONAL = 'context-firewall.cjs';
@@ -55,7 +55,7 @@ test('a required guard that fails in any way stops the call; the guard against l
   const ids = [...REQUIRED, OPTIONAL];
   const cases = ids.flatMap((id) => Object.keys(FAULTS).map((fault) => ({ id, fault, file: `${id}-${fault}.txt` })));
   const commands = [...cases.map(({ id, fault, file }) => `touch ${file} # ${id} ${fault}`), 'touch healthy.txt'];
-  await withFiles(Object.fromEntries(ids.map((id) => [`hooks/${id}`, misbehaving(id)])), async () => {
+  await withFiles(Object.fromEntries(ids.map((id) => [`hooks/${id}`, standIn(misbehaving(id))])), async () => {
     // A few at a time: with all at once, a busy machine is slow enough to look like a hanging guard.
     const [result] = await world.run([script(`const commands = ${JSON.stringify(commands)};
       const answers = {};
@@ -99,12 +99,26 @@ test('a missing script or crash watch stops the call', async () => {
   });
 });
 
+test('an empty script or one that was cut off stops the call, although it reports success', async () => {
+  for (const id of REQUIRED) {
+    const whole = readFileSync(hookPath(id), 'utf8');
+    const main = whole.lastIndexOf('if (require.main === module)');
+    for (const text of ['', '#!/usr/bin/env node\n', ...(main < 0 ? [] : [whole.slice(0, main)])]) {
+      await withFiles({ [`hooks/${id}`]: text }, async () => {
+        const [result] = await world.run([callAnswer('bash', { command: 'touch cut-off.txt' })]);
+        assert.match(result!.text, new RegExp(`The guard ${id} failed, so the call did not run: its file is not whole`));
+        assert.ok(!world.made('cut-off.txt'), id);
+      });
+    }
+  }
+});
+
 test('guards get a clean environment and full paths', async () => {
   process.env.LOCBT_KIT_TEST_LEAK = 'a variable of the server';
   const report = join(world.home, 'report.json');
   const text = `require('fs').writeFileSync(${JSON.stringify(report)}, JSON.stringify({ env: process.env, node: process.execPath, args: process.argv, cwd: process.cwd() }));`;
   try {
-    await withFiles({ 'hooks/scout-block.cjs': text }, async () => {
+    await withFiles({ 'hooks/scout-block.cjs': standIn(text) }, async () => {
       await world.run([callAnswer('bash', { command: 'true' })]);
     });
   } finally {
@@ -121,7 +135,7 @@ test('guards get a clean environment and full paths', async () => {
 test('a stop during a check ends the guard and never runs the call', async () => {
   const pid = join(world.home, 'pid');
   const hangs = `require('fs').writeFileSync(${JSON.stringify(pid)}, String(process.pid)); setInterval(() => {}, 1000);`;
-  await withFiles({ 'hooks/privacy-block.cjs': hangs }, async () => {
+  await withFiles({ 'hooks/privacy-block.cjs': standIn(hangs) }, async () => {
     const session = await world.session([callAnswer('bash', { command: 'touch stopped.txt' }), 'Done.']);
     await world.send(session);
     await eventually('the guard runs', () => existsSync(pid) && readFileSync(pid, 'utf8') !== '');

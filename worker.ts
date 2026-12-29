@@ -7,13 +7,15 @@ import { HarnessPlugins, SessionHarness } from '@earendil-works/pi-roam/v1/worke
 import { noApprovals } from './hosts/roam/guards/approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
+import { runningPi } from './hosts/roam/guards/roam-settings.ts';
+import { thingKind } from './hosts/roam/guards/thing-kind.ts';
 import { kitPlugin } from './plugin.ts';
 
 export default defineFacet((host) => {
   contribute(host, kitPlugin.id('gate'), (self) => {
     const processes = self.registry(MachineProcesses);
     const harness = self.registry(SessionHarness);
-    const { session } = self.registry(WorkerRuntime).value;
+    const { session, dir } = self.registry(WorkerRuntime).value;
     self.contribute(HarnessPlugins, [
       gateExtension({
         name: kitPlugin.id('gate'),
@@ -21,6 +23,8 @@ export default defineFacet((host) => {
         harness: () => harness.value,
         startProcess: (env, options, context) => processes.value.start(env, options, context),
         own: ownInstallation(),
+        piFolders: runningPi(dir, process.env),
+        thingKind: (thing, context) => thingKind(thing, session, context),
         approvals: noApprovals,
       }),
     ]);
