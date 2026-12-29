@@ -25,6 +25,14 @@ test('nothing outside can be changed or deleted, and a new empty home takes the 
   assert.equal(run('touch "$HOME/mine" && ls "$HOME"').stdout, 'mine\n');
 });
 
+test('of the variables only harmless ones come in', { skip }, () => {
+  const env = { ...process.env, LANG: 'C', AWS_SECRET_ACCESS_KEY: 'x', SOME_TOKEN: 'x', XDG_CONFIG_HOME: '/x', SSH_AUTH_SOCK: '/x', NODE_OPTIONS: '--no-warnings' };
+  const names = run('printenv | cut -d= -f1', { env }).stdout.trim().split('\n');
+  const allowed = ['PATH', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'HOME', 'TMPDIR', 'TEST_SANDBOX', 'PWD', 'OLDPWD', 'SHLVL', '_'];
+  assert.deepEqual(names.filter((name) => !allowed.includes(name)), []);
+  assert.ok(names.includes('LANG') && names.includes('PATH'));
+});
+
 test('it passes the result on, has no network and leaves no process', { skip }, () => {
   assert.equal(run('exit 7').status, 7);
   assert.equal(run('ls /sys/class/net >/dev/null; cat /proc/net/route | wc -l').stdout.trim(), '1');
