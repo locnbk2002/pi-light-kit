@@ -10,10 +10,11 @@
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { type Context, obj, type SessionId, str } from '@earendil-works/pi-roam/v1';
-import { chord, defineExtension, type ExecutionEnv, type Extension } from '@earendil-works/pi-roam/v1/worker';
+import { chord, defineExtension, type Extension } from '@earendil-works/pi-roam/v1/worker';
 import { defineTool } from '@earendil-works/pi-roam/v1/worker/harness';
 import { within } from '../guards/deadline.ts';
 import { type Installation, onThisMachine } from '../guards/installation.ts';
+import { OPEN_FOLDERS } from '../guards/rules/command-rules.ts';
 import { WebSearchSettings } from './settings.ts';
 
 const NAMESPACE = 'locbt__kit';
@@ -43,19 +44,37 @@ export const NEXT: Readonly<Record<string, string>> = {
   busy: 'Searches run one after another: wait half a minute, or do something else first.',
   unsupported_version: 'Do not try again, and do not run that check yourself. Tell the person.',
   cancelled: '',
+  program_in_reach: 'Do not try again, and move nothing yourself. Tell the person: Codex and every link to it have to lie outside the folder this session works in, the temporary folders and the plugin folders. A person can name another program as `webSearch.codex` in locbt.kit.json.',
 };
 
 export type SearchHost = Pick<Installation, 'node' | 'kit' | 'home'> & {
   /** The Codex program the owner named; `null`: the first in the usual places. */
   readonly codex: string | null;
+  /** The folders where agents change files without a question. No program from there is started. */
+  readonly open: readonly string[];
   readonly limitSeconds?: number;
 };
 
 type Reply = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly code: string; readonly message: string };
 
 /** Runs one search. Rejects when `stop` is aborted, after the script has ended. */
-export async function runSearch(question: string, { node, kit, home, codex, limitSeconds = LIMIT_SECONDS }: SearchHost, stop?: AbortSignal): Promise<Reply> {
+export async function runSearch(question: string, host: SearchHost, stop?: AbortSignal): Promise<Reply> {
   stop?.throwIfAborted();
+  // Node's own error would name the paths.
+  const output = await outputOf(question, host, stop).catch(() => undefined);
+  stop?.throwIfAborted();
+  if (output === undefined) return { ok: false, code: 'failed', message: 'The search process could not be started.' };
+  try {
+    return JSON.parse(output) as Reply;
+  } catch {
+    return { ok: false, code: 'failed', message: 'The search ended without an answer.' };
+  }
+}
+
+/** What the script writes until it has ended; `undefined` when it did not start. */
+async function outputOf(
+  question: string, { node, kit, home, codex, open, limitSeconds = LIMIT_SECONDS }: SearchHost, stop?: AbortSignal,
+): Promise<string | undefined> {
   const child = spawn(node, [`${kit}/hosts/roam/web-search/run-search.mjs`], {
     cwd: '/',
     env: { HOME: home, PATH: '/usr/bin:/bin', TMPDIR: tmpdir(), LANG: 'C.UTF-8' },
@@ -63,11 +82,16 @@ export async function runSearch(question: string, { node, kit, home, codex, limi
     detached: true,
     stdio: ['pipe', 'pipe', 'ignore'],
   });
+  // First of all: when no more files can be opened there is an error and no `stdout`.
+  const ended = new Promise<boolean>((resolve) => {
+    child.once('error', () => resolve(false));
+    child.once('close', () => resolve(true));
+  });
   const output: Buffer[] = [];
   child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
   // It ended without reading.
   child.stdin.on('error', () => {});
-  child.stdin.write(`${JSON.stringify({ question, codex, home, timeoutSeconds: limitSeconds })}\n`);
+  child.stdin.write(`${JSON.stringify({ question, codex, home, open, timeoutSeconds: limitSeconds })}\n`);
   let kill: NodeJS.Timeout | undefined;
   const end = () => {
     child.stdin.end();
@@ -76,20 +100,11 @@ export async function runSearch(question: string, { node, kit, home, codex, limi
   const late = setTimeout(end, limitSeconds * 1000 + SPARE_MS);
   stop?.addEventListener('abort', end, { once: true });
   try {
-    await new Promise<void>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', () => resolve());
-    });
+    return (await ended) ? Buffer.concat(output).toString('utf8') : undefined;
   } finally {
     clearTimeout(late);
     clearTimeout(kill);
     stop?.removeEventListener('abort', end);
-  }
-  stop?.throwIfAborted();
-  try {
-    return JSON.parse(Buffer.concat(output).toString('utf8')) as Reply;
-  } catch {
-    return { ok: false, code: 'failed', message: 'The search ended without an answer.' };
   }
 }
 
@@ -97,9 +112,11 @@ export async function runSearch(question: string, { node, kit, home, codex, limi
 export const readCodex = (session: string) => (context: Context): Promise<string | null> =>
   chord(async (ctx) => (await ctx.get(WebSearchSettings, { session: session as SessionId })).codex({}, ctx), context);
 
-export function webSearchExtension({ name, readCodex: codexNow, ...host }: Omit<SearchHost, 'codex'> & {
+export function webSearchExtension({ name, readCodex: codexNow, open, ...host }: Omit<SearchHost, 'codex' | 'open'> & {
   /** The extension's name. */
   readonly name: string;
+  /** Those besides the folder an agent works in and the temporary ones. */
+  readonly open: readonly string[];
   readonly readCodex: (context: Context) => Promise<string | null>;
 }): Extension {
   return defineExtension({
@@ -115,9 +132,9 @@ export function webSearchExtension({ name, readCodex: codexNow, ...host }: Omit<
         parameters: obj({ question: str() }),
         structuredOutputSchema: str(),
         execute: async ({ question }, { env }, context) => {
-          if (!isHere(env)) return failed('Agents work only on the machine Pi Roam runs on, and this one works on another or on none.');
+          if (env === undefined || !onThisMachine(env)) return failed('Agents work only on the machine Pi Roam runs on, and this one works on another or on none.');
           const codex = await within(SETTING_MS, context, codexNow, 'web_search: reading the setting');
-          const reply = await runSearch(question, { ...host, codex }, context.abortSignal);
+          const reply = await runSearch(question, { ...host, codex, open: [env.cwd, ...OPEN_FOLDERS, ...open] }, context.abortSignal);
           if (!reply.ok) return failed(`${reply.message} ${NEXT[reply.code] ?? ''}`.trim());
           return { output: [{ type: 'text', text: reply.text }], structuredOutput: reply.text };
         },
@@ -125,7 +142,5 @@ export function webSearchExtension({ name, readCodex: codexNow, ...host }: Omit<
     ],
   });
 }
-
-const isHere = (env: ExecutionEnv | undefined) => env !== undefined && onThisMachine(env);
 
 const failed = (why: string) => ({ output: [{ type: 'text' as const, text: `web_search gave no answer. ${why}` }], isError: true as const });

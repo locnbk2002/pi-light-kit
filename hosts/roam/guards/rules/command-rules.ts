@@ -165,7 +165,10 @@ export const COMMAND_RULES: readonly CommandRule[] = [
 ];
 
 const SEARCHES = "starts the kit's web search with settings of its own, which is for people: agents use the tool locbt__kit__web_search";
-/** The kit's own scripts for people, by their names, however they are started. */
+/**
+ * The kit's own scripts for people, by their names. This catches the direct ways to start them, not a copy, another name
+ * or a script around them, like every rule here that reads a command's text.
+ */
 export const KIT_SCRIPTS: Readonly<Record<string, { readonly why: string; readonly risk?: Risk }>> = {
   'web-search.mjs': { why: SEARCHES },
   'run-search.mjs': { why: SEARCHES },

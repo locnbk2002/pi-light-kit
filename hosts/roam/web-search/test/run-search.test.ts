@@ -2,18 +2,18 @@
 // and two at once.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { eventually, KIT, newFolder } from '../../guards/test/world.ts';
 import { NEXT, runSearch, webSearchExtension } from '../tool.ts';
-import { answers, codexHome, EXIT_CODES, type FakeCodex, fakeCodex, isRunning, SOURCE } from './fake.ts';
+import { answers, codexHome, EXIT_CODES, type FakeCodex, fakeCodex, isRunning, leaveOpenFolders, SOURCE } from './fake.ts';
 
 let root: string;
 let home: string;
 let codex: FakeCodex;
-const temporary = process.env.TMPDIR;
 before(async () => {
+  await leaveOpenFolders();
   root = await newFolder('search');
   home = join(root, 'home');
   await codexHome(home);
@@ -23,14 +23,10 @@ before(async () => {
   process.env.TMPDIR = join(root, 'tmp');
 });
 afterEach(() => assert.deepEqual(readdirSync(join(root, 'tmp')), []));
-after(async () => {
-  if (temporary === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = temporary;
-  await rm(root, { recursive: true, force: true });
-});
+after(() => rm(root, { recursive: true, force: true }));
 
-const search = (question = 'What is the capital of France?', { stop, ...changes }: { readonly stop?: AbortSignal; readonly codex?: string | null; readonly home?: string; readonly limitSeconds?: number } = {}) =>
-  runSearch(question, { node: process.execPath, kit: KIT, home, codex: codex.program, ...changes }, stop);
+const search = (question = 'What is the capital of France?', { stop, ...changes }: { readonly stop?: AbortSignal; readonly codex?: string | null; readonly home?: string; readonly node?: string; readonly open?: readonly string[]; readonly limitSeconds?: number } = {}) =>
+  runSearch(question, { node: process.execPath, kit: KIT, home, codex: codex.program, open: ['/tmp', join(root, 'project')], ...changes }, stop);
 
 test('the answer is marked as content from the web, with its sources, and nothing of this process reaches Codex', async () => {
   const surroundings = { CODEX_HOME: '/evil', NODE_OPTIONS: '--require /evil.cjs', HTTPS_PROXY: 'http://evil:1', OPENAI_API_KEY: 'x' };
@@ -56,7 +52,7 @@ test('without a setting the program comes from the usual places in the home fold
 });
 
 test('each failure of the script says what happened, and the tool what to do next', async () => {
-  assert.deepEqual(Object.keys(NEXT).sort(), Object.keys(EXIT_CODES).sort());
+  assert.deepEqual(Object.keys(NEXT).sort(), [...Object.keys(EXIT_CODES), 'program_in_reach'].sort());
   const failure = async (...call: Parameters<typeof search>) => {
     const reply = await search(...call);
     assert.ok(!reply.ok, JSON.stringify(reply));
@@ -121,7 +117,7 @@ test('a script that does not end after a Stop is killed', async () => {
   await mkdir(join(kit, 'hosts/roam/web-search'), { recursive: true });
   await writeFile(join(kit, 'hosts/roam/web-search/run-search.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(join(kit, 'pid'))}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
   const stop = new AbortController();
-  const stopped = assert.rejects(runSearch('q', { node: process.execPath, kit, home, codex: null }, stop.signal), /stop/);
+  const stopped = assert.rejects(runSearch('q', { node: process.execPath, kit, home, codex: null, open: [] }, stop.signal), /stop/);
   await eventually('it runs', () => existsSync(join(kit, 'pid')) && readFileSync(join(kit, 'pid'), 'utf8') !== '');
   stop.abort(new Error('stop'));
   await stopped;
@@ -129,7 +125,7 @@ test('a script that does not end after a Stop is killed', async () => {
 });
 
 test('an agent that works on another machine, or on none, searches nothing', async () => {
-  const extension = webSearchExtension({ name: 'x', node: process.execPath, kit: KIT, home, readCodex: async () => codex.program });
+  const extension = webSearchExtension({ name: 'x', node: process.execPath, kit: KIT, home, open: [], readCodex: async () => codex.program });
   const { execute } = (extension as unknown as { readonly tools: readonly [{ readonly execute: (...call: unknown[]) => Promise<unknown> }] }).tools[0];
   const before = codex.calls().length;
   for (const env of [undefined, { id: 'pi-env:other' }]) {
@@ -137,4 +133,70 @@ test('an agent that works on another machine, or on none, searches nothing', asy
     assert.match(JSON.stringify(result), /only on the machine Pi Roam runs on.*"isError":true/);
   }
   assert.equal(codex.calls().length, before);
+});
+
+test('no program runs that agents could change without a question, whichever link leads to it', async () => {
+  const project = join(root, 'project');
+  const inside = await fakeCodex(join(project, 'bin'));
+  const outside = join(root, 'links');
+  await mkdir(outside);
+  const refused = async (what: string, changes: Parameters<typeof search>[1]) => {
+    const reply = await search('q', changes);
+    assert.equal(reply.ok ? '' : reply.code, 'program_in_reach', what);
+    assert.match(reply.ok ? '' : reply.message, /where agents change files without asking\.$/);
+  };
+  await refused('in the project', { codex: inside.program });
+  await symlink(inside.program, join(outside, 'codex'));
+  await refused('a link into the project', { codex: join(outside, 'codex') });
+  // The program lies outside, but a link in the project says so.
+  await symlink(dirname(codex.program), join(project, 'elsewhere'));
+  await symlink(join(project, 'elsewhere'), join(outside, 'folder'));
+  await refused('a way through the project', { codex: join(outside, 'folder/codex') });
+  const temporary = await mkdtemp('/tmp/web-search-');
+  try {
+    await refused('in the temporary folder', { codex: (await fakeCodex(join(temporary, 'bin'))).program });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+  await symlink(project, join(outside, 'project'));
+  await refused('a working folder that is a link', { codex: inside.program, open: [join(outside, 'project')] });
+  const other = join(root, 'linked-home');
+  const usualPlace = await codexHome(other);
+  await mkdir(usualPlace, { recursive: true });
+  await symlink(inside.program, join(usualPlace, 'codex'));
+  await refused('a link in a usual place', { codex: null, home: other });
+  assert.equal(inside.calls().length, 0);
+  // A folder beside it whose name only starts the same is none of them.
+  assert.ok((await search('q', { open: [dirname(codex.program).slice(0, -1)] })).ok);
+});
+
+test("behind npm's launcher the package's own program counts, with the links to it", async () => {
+  const target = `${process.platform}-${process.arch}`;
+  const triple = { 'linux-x64': 'x86_64-unknown-linux-musl', 'linux-arm64': 'aarch64-unknown-linux-musl' }[target];
+  assert.ok(triple, target);
+  const modules = join(root, 'npm/node_modules/@openai');
+  await mkdir(join(modules, 'codex/bin'), { recursive: true });
+  await writeFile(join(modules, 'codex/bin/codex.js'), '');
+  const store = join(root, 'store');
+  const real = await fakeCodex(join(store, 'vendor', triple, 'bin'));
+  await writeFile(join(store, 'package.json'), '{}');
+  // The link to the package goes through the project.
+  await mkdir(join(root, 'project'), { recursive: true });
+  await symlink(store, join(root, 'project/package'));
+  await symlink(join(root, 'project/package'), join(modules, `codex-${target}`));
+  const launcher = { codex: join(modules, 'codex/bin/codex.js') };
+  const reply = await search('q', launcher);
+  assert.equal(reply.ok ? '' : reply.code, 'program_in_reach');
+  assert.equal(real.calls().length, 0);
+  assert.ok((await search('q', { ...launcher, open: [] })).ok);
+  assert.equal(real.searches().length, 1);
+});
+
+test('a process that does not start is told without a path, and a Stop stays a Stop', async () => {
+  const node = join(root, 'gone/node');
+  assert.deepEqual(await search('q', { node }), { ok: false, code: 'failed', message: 'The search process could not be started.' });
+  const stop = new AbortController();
+  const stopped = assert.rejects(search('q', { node, stop: stop.signal }), /the person said stop/);
+  stop.abort(new Error('the person said stop'));
+  await stopped;
 });

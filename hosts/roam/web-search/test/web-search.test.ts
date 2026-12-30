@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { inspect } from 'node:util';
 import { ServerCommands } from '@earendil-works/pi-roam/v1/server';
 import { callAnswer, context, eventually, KIT, script, scriptValue, World } from '../../guards/test/world.ts';
 import type { JsonValue } from '@earendil-works/pi-roam/v1';
-import { answers, codexHome, type FakeCodex, fakeCodex, isRunning } from './fake.ts';
+import { answers, codexHome, type FakeCodex, fakeCodex, isRunning, leaveOpenFolders } from './fake.ts';
 
 const TOOL = 'locbt__kit__web_search';
 const searches = (args: object) => script(`return await tools.${TOOL}(${JSON.stringify(args)})`);
@@ -21,6 +21,7 @@ let usual: FakeCodex;
 /** The owner's file with the setting. */
 let settings: string;
 before(async () => {
+  await leaveOpenFolders();
   world = await World.start();
   await world.proveFolders();
   usual = await fakeCodex(await codexHome(world.home));
@@ -89,7 +90,7 @@ test("the owner's file names the program, a wrong one changes nothing, and an ag
     ] satisfies [string, Record<string, JsonValue>][]) {
       const [result] = await world.run([callAnswer(tool, args)]);
       assert.match(result!.text, /needs a person's approval/, tool);
-      assert.match(result!.text, tool === 'bash' ? /it writes to \S+\/data\./ : /Pi Roam's settings, plugins or data/, tool);
+      assert.match(result!.text, tool === 'bash' ? /it writes to \S+\/data\b/ : /Pi Roam's settings, plugins or data/, tool);
     }
     await writeFile(settings, JSON.stringify({ webSearch: { codex: named.program } }));
     await eventually('the named program is used', async () => (await searched()).includes('From the named program.'));
@@ -103,6 +104,30 @@ test("the owner's file names the program, a wrong one changes nothing, and an ag
     await rm(settings, { force: true });
   }
   await eventually('the usual program is used again', async () => (await searched()).includes('Paris.'));
+});
+
+test('a program that an agent could change by an ordinary edit is not started', async () => {
+  const inside = await fakeCodex(join(world.folder, 'tools'), answers('From the project.'));
+  const refused = (text: string) => /web_search gave no answer\. The Codex program .* lies in .*, where agents change files without asking\./.test(text) && text.includes('Tell the person');
+  // A link in a usual place that leads into the project.
+  await rename(usual.program, `${usual.program}-away`);
+  try {
+    await symlink(inside.program, usual.program);
+    const text = await searched();
+    assert.ok(refused(text), text);
+  } finally {
+    await rm(usual.program, { force: true });
+    await rename(`${usual.program}-away`, usual.program);
+  }
+  assert.match(await searched(), /Paris\./);
+  try {
+    await writeFile(settings, JSON.stringify({ webSearch: { codex: inside.program } }));
+    await eventually('the program in the project is refused', async () => refused(await searched()));
+  } finally {
+    await rm(settings, { force: true });
+  }
+  await eventually('the usual program is used again', async () => (await searched()).includes('Paris.'));
+  assert.equal(inside.calls().length, 0);
 });
 
 test('while every call is refused nothing is searched', async () => {

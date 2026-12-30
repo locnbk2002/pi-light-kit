@@ -191,7 +191,9 @@ runs as, with that user's ChatGPT sign-in and limit. Codex can only search then:
 - A Stop ends the search and Codex. When the session's worker dies, its search ends too and is not repeated by itself: the
   agent reads that the call was interrupted and decides whether to ask again. The search that was cut off may have counted
   towards the limit.
-- When an agent starts `web-search.mjs` with `bash`, a person is asked, and for `vet-codex.mjs` only the owner.
+- When an agent starts `web-search.mjs` with `bash`, a person is asked, and for `vet-codex.mjs` only the owner. Like every
+  rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script, another name for it,
+  or a script around it.
 - There is no tool that opens an address.
 
 **Signing in.** On that machine and as that user, run `codex login` once and choose ChatGPT. The sign-in has to be in
@@ -209,6 +211,12 @@ an administrator, in the folder of the device policy, which counts first:
 It has to be the program itself or npm's `codex`, not a launcher of a version manager. The change counts from the next
 search. `pi-roam config check` says what is wrong with the file. An agent that wants to change it has to ask the owner. A
 project cannot set it.
+
+Before every search the kit looks where the program lies, with links followed. If it, or a link on the way to it, lies in
+the folder the agent works in, in `/tmp` or in Pi Roam's plugin folders, the tool does not start it and says so: agents
+change files there without a question. Changing files anywhere else asks a person already. So an agent that works in your
+whole home folder cannot search with a Codex installed there. The kit keeps no fingerprint of the program, and it does not
+know the working folders of other sessions: keep Codex out of every folder agents work in.
 
 **A new version of Codex** is not used before somebody checked it, because an option that keeps it from acting could have
 lost its effect. The tool then says so. Run `node scripts/web-search/vet-codex.mjs` in the kit's folder, with

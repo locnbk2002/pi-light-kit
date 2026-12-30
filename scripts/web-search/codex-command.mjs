@@ -72,6 +72,37 @@ export function pinProgram(chosen) {
   }
 }
 
+/** Where `chosen` leads: each link on the way, by the real folder it lies in, and at last the real file. */
+function linksTo(chosen) {
+  const places = [];
+  let at = '/';
+  const parts = path.resolve(chosen).split('/').filter(Boolean);
+  while (parts.length > 0) {
+    const next = path.join(at, parts.shift());
+    if (!fs.lstatSync(next).isSymbolicLink()) {
+      at = next;
+      continue;
+    }
+    if (places.push(next) > 40) throw new Error('too many links');
+    const target = fs.readlinkSync(next);
+    if (target.startsWith('/')) at = '/';
+    parts.unshift(...target.split('/').filter(Boolean));
+  }
+  return [...places, at];
+}
+
+/** Every place that decides which program `chosen` starts: links, npm's launcher, the links to its package, the program. */
+export function placesBehind(chosen) {
+  const places = linksTo(chosen);
+  const launcher = places.at(-1);
+  if (path.basename(launcher) !== 'codex.js') return places;
+  const target = `${process.platform}-${process.arch}`;
+  const name = `@openai/codex-${target}`;
+  const from = createRequire(launcher).resolve.paths(name).map((folder) => path.join(folder, name))
+    .find((folder) => fs.existsSync(path.join(folder, 'package.json'))) ?? path.join(path.dirname(launcher), '..');
+  return [...places, ...linksTo(path.join(from, 'vendor', NPM_TARGETS[target], 'bin', 'codex'))];
+}
+
 /** The usual install places. PATH is not used: it differs between shells, services and agents. */
 export function knownCodexPaths(home) {
   return [

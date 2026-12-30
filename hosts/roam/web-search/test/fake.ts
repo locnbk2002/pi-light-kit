@@ -1,5 +1,6 @@
 // The stand-in for Codex that the script's own tests use, as the tests here need it. No search ever leaves the machine.
-import { mkdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 
 type Call = { readonly kind: string; readonly args: readonly string[]; readonly input: string; readonly env: Readonly<Record<string, string>> };
@@ -22,6 +23,15 @@ export const { EXIT_CODES } = (await script('search.mjs')) as { readonly EXIT_CO
 
 export const SOURCE = 'https://example.com/france';
 export const answers = (text: string): Behaviour => ({ events: answer({ found: true, answer: text, sources: [{ title: 'France', url: SOURCE }] }) });
+
+/**
+ * Puts all temporary files of this test process below a new folder outside `/tmp`, where agents write without a question
+ * and no Codex may therefore lie. In the sandbox `/run` is empty, its own, and gone at the end.
+ */
+export async function leaveOpenFolders(): Promise<void> {
+  assert.equal(process.env.TEST_SANDBOX, '1', 'these tests run only in scripts/test-sandbox.sh');
+  process.env.TMPDIR = await mkdtemp('/run/web-search-');
+}
 
 /** Puts a stand-in into `folder`, which is made. */
 export async function fakeCodex(folder: string, behaviour: Behaviour = answers('Paris.')): Promise<FakeCodex> {

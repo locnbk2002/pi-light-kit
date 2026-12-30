@@ -11,7 +11,7 @@ import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
 import { readPluginList, readServerStart } from './hosts/roam/guards/plugin-code.ts';
-import { runningPi } from './hosts/roam/guards/roam-settings.ts';
+import { pluginFolders, runningPi } from './hosts/roam/guards/roam-settings.ts';
 import { readCodex, webSearchExtension } from './hosts/roam/web-search/tool.ts';
 import { kitPlugin } from './plugin.ts';
 
@@ -25,6 +25,8 @@ export default defineFacet((host) => {
       if (harness.value !== undefined) await withdrawUnrecorded(session, harness.value, ctx, ended);
     };
     const own = ownInstallation();
+    const home = homedir();
+    const piFolders = runningPi(dir, process.env);
     self.contribute(HarnessPlugins, [
       gateExtension({
         name: kitPlugin.id('gate'),
@@ -32,14 +34,21 @@ export default defineFacet((host) => {
         harness: () => harness.value,
         startProcess: (env, options, context) => processes.value.start(env, options, context),
         own,
-        piFolders: runningPi(dir, process.env),
+        piFolders,
         identify: (id, context) => identify(id, session, context),
         plugins: readPluginList(session),
         serverStart: readServerStart(session),
         refusal: (context) => refusal(session, context),
         approvals: askPeople(session, leftovers),
       }),
-      webSearchExtension({ name: kitPlugin.id('web-search'), node: own.node, kit: own.kit, home: homedir(), readCodex: readCodex(session) }),
+      webSearchExtension({
+        name: kitPlugin.id('web-search'),
+        node: own.node,
+        kit: own.kit,
+        home,
+        open: pluginFolders({ home, pi: piFolders }),
+        readCodex: readCodex(session),
+      }),
     ]);
   });
 });
