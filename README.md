@@ -44,7 +44,8 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
   `read` does not need that list. But every call, `read` too, asks the server whether calls are switched off, and does not
   run without an answer.
 - When a guard is missing, broken or too slow, the call does not run. Only the guard against very large output lets a
-  call through then, as in the Pi CLI.
+  call through then, as in the Pi CLI. A `package.json` that is broken, for example during a merge, keeps no guard from
+  starting.
 
 These rules prevent accidents. They are not a sandbox: a script that builds its command or a path at run time can pass
 them. The file a path leads to is looked up once more right before `read`, `write` and `edit` run, but in the instant

@@ -25,8 +25,17 @@ export const LIMITS: Limits = { guardMs: 5_000, callMs: 10_000, answerMs: 5_000,
 
 const guardScript = (guard: Guard, at: Installation) => `${guardFolder(at.kit)}/hooks/${guard.id}`;
 
+/**
+ * Starts a program in another folder. The folder and the program are its arguments, never part of this text.
+ *
+ * With `--require`, Node reads the package.json of the folder it starts in and gives up when that file is broken, for
+ * example during a merge. A process of Pi Roam always starts in the folder of the call, so a required guard first goes
+ * to the kit's folder, and its preload (security-sentinel.cjs) goes back.
+ */
+const IN_FOLDER = 'cd -- "$1" || exit 70; shift; exec "$@"';
+
 /** The command line of `guard`, with `env -i`: a program on a machine otherwise gets all variables of Pi Roam's own. */
-export function guardCommand(guard: Guard, at: Installation, session: string): readonly string[] {
+export function guardCommand(guard: Guard, at: Installation, session: string, cwd: string): readonly string[] {
   const folder = guardFolder(at.kit);
   const variables = {
     HOME: at.home,
@@ -34,9 +43,15 @@ export function guardCommand(guard: Guard, at: Installation, session: string): r
     LANG: 'C.UTF-8',
     PI_SESSION_ID: session,
   };
+  const clean = (more: Readonly<Record<string, string>> = {}) =>
+    ['/usr/bin/env', '-i', ...Object.entries({ ...variables, ...more }).map(([name, value]) => `${name}=${value}`)];
+  if (!guard.required) return [...clean(), at.node, guardScript(guard, at)];
+  // Without it, the preload would leave the guard in the kit's folder.
+  if (!cwd.startsWith('/')) throw new Error('the working folder is not a full path');
   return [
-    '/usr/bin/env', '-i', ...Object.entries(variables).map(([name, value]) => `${name}=${value}`),
-    at.node, ...(guard.required ? ['--require', `${folder}/security-sentinel.cjs`] : []), guardScript(guard, at),
+    // The inner `env` also drops what the shell sets itself.
+    '/usr/bin/env', '-i', '/bin/sh', '-c', IN_FOLDER, 'sh', folder,
+    ...clean({ PI_KIT_HOOK_CWD: cwd }), at.node, '--require', `${folder}/security-sentinel.cjs`, guardScript(guard, at),
   ];
 }
 
@@ -58,7 +73,7 @@ export function guardRunner(
     const ms = Math.min(guardMs, left());
     if (ms <= 0) throw new Error('no time was left for it');
     context.abortSignal?.throwIfAborted();
-    return runProcess((options) => start(env, options, context), guardCommand(guard, at, session), input, ms, context.abortSignal);
+    return runProcess((options) => start(env, options, context), guardCommand(guard, at, session, env.cwd), input, ms, context.abortSignal);
   };
 }
 

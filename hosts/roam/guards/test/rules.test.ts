@@ -553,9 +553,15 @@ test('a required guard script that is empty or cut off anywhere is not taken for
 
 test('every program of a guard is named by its full path', () => {
   for (const guard of GUARDS.bash) {
-    const [env, flag, ...rest] = guardCommand(guard, { node: '/app/node', kit: '/opt/kit', version: '0', requires: [], home: '/home/u' }, 's');
-    assert.deepEqual([env, flag], ['/usr/bin/env', '-i']);
-    const [node, ...args] = rest.filter((part) => !/^[A-Z_]+=/.test(part) && part !== '--require');
+    const folder = '/work/$(touch x) "a\' b';
+    const whole = guardCommand(guard, { node: '/app/node', kit: '/opt/kit', version: '0', requires: [], home: '/home/u' }, 's', folder);
+    const start = whole.lastIndexOf('/usr/bin/env');
+    // The folder of the call is in no text a shell reads.
+    const launcher = ['/usr/bin/env', '-i', '/bin/sh', '-c', 'cd -- "$1" || exit 70; shift; exec "$@"', 'sh', '/opt/kit/extensions/kit-runtime'];
+    assert.deepEqual(whole.slice(0, start), guard.required ? launcher : []);
+    assert.equal(whole.includes(`PI_KIT_HOOK_CWD=${folder}`), guard.required);
+    assert.equal(whole[start + 1], '-i');
+    const [node, ...args] = whole.slice(start + 2).filter((part) => !/^[A-Z_]+=/.test(part) && part !== '--require');
     assert.equal(node, '/app/node');
     for (const arg of args) assert.match(arg, /^\/opt\/kit\/extensions\/kit-runtime\//);
   }
@@ -573,11 +579,11 @@ const startHere: StartProcess = async (_env, { argv, onStdout, onStderr }) => {
   return { write: (data) => void child.stdin.write(data), closeStdin: () => child.stdin.end(), close: () => void child.kill('SIGKILL'), exited };
 };
 
-const checkWith = (start: StartProcess, node: string, { guardMs, callMs } = { guardMs: 5_000, callMs: 10_000 }, signal?: AbortSignal) => {
+const checkWith = (start: StartProcess, node: string, { guardMs, callMs } = { guardMs: 5_000, callMs: 10_000 }, signal?: AbortSignal, cwd = home) => {
   const at = signal === undefined ? context : withAbortSignal(signal, context);
   const end = performance.now() + callMs;
   const left = () => end - performance.now();
-  return runGuards(call, guardRunner({ start, env: new NodeExecutionEnv({ cwd: home }), at: { node, kit: KIT, version: '0', requires: [], home }, session: 's', guardMs, left }, at));
+  return runGuards(call, guardRunner({ start, env: new NodeExecutionEnv({ cwd }), at: { node, kit: KIT, version: '0', requires: [], home }, session: 's', guardMs, left }, at));
 };
 
 test('without Node, or on a machine that starts nothing, the call is blocked', async () => {
@@ -588,6 +594,15 @@ test('without Node, or on a machine that starts nothing, the call is blocked', a
   assert.match(refuses.reason, /the machine is gone/);
   const lost = await checkWith(async (...args) => ({ ...(await startHere(...args)), exited: Promise.reject(new Error('connection lost')) }), process.execPath);
   assert.match(lost.reason, /connection lost/);
+});
+
+test('a guard whose working folder is gone or is no full path blocks the call, wherever its process starts', async () => {
+  const gone = await checkWith(startHere, process.execPath, undefined, undefined, join(home, 'gone'));
+  assert.deepEqual([gone.verdict, gone.reason], ['block', 'The guard privacy-block.cjs failed, so the call did not run: it ended with exit code 1']);
+  const [privacy] = GUARDS.bash;
+  for (const cwd of ['', '.', 'work']) {
+    assert.throws(() => guardCommand(privacy!, { node: '/app/node', kit: KIT, version: '0', requires: [], home }, 's', cwd), /not a full path/);
+  }
 });
 
 test('one guard and all guards together have a time limit, also while a process only starts', async () => {

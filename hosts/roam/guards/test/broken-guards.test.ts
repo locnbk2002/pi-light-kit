@@ -2,7 +2,7 @@
 // when the guard is the one that may fail. The files the commands make decide, not the answers.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { callAnswer, eventually, script, scriptValue, standIn, World } from './world.ts';
@@ -130,6 +130,54 @@ test('guards get a clean environment and full paths', async () => {
   assert.equal(node, process.execPath);
   assert.equal(args[1], hookPath('scout-block.cjs'));
   assert.equal(cwd, world.folder);
+});
+
+const CONFLICT = '{\n<<<<<<< ours\n  "name": "a"\n=======\n  "name": "b"\n>>>>>>> theirs\n}\n';
+
+test('a broken package.json in the project stops no call but those the guards refuse otherwise', async () => {
+  const file = join(world.folder, 'package.json');
+  await writeFile(file, CONFLICT);
+  await mkdir(join(world.folder, 'coverage'));
+  await writeFile(join(world.folder, 'coverage/index.html'), '');
+  try {
+    const [ran, refused, repaired] = await world.run([
+      callAnswer('bash', { command: 'touch during-a-merge.txt' }),
+      callAnswer('read', { path: 'coverage/index.html' }),
+      callAnswer('write', { path: 'package.json', content: '{}' }),
+    ]);
+    assert.equal(ran!.isError, false, ran!.text);
+    assert.ok(world.made('during-a-merge.txt'));
+    assert.match(refused!.text, /coverage/);
+    assert.equal(refused!.isError, true);
+    assert.doesNotMatch(refused!.text, /failed, so the call did not run/);
+    assert.equal(repaired!.isError, false, repaired!.text);
+    assert.equal(readFileSync(file, 'utf8'), '{}');
+  } finally {
+    await Promise.all(['package.json', 'coverage'].map((name) => rm(join(world.folder, name), { recursive: true, force: true })));
+  }
+});
+
+test('a guard judges from the folder a link leads to, and a call whose folder is gone does not run', async () => {
+  const outside = await world.newFolder('linked');
+  await Promise.all([writeFile(join(outside, 'package.json'), CONFLICT), mkdir(join(world.folder, 'gone'))]);
+  await symlink(outside, join(world.folder, 'link'));
+  const report = join(world.home, 'folder.txt');
+  await withFiles({ 'hooks/scout-block.cjs': standIn(`require('fs').writeFileSync(${JSON.stringify(report)}, process.cwd());`) }, async () => {
+    const linked = await world.session([callAnswer('bash', { command: 'touch through-the-link.txt' }), 'Done.']);
+    await world.move(linked, join(world.folder, 'link'));
+    await world.send(linked);
+    const [ran] = await world.finished(linked);
+    assert.equal(ran!.isError, false, ran!.text);
+    assert.ok(existsSync(join(outside, 'through-the-link.txt')));
+    assert.equal(readFileSync(report, 'utf8'), outside);
+  });
+  const lost = await world.session([callAnswer('bash', { command: `touch ${join(world.folder, 'from-nowhere.txt')}` }), 'Done.']);
+  await world.move(lost, join(world.folder, 'gone'));
+  await rm(join(world.folder, 'gone'), { recursive: true });
+  await world.send(lost);
+  const [blocked] = await world.finished(lost);
+  assert.equal(blocked!.isError, true);
+  assert.ok(!world.made('from-nowhere.txt'), blocked!.text);
 });
 
 test('a stop during a check ends the guard and never runs the call', async () => {
