@@ -139,7 +139,7 @@ const FOLDER_OPTIONS: Readonly<Record<string, readonly string[]>> = {
 /** Variables that name a program, a library or a script that something else then runs. */
 const RUNS_ANOTHER = /^(?:GIT_(?:SSH|SSH_COMMAND|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|CONFIG\w*)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|SHELLOPTS|PS4|EDITOR|VISUAL|PAGER|MANPAGER|GH_PAGER|SSH_ASKPASS|SUDO_ASKPASS|BROWSER|PYTHONSTARTUP|PERL5OPT|RUBYOPT|JAVA_TOOL_OPTIONS|npm_config_script_shell)$/i;
 /** Variables that make a package manager install for the whole machine, or elsewhere than its options say. */
-const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|break_system_packages))$/i;
+const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location|local_prefix|userconfig|globalconfig)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|config_file|break_system_packages))$/i;
 /** Values of those that run nothing of their own. */
 const RUNS_NOTHING = /^(?:|true|false|:|cat|none)$/;
 
@@ -164,6 +164,8 @@ class Check {
   /** The folders before and after every change so far, which `cd -` and `popd` may lead back to. */
   readonly #visited = new Set<string>();
   #commands = 0;
+  /** Every value the text gives a variable, by its name. */
+  readonly #given = new Map<string, readonly string[]>();
   /** The text sets HOME, so `cd` alone goes elsewhere. */
   #homeMoved = false;
 
@@ -314,6 +316,7 @@ class Check {
     for (const { text } of words) {
       const [, name, value = ''] = /^([A-Za-z_]\w*)\+?=([\s\S]*)$/.exec(text) ?? [];
       if (name === undefined) continue;
+      this.#given.set(name, [...(this.#given.get(name) ?? []), value]);
       const runs = RUNS_ANOTHER.test(name) ? !RUNS_NOTHING.test(value)
         : name === 'NODE_OPTIONS' && (value.includes(COMPUTED) || /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(value));
       if (runs) this.#ask(`sets ${name}, which can run another program`, 'unknown');
@@ -379,7 +382,7 @@ class Check {
     this.#rules(words, name);
     if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1), from);
     if (/^python[\d.]*$/.test(name)) this.#pythonModule(program, words, from);
-    if (name === 'uv') this.#uvPip(words, from);
+    if (name === 'uv') this.#uv(words, input, works);
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
@@ -607,7 +610,7 @@ class Check {
       const rest = words.slice(index + 1);
       if (module.text === 'pip') return this.#pip(program, rest, from);
       this.#rules([module, ...rest], module.text);
-      if (module.text === 'uv') this.#uvPip([module, ...rest], from);
+      if (module.text === 'uv') this.#uv([module, ...rest], NO_INPUT, from);
       return;
     }
   }
@@ -627,16 +630,41 @@ class Check {
     this.locals.push(...(locals ?? []));
   }
 
-  /** `uv pip` by itself uses only a virtual environment. Its options can lead it elsewhere. */
-  #uvPip(words: readonly Word[], from: Places): void {
-    const at = follow(words, 1, ['pip'], ['--directory', '--project', '--config-file', '--cache-dir', '--color']);
-    if (typeof at !== 'number') return;
-    const { folders, elsewhere, python } = installFolders(words.slice(at));
-    const environment = python?.replace(/\/(?:bin|Scripts)\/python[\d.]*$/, '');
+  /**
+   * `uv add` and `uv sync` install into the environment of the project they stand in, unless a variable or an option
+   * names another. `works`: the folder `uv` works in.
+   */
+  #uv(words: readonly Word[], { assignments }: Input, works: Places): void {
+    const says = (command: string) => follow(words, 1, [command], ['--directory', '--project', '--config-file', '--cache-dir', '--color']);
+    const pip = says('pip');
+    if (typeof pip === 'number') return this.#uvPip(words.slice(pip), assignments, works);
+    const installs = ['add', 'remove', 'sync'].some((command) => typeof says(command) === 'number');
+    if (!installs && typeof says('run') !== 'number') return;
+    const environments = [...(this.#given.get('UV_PROJECT_ENVIRONMENT') ?? [])];
+    if (words.some(({ text }) => text === '--active')) environments.push(valueOf('VIRTUAL_ENV', assignments) ?? '');
+    const projects = installs ? ['.', ...words.flatMap(({ text }, index) => (text === '--project' ? [words[index + 1]?.text ?? ''] : /^--project=/.test(text) ? [text.slice(10)] : []))] : [];
+    const places = [this.#locals(environments, true, works), this.#locals(projects, false, works)];
+    if (places.includes(undefined)) this.#ask('installs programs outside this project (uv)', 'machine');
+    this.locals.push(...places.flatMap((each) => each ?? []));
+  }
+
+  /**
+   * `uv pip` uses the environment that is switched on, wherever that is, before one in the working folder. So only what
+   * the command itself names shows that it stays in this project: `--python`, `--target`, or `VIRTUAL_ENV` before it.
+   */
+  #uvPip(words: readonly Word[], assignments: readonly Word[], from: Places): void {
+    const { folders, elsewhere, python } = installFolders(words);
+    const switchedOn = valueOf('VIRTUAL_ENV', assignments);
+    const environment = python === undefined ? switchedOn : /^\.|\//.test(python) ? python.replace(/\/(?:bin|Scripts)\/python[\d.]*$/, '') : undefined;
+    const changes = words.some(({ text }) => /^(?:install|sync|uninstall)$/.test(text));
     // A version or a name alone is searched for on the whole machine.
-    const used = environment === undefined ? [] : /^\.|\//.test(python!) ? this.#locals([environment], true, from) : undefined;
+    const used = environment !== undefined ? this.#locals([environment], true, from) : python !== undefined || (changes && folders.length === 0) ? undefined : [];
     const into = this.#locals(folders, false, from);
-    if (elsewhere || used === undefined || into === undefined) this.#ask('installs programs outside this project (uv pip)', 'machine');
+    if (elsewhere || used === undefined || into === undefined) {
+      this.#ask(environment === undefined && python === undefined && !elsewhere && into !== undefined
+        ? 'installs programs where nobody can tell, because it names no environment of this project, such as `--python .venv/bin/python` (uv pip)'
+        : 'installs programs outside this project (uv pip)', 'machine');
+    }
     this.locals.push(...(used ?? []), ...(into ?? []));
   }
 
@@ -719,6 +747,10 @@ function inFull(text: string, from: Places): readonly string[] {
   if (posix.isAbsolute(text)) return [text];
   return [...from].filter((folder) => folder !== MORE).map((folder) => joined(folder, text));
 }
+
+/** What the last of `assignments` gives the variable `name`. */
+const valueOf = (name: string, assignments: readonly Word[]): string | undefined =>
+  assignments.findLast(({ text }) => text.startsWith(`${name}=`))?.text.slice(name.length + 1);
 
 type Installs = { readonly folders: readonly string[]; readonly elsewhere: boolean; readonly python: string | undefined };
 /** Where the options of `pip` say that it installs; `elsewhere`: also, or perhaps, for the whole machine or its user. */

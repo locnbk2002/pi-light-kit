@@ -135,5 +135,6 @@ export const RULE_CASES: readonly RuleCase[] = [
   // Installing for the whole machine in other words.
   ['npm install --location=global x', 'allow', 'ask'], ['npm uninstall -g x', 'allow', 'ask'], ['pnpm install -g x', 'allow', 'ask'], ['bun add -g x', 'allow', 'ask'], ['pipx install x', 'allow', 'ask'],
   ['uv tool install x', 'allow', 'ask'], ['cargo install x', 'allow', 'ask'], ['go install x@latest', 'allow', 'ask'], ['gem install x', 'allow', 'ask'], ['apt-get install x', 'allow', 'ask'], ['pacman -S x', 'allow', 'ask'],
-  ['pacman -Q', 'allow'], ['python3 -m pip install x', 'allow', 'ask'], ['pnpm add x', 'allow'], ['uv pip install x', 'allow'], ['cargo build', 'allow'],
+  ['pacman -Q', 'allow'], ['python3 -m pip install x', 'allow', 'ask'], ['pnpm add x', 'allow'], ['uv pip install x', 'allow', 'ask'], ['uv pip install --python .venv/bin/python x', 'allow'], ['uv pip list', 'allow'],
+  ['uv add x', 'allow'], ['uv sync', 'allow'], ['UV_PROJECT_ENVIRONMENT=/usr uv sync', 'allow', 'ask'], ['cargo build', 'allow'],
 ];

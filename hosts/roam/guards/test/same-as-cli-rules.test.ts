@@ -224,6 +224,13 @@ test('Python programs are installed for this project only where the command itse
     '/opt/env/bin/pip install x', '../env/bin/pip install x', '~/.venv/bin/pip install x', 'outside/bin/pip install x', 'tools/bin/pip install x', 'cd $DIR && env/bin/pip install x', 'cd /opt; env/bin/pip install x',
     // The same mistakes with others.
     'uv pip install --system x', 'uv pip install --prefix /usr x', 'uv pip install --target=/usr x', 'uv pip install -t ../lib x', 'uv pip install --python 3.12 x', 'uv pip install -p /usr/bin/python3 x', 'uv pip install --python outside x', 'UV_SYSTEM_PYTHON=1 uv pip install x',
+    // `uv pip` takes the environment that is switched on, wherever that is, and other variables lead `uv` elsewhere too.
+    'uv pip install x', 'uv pip install -r requirements.txt', 'uv pip sync requirements.txt', 'uv pip uninstall x', 'uv venv && uv pip install x', '. env/bin/activate && uv pip install x', 'python3 -m uv pip install x',
+    'VIRTUAL_ENV=/opt/env uv pip install x', 'VIRTUAL_ENV=../env uv pip install x', 'VIRTUAL_ENV=outside uv pip install x', 'VIRTUAL_ENV=tools uv pip install x', 'VIRTUAL_ENV=$DIR uv pip install x', 'export VIRTUAL_ENV=/opt/env; uv pip install x',
+    'cd /opt; VIRTUAL_ENV=env uv pip install x', 'uv --directory /opt pip install --python ./env x', 'UV_PYTHON=/usr/bin/python3 uv pip install x', 'UV_CONFIG_FILE=/x uv pip install --target lib x',
+    'UV_PROJECT_ENVIRONMENT=/usr uv sync', 'UV_PROJECT_ENVIRONMENT=../env uv add x', 'export UV_PROJECT_ENVIRONMENT=$DIR; uv sync', 'UV_PROJECT_ENVIRONMENT=outside uv run x', 'VIRTUAL_ENV=/opt/env uv sync --active', 'uv sync --active',
+    'cd /opt && uv sync', 'cd outside && uv add x', 'uv --directory /opt sync', 'uv sync --project /opt', 'uv --project=../other add x',
+    'PIP_TARGET=/opt/x pip install x', 'PIP_PREFIX=/usr pip install -t lib x', 'PYTHONUSERBASE=/opt/x pip install --user x', 'npm_config_prefix=/usr npm install x', 'npm_config_userconfig=/x npm install x',
     'python3 -m uv pip install --system x', 'python3 -m pipx install x', 'npm link', 'npm link x', 'pnpm link',
   ];
   for (const [commands, risk] of [[ours, undefined], [machines, RISKS.machine]] as const) {
@@ -233,7 +240,10 @@ test('Python programs are installed for this project only where the command itse
       assert.equal(risks.includes(RISKS.machine), risk !== undefined, `${command}: ${reasons.join('; ')}`);
     }
   }
-  for (const command of ['uv pip install x', 'uv pip install --target lib x', 'uv pip install --python ./env x', 'uv pip install -p env/bin/python x', 'uv pip list']) {
+  for (const command of [
+    'uv pip install --target lib x', 'uv pip install --python ./env x', 'uv pip install -p env/bin/python x', 'VIRTUAL_ENV=env uv pip install x', 'VIRTUAL_ENV=./env uv pip sync requirements.txt', 'uv venv .venv && uv pip install --python .venv/bin/python x',
+    'uv pip list', 'uv pip freeze', 'uv pip compile requirements.in', 'uv add x', 'uv sync', 'uv sync --frozen', 'uv remove x', 'uv run pytest', 'cd sub && uv sync', 'UV_PROJECT_ENVIRONMENT=.venv uv sync', 'VIRTUAL_ENV=env uv sync --active',
+  ]) {
     assert.equal((await inRoam([command, 'allow'])).verdict, 'allow', command);
   }
 });
