@@ -1,12 +1,12 @@
 // One call through the gate's own hook and wrapper, with stand-ins for Pi Roam around them: what happens when a part
 // hangs, answers something unknown, changes what it was given or belongs to another machine, and what stays behind.
 import assert from 'node:assert/strict';
-import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from '@earendil-works/pi-roam/v1';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
-import { type ExecutionEnv, type Extension, NodeExecutionEnv, type TaskId, type ToolHookCall } from '@earendil-works/pi-roam/v1/worker';
+import { createCodingTools, type ExecutionEnv, type Extension, NodeExecutionEnv, type TaskId, type ToolHookCall } from '@earendil-works/pi-roam/v1/worker';
 import type { Approvals as AllApprovals, Decision, Question } from '../approvals.ts';
 import { gateExtension, type GateOptions, type OpenCall } from '../gate.ts';
 import { LIMITS, type StartProcess } from '../guard-process.ts';
@@ -83,7 +83,7 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
   const memos = new Map<string, unknown>();
   const memo = async (key: string, candidate: unknown) => memos.get(key) ?? (memos.set(key, candidate), candidate);
   /** One call, up to its result; answers with what the hook said and what the tool ran with. */
-  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent, conversation = 'conversation', extensions = [extension], taskId = `task-${id++}` }: {
+  const run = async (tool: string, args: object, { context = BACKGROUND_CONTEXT, later = () => {}, parent, conversation = 'conversation', extensions = [extension], taskId = `task-${id++}`, runs }: {
     readonly context?: Context;
     /** What a later plugin's hook does with the call. */
     readonly later?: (call: ToolHookCall) => unknown;
@@ -93,22 +93,25 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
     readonly extensions?: readonly Registered[];
     /** The call's own id: a call that wakes from its wait has the one it had. */
     readonly taskId?: string;
+    /** What the tool does. */
+    readonly runs?: (args: never, api: never, context: Context) => Promise<unknown>;
   } = {}) => {
     const call = { id: taskId, name: tool, arguments: args, ...(parent === undefined ? {} : { parent: { taskId: parent } }) } as unknown as ToolHookCall;
     const api = { taskId, conversationId: conversation, env, agent: async () => ({ extensions }), memo: (name: string, candidate: unknown) => memo(`${taskId} ${name}`, candidate) };
     let ran: unknown;
+    let output: unknown;
     let error: Error | undefined;
     const answer = await beforeTool(call, api, context).catch((thrown: Error) => ({ block: `threw: ${thrown.message}` }));
     if (answer?.block === undefined && !(answer !== undefined && 'sleep' in answer)) {
       await later(call);
       const wrap = extension.wraps!.find((one) => one.kind === 'tool' && one.tool === tool);
-      const real = { name: tool, execute: async (given: unknown) => { ran = given; return { output: [] }; } };
+      const real = { name: tool, execute: async (given: unknown, ...rest: readonly unknown[]) => { ran = given; return runs?.(given as never, rest[0] as never, rest[1] as Context) ?? { output: [] }; } };
       const wrapped = wrap === undefined ? real : (wrap.wrap(real as never) as unknown as typeof real);
       const given = (answer as { arguments?: object } | undefined)?.arguments ?? call.arguments;
-      await (wrapped.execute as (...all: unknown[]) => Promise<unknown>)(given, api, context).catch((thrown: Error) => { error = thrown; });
+      output = await (wrapped.execute as (...all: unknown[]) => Promise<unknown>)(given, api, context).catch((thrown: Error) => { error = thrown; });
     }
     const result = answer !== undefined && 'sleep' in answer ? undefined : await afterTool(call, { output: [] }, api, context);
-    return { answer, ran, error: error?.message, result, taskId };
+    return { answer, ran, output, error: error?.message, result, taskId };
   };
   /** The tool's run alone, without the hook before it: after a crash, or after a wait in the tool (`wake`). */
   const again = async (tool: string, args: object, wake?: object) => {
@@ -243,6 +246,62 @@ test('a link turned to another file between the check and the run is not followe
   }
 });
 
+test('a link turned while the last answer of the server is on its way, or later, leads no file tool elsewhere', async () => {
+  const work = join(folder, 'turning-late');
+  const link = join(work, 'link');
+  const path = 'turning-late/link/a.txt';
+  const turn = async (to: string) => {
+    await symlink(to, `${link}.new`);
+    await rename(`${link}.new`, link);
+  };
+  const texts = () => Promise.all(['one', 'two'].map((name) => readFile(join(work, name, 'a.txt'), 'utf8')));
+  await Promise.all(['one', 'two'].map((name) => mkdir(join(work, name), { recursive: true })));
+  const tools = createCodingTools().tools!;
+  const calls = { read: { path }, write: { path, content: 'new' }, edit: { path, edits: [{ oldText: 'old', newText: 'new' }] } };
+  for (const [tool, args] of Object.entries(calls)) {
+    const { execute } = tools.find(({ name }) => name === tool)!;
+    const real = execute as unknown as (...all: unknown[]) => Promise<unknown>;
+    const reset = async () => {
+      await Promise.all(['one', 'two'].map((name) => writeFile(join(work, name, 'a.txt'), `old ${name}`)));
+      await turn('one');
+    };
+    await reset();
+    let late = false;
+    const slow = gate({ refusal: async () => { if (late) await turn('two'); return undefined; } });
+    const stopped = await slow.run(tool, args, { later: () => { late = true; }, runs: real });
+    assert.match(stopped.error!, /its path names another file than when it was checked/, tool);
+    assert.equal(stopped.ran, undefined);
+    assert.deepEqual(await texts(), ['old one', 'old two'], tool);
+    // Even in the instant before the tool opens it, and its answer still names the path of the call.
+    await reset();
+    const { output, error } = await gate().run(tool, args, { runs: async (...all) => { await turn('two'); return real(...all); } });
+    assert.equal(error, undefined);
+    assert.deepEqual(await texts(), [tool === 'read' ? 'old one' : tool === 'write' ? 'new' : 'new one', 'old two'], tool);
+    assert.ok(JSON.stringify(output).includes(tool === 'read' ? 'old one' : path) && !JSON.stringify(output).includes(work), JSON.stringify(output));
+  }
+});
+
+test('a pi.json that changes while the last answer of the server is on its way is not written', async () => {
+  const pi = join(folder, 'late-pi');
+  const path = join(pi, 'pi.json');
+  await mkdir(pi, { recursive: true });
+  await writeFile(path, '{ "port": 1 }');
+  let late = false;
+  const { run } = gate({
+    piFolders: [pi], approvals: async () => ({ kind: 'run' }),
+    refusal: async () => {
+      if (late) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await writeFile(path, '{ "port": 2 }');
+      }
+      return undefined;
+    },
+  });
+  const { ran, error } = await run('write', { path, content: '{ "port": 3 }' }, { later: () => { late = true; } });
+  assert.match(error!, /pi\.json changed after the question/);
+  assert.equal(ran, undefined);
+});
+
 test('nobody is asked about a write into the guards, however the command gets to their folder', async () => {
   // No command runs here: the tool behind the gate is a stand-in.
   const [above, name] = [dirname(KIT), basename(KIT)];
@@ -337,6 +396,16 @@ test('every locked tool looks once more whether calls are switched off and where
       assert.match(error!, says, tool);
     }
   }
+});
+
+test('a tool that goes on after a wait of its own does not go on while calls are switched off', async () => {
+  let why: string | undefined;
+  const { again } = gate({ refusal: async () => why });
+  assert.deepEqual(await again('pi__subagents__tools__spawn', { name: 'x' }, {}), { ran: { name: 'x' }, error: undefined });
+  why = 'the owner said so';
+  const { ran, error } = await again('pi__subagents__tools__spawn', { name: 'x' }, {});
+  assert.equal(ran, undefined);
+  assert.match(error!, /does not go on: every call is refused at the moment, because the owner said so/);
 });
 
 test('while calls are switched off nothing is checked and nobody is asked', async () => {

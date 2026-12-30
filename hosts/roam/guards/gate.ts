@@ -5,8 +5,9 @@
 // would run a checked command somewhere else, and a later plugin's hook could still change the command, also in the very
 // object this hook saw. The hook therefore leaves a permit for the call: a copy of the arguments, the place and that
 // place's environment. The wrapper runs the tool with exactly those, and refuses without a permit or when the call, the
-// place or the file its path leads to is no longer the same. Between that last look and the tool's own opening of the
-// file stays an instant in which another program could still swap a link: Pi Roam's tools take a path, not an open file.
+// place or the file its path leads to is no longer the same. That look comes last, after everything the server is asked,
+// and the tool opens the place that was looked at without following the links again. Between the two stays an instant in
+// which another program could still swap a folder for a link: Pi Roam's tools take a path, not an open file.
 // The other tools get their approved arguments; what they look up by a name while they run is their own affair, but for
 // plugin code: a yes to run it holds for the code the question named. The same goes for the text of a `pi.json` a call
 // changes. Both are looked at again when an answer arrives and directly before the run. `read` changes nothing, so it is
@@ -392,12 +393,24 @@ export function gateExtension(options: GateOptions): Extension {
             return tool.execute(args, { ...api, memo }, context);
           }
           // A call that waited in the tool itself, such as for a subagent, goes on: its start was checked.
-          if (!isGuarded(name) && api.wake !== undefined) return tool.execute(args, api, context);
+          if (!isGuarded(name) && api.wake !== undefined) {
+            const refused = await refusalNow(limits.runMs, context);
+            if (refused !== undefined) throw new Error(refusedNow(name, refused).replace('did not run', 'does not go on'));
+            return tool.execute(args, api, context);
+          }
           const permit = open?.permit;
           if (open !== undefined) delete open.permit;
           if (permit === undefined) throw no('this call was not checked. Make it again.');
           if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
           const { arguments: checked, location, folders = [], place, basis } = permit;
+          const changed = () => no(`${basis?.name} changed after the question. Make the call again, which asks a new one.`);
+          // First what may take long, together, so that neither is older than the other when the call starts.
+          const [refused, basisNow] = await Promise.all([
+            refusalNow(limits.runMs, context),
+            basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
+          ]);
+          if (refused !== undefined) throw new Error(refusedNow(name, refused));
+          if (basis !== undefined && basisNow !== basis.digest) throw changed();
           await within(limits.runMs, context, async (limited) => {
             const now = await locationOf(api.conversationId, limited);
             if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
@@ -405,24 +418,17 @@ export function gateExtension(options: GateOptions): Extension {
             }
             if (place !== undefined && isGuarded(name)) {
               const { env, target } = place;
+              // The digest of a guarded call is that of the file it changes.
+              if (basis !== undefined && target !== undefined && digestOf(await contentOf(target)) !== basis.digest) throw changed();
               if ((await asOpened(name, checked, env, limited)) !== checked || (await targetOf(name, checked, env, limited)) !== target) {
                 throw no('its path names another file than when it was checked. Make it again.');
               }
             }
           }, `${name} did not run: the last look at its place`);
-          // Together, so that neither is older than the other when the call starts.
-          const [refused, basisNow] = await Promise.all([
-            refusalNow(limits.runMs, context),
-            basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
-          ]);
-          if (refused !== undefined) throw new Error(refusedNow(name, refused));
-          if (basis !== undefined && basisNow !== basis.digest) {
-            throw no(`${basis.name} changed after the question. Make the call again, which asks a new one.`);
-          }
           // A person's Stop counts until the very start.
           context.abortSignal?.throwIfAborted();
           for (const folder of folders) allowedFolders.add(folder);
-          return tool.execute(plain(checked), place === undefined ? api : { ...api, env: place.env }, context);
+          return tool.execute(plain(checked), place === undefined ? api : { ...api, env: opensOnly(place) }, context);
         },
       }),
     })),
@@ -448,6 +454,18 @@ async function asOpened(tool: GuardedTool, args: JsonObject, env: ExecutionEnv, 
   const path = spelling.startsWith('file:') ? await fullPath(env, spelling, context) : spelling;
   return path === args.path ? args : { ...args, path };
 }
+
+/**
+ * The environment of a checked call. For a tool that opens a file, whatever path it is given leads to `target`: so the
+ * tool follows no link again, and what it says still names the path of the call.
+ */
+const opensOnly = ({ env, target }: NonNullable<Permit['place']>): ExecutionEnv => (target === undefined ? env : new Proxy(env, {
+  get: (real, key) => {
+    if (key === 'absolutePath') return async () => ({ ok: true, value: target });
+    const value: unknown = Reflect.get(real, key, real);
+    return typeof value === 'function' ? value.bind(real) : value;
+  },
+}));
 
 /** What the call would change of Pi Roam's own settings and plugins; `content` as `settingsFile` answers it. */
 async function settingsFindings(
