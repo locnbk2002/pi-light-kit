@@ -5,7 +5,9 @@
 // shows a call whole or not at all: nobody is asked about one that is too long to check.
 
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
-import { REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
+import type { Identified } from '../guards/identify.ts';
+import type { NamedPlugin } from '../guards/plugin-code.ts';
+import { PLUGINS_MAX, REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
 import { cardDigest } from './digest.ts';
 
 type Given = {
@@ -18,10 +20,12 @@ type Given = {
   readonly location: Location | undefined;
   readonly reasons: readonly string[];
   readonly risks: readonly string[];
+  readonly things?: readonly Identified[];
+  readonly plugins?: readonly NamedPlugin[];
 };
 
 /** The call for the card, or why nobody can be asked about it. */
-export function shownCall({ tool, arguments: args, path, target, location, reasons, risks }: Given): ShownCall | { readonly tooLong: string } {
+export function shownCall({ tool, arguments: args, path, target, location, reasons, risks, things = [], plugins = [] }: Given): ShownCall | { readonly tooLong: string } {
   const { kind, text, options } = partsOf(tool, args);
   const shown = {
     tool: visibleLine(tool),
@@ -30,10 +34,14 @@ export function shownCall({ tool, arguments: args, path, target, location, reaso
     ...(target === undefined || target === path ? {} : { target: visibleLine(target) }),
     options: options.map(([name, value]) => ({ name: visibleLine(name), value: visibleLine(value) })),
     text: visible(text),
+    things: things.map(({ id, kind, name }) => ({ id: visibleLine(id), kind: visibleLine(kind), name: visibleLine(name) })),
+    plugins: plugins.map(({ name, where, says, unfixed }) => ({ name: visibleLine(name), where: visibleLine(where), says: visibleLine(says), unfixed })),
     ...(location === undefined ? {} : { folder: visibleLine(location.folder), machine: String(location.machine) }),
   };
-  const lengths = [shown.path, shown.target, shown.folder, shown.text, ...shown.options.flatMap(({ name, value }) => [name, value])];
+  const lengths = [shown.path, shown.target, shown.folder, shown.text, ...shown.options.flatMap(({ name, value }) => [name, value]),
+    ...shown.things.map(({ name }) => name), ...shown.plugins.flatMap(({ name, where, says }) => [name, where, says])];
   const length = lengths.reduce((sum, each) => sum + (each?.length ?? 0), 0);
+  if (plugins.length > PLUGINS_MAX) return { tooLong: `it would run the code of ${plugins.length} plugins, more than the ${PLUGINS_MAX} a person can check` };
   if (length > TEXT_MAX || options.length > 100) {
     return { tooLong: `it is ${length.toLocaleString('en')} characters long, more than the ${TEXT_MAX.toLocaleString('en')} a person can check` };
   }

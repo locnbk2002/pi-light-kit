@@ -31,6 +31,13 @@ export const GUARDS: Readonly<Record<GuardedTool, readonly Guard[]>> = {
 /** The tools' names as the scripts know them: with another name they check nothing and allow. */
 const SCRIPT_TOOL: Readonly<Record<GuardedTool, string>> = { read: 'Read', write: 'Write', edit: 'Edit', bash: 'Bash' };
 
+/**
+ * Whether the text of a required script is all there. Each ends with the code that lets a call through after a crash,
+ * which `security-sentinel.cjs` turns into a failure; a script cut off anywhere before that is no valid program, or
+ * lacks this end. A test tries every place.
+ */
+export const isWhole = (text: string): boolean => /process\.exit\(0\); \/\/ fail-open[^\n]*\n(?: {2}\}\);\n)?\}\s*$/.test(text);
+
 // The CLI's bounds.
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 64 * 1024;

@@ -1,11 +1,22 @@
 // The gate: a hook before every tool call of a session's agents (direct, from a script, from a subagent), and a wrapper
-// around the four guarded tools that lets only a checked call run.
+// around the four guarded tools and all that ask, which lets only a checked call run, and once.
 //
 // Why the wrapper: Pi Roam looks up a call's folder and machine again after the hook, so a session moved in between
-// would run a checked command somewhere else, and a later plugin's hook could still change the command. The hook
-// therefore leaves a permit for the call: the arguments, the place and that place's environment. The wrapper runs the
-// tool in the permit's environment, and refuses without a permit or when the arguments or the place are no longer those.
+// would run a checked command somewhere else, and a later plugin's hook could still change the command, also in the very
+// object this hook saw. The hook therefore leaves a permit for the call: a copy of the arguments, the place and that
+// place's environment. The wrapper runs the tool with exactly those, and refuses without a permit or when the call, the
+// place or the file its path leads to is no longer the same. Between that last look and the tool's own opening of the
+// file stays an instant in which another program could still swap a link: Pi Roam's tools take a path, not an open file.
+// The other tools get their approved arguments; what they look up by a name while they run is their own affair, but for
+// plugin code: a yes to run it holds for the code the question named. The same goes for the text of a `pi.json` a call
+// changes. Both are looked at again when an answer arrives and directly before the run. `read` changes nothing, so it is
+// the one guarded tool that does without the server's list of plugins.
+//
+// Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
+// call off. No answer from the server blocks.
 
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
 import { conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
@@ -15,13 +26,19 @@ import {
 } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import type { Approvals, HookAnswer, Question } from './approvals.ts';
+import { within } from './deadline.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
-import { findInstallation, type Installation } from './installation.ts';
-import { settingsCommand, settingsFile } from './roam-settings.ts';
-import { checkRules, followed } from './rules/check.ts';
+import type { Identified } from './identify.ts';
+import { type Installation, onThisMachine } from './installation.ts';
+import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
+import { fullPath, openedPath } from './opened-path.ts';
+import { codeToRun, type ReadPluginList } from './plugin-code.ts';
+import { contentOf, isWithin, type Places, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
+import { checkRules } from './rules/check.ts';
 import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
-import { GUARDED_TOOLS, type GuardedTool, toolRule } from './tool-rules.ts';
+import { missingParts, PROBE, probeAnswer } from './self-check.ts';
+import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
 
 export type GateOptions = {
   /** The extension's name. */
@@ -31,97 +48,288 @@ export type GateOptions = {
   readonly harness: () => Pick<OpenHarness, 'location' | 'env'> | undefined;
   readonly startProcess: StartProcess;
   /** Node and the kit on the machine of this worker. */
-  readonly own: Pick<Installation, 'node' | 'kit'>;
-  readonly approvals: Approvals;
+  readonly own: Omit<Installation, 'home'>;
+  /** The folders this Pi keeps its settings, data and logs in. */
+  readonly piFolders: readonly string[];
+  /** What the agents name by an id; `undefined` when it is not known. */
+  readonly identify: (id: unknown, context: Context) => Promise<Identified | undefined>;
+  /** Which plugins there are, from Pi Roam's server. */
+  readonly plugins: ReadPluginList;
+  /** When Pi Roam's server started. */
+  readonly serverStart: (context: Context) => Promise<number>;
   /** Why every call is refused now; `undefined` when none is. */
   readonly refusal: (context: Context) => Promise<string | undefined>;
+  readonly approvals: Approvals;
   readonly limits?: Limits;
+  /** Where the calls on their way are kept: a map of its own by default. */
+  readonly calls?: Map<TaskId, OpenCall>;
 };
 
-/** What a checked call may run with, and where. */
-type Permit = { readonly arguments: JsonObject; readonly location: Location; readonly env: ExecutionEnv };
+type GateSleep = NonNullable<NonNullable<HookAnswer>['sleep']>;
+
+/** What a yes was given for besides the arguments: it holds only while this stays the same. */
+type Basis = {
+  /** Its name, for a call that comes too late. */
+  readonly name: string;
+  readonly digest: string;
+  /** The digest as it is now. */
+  readonly now: (context: Context) => Promise<string>;
+};
+
+/** What a checked call may run with. The arguments are a copy nobody can change. */
+type Permit = {
+  readonly arguments: JsonObject;
+  readonly basis?: Basis;
+  /** Where the conversation worked when it was checked, whatever the tool is. */
+  readonly location: Location | undefined;
+  /** Plugin folders for which one yes holds until the session ends, once the call runs. */
+  readonly folders?: readonly string[];
+  /** For a guarded tool. */
+  readonly place?: {
+    readonly env: ExecutionEnv;
+    /** Where the path of a file tool leads, links followed; `undefined` for `bash`. */
+    readonly target: string | undefined;
+  };
+};
+
+/** A call from its check until its result, with the remarks its result will carry. */
+export type OpenCall = {
+  permit?: Permit;
+  /** Whether a person allowed it. */
+  approved?: boolean;
+  readonly remarks: Set<string>;
+};
+
+/** What a question says about a call, besides the call itself. */
+type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'code'>;
+
+/** What the check of a guarded call found: it may not run, or it may, once a person allowed it if there are `reasons`. */
+type Checked =
+  | { readonly block: string }
+  | {
+    readonly permit: Permit;
+    /** Whether the arguments are other ones than the call's. */
+    readonly changed: boolean;
+    readonly about: About;
+    readonly remarks: readonly string[];
+  };
 
 /** How many different remarks one call's result carries at most. */
-const MAX_WARNINGS = 16;
+const MAX_REMARKS = 16;
+
+/** The ids Pi Roam gives to things and places, and how many of one call are looked up for a question. */
+const ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const MAX_THINGS = 8;
+
+/** The memo that keeps what the first question of a call was about while the call waits. */
+const ASKED_ABOUT = 'locbt.kit.asked-about';
+
+/** The memo that keeps the start of the server which a person allowed to restart. */
+const ALLOWED_TO_RESTART = 'locbt.kit.allowed-to-restart';
+
+const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export function gateExtension(options: GateOptions): Extension {
-  const permits = new Map<TaskId, Permit>();
-  /** Remarks for the model, by call. */
-  const warnings = new Map<TaskId, Set<string>>();
-  const warn = (task: TaskId, texts: Iterable<string>) => {
-    const kept = warnings.get(task) ?? new Set<string>();
-    for (const text of texts) if (kept.size < MAX_WARNINGS) kept.add(text);
-    if (kept.size > 0) warnings.set(task, kept);
+  const { calls = new Map<TaskId, OpenCall>(), limits = LIMITS, session, startProcess: start, own, piFolders } = options;
+  const kit: Kit = { folder: own.kit, requires: own.requires, updatedByPi: piFolders.some((folder) => isWithin(own.kit, folder)) };
+  /** Plugin folders in which a person let this session change files. */
+  const allowedFolders = new Set<string>();
+  const remark = (call: OpenCall | undefined, texts: Iterable<string>) => {
+    for (const text of texts) if (call !== undefined && call.remarks.size < MAX_REMARKS) call.remarks.add(text);
   };
 
-  /** Where `conversation` works now, with the environment there. */
-  const placeOf = async (conversation: ConversationId, context: Context) => {
-    const harness = options.harness();
-    const location = await harness?.location(conversationKey(conversation), context);
-    const env = location === undefined ? undefined : await harness?.env(location, context);
-    return location === undefined || env === undefined ? undefined : { location, env };
-  };
+  /** Where `conversation` works now, if anywhere. */
+  const locationOf = async (conversation: ConversationId, context: Context) =>
+    (await options.harness()?.location(conversationKey(conversation), context)) ?? undefined;
 
-  /** Asks the approvals: the only way past an "ask". */
+  /** Asks the approvals: the only way past an "ask". They get copies, so nothing they do changes the call. */
   const ask = async (
-    question: Omit<Question, 'location'> & { readonly location?: Location },
+    question: { readonly call: ToolHookCall; readonly permit: Permit; readonly about: About },
+    open: OpenCall,
     api: HookApi,
     context: Context,
   ): Promise<HookAnswer> => {
-    const decision = await options.approvals.decide({ location: undefined, ...question }, api, context);
-    switch (decision.kind) {
-      case 'run': return undefined;
-      case 'block': return { block: decision.reason };
-      case 'sleep': return { sleep: decision.sleep };
+    const { call, permit: { arguments: args, basis, location }, about } = question;
+    const { reasons } = about;
+    if (basis !== undefined && (await within(limits.answerMs, context, (limited) => api.memo(ASKED_ABOUT, basis.digest, limited))) !== basis.digest) {
+      return { block: `${call.name} did not run: ${basis.name} changed while the question waited. Make the call again, which asks a new one.` };
+    }
+    const copy = { call: { ...call, arguments: frozenCopy(call.arguments) }, arguments: frozenCopy(args), location, ...about, basis: basis?.digest };
+    let things: readonly Identified[] = [];
+    try {
+      const ids = [...new Set(textsIn(args).filter((text) => ID.test(text)))].slice(0, MAX_THINGS);
+      things = await within(limits.answerMs, context, async (limited) =>
+        (await Promise.all(ids.map((id) => options.identify(id, limited)))).filter((thing) => thing !== undefined));
+    } catch {
+      // Without the names the person still reads the ids.
+      context.abortSignal?.throwIfAborted();
+    }
+    const no = (why: string) => ({ block: `${call.name} did not run: it needs a person's approval because ${reasons.join('; and because ')}, and ${why}.` });
+    try {
+      const decision = await within(limits.answerMs, context, (limited) => options.approvals.decide({ ...copy, things }, api, limited), 'looking up the answer');
+      const answer = understood(decision);
+      // Only a whole decision that this gate knows lets a call run or wait.
+      if (answer !== 'run') return answer ?? no('the answer was not understood');
+      open.approved = true;
+      return undefined;
+    } catch (error) {
+      context.abortSignal?.throwIfAborted();
+      return no(`the answer could not be looked up: ${messageOf(error)}`);
     }
   };
 
-  const guard = async (tool: GuardedTool, call: ToolHookCall, api: HookApi, context: Context): Promise<HookAnswer> => {
-    const place = await placeOf(api.conversationId, context);
-    if (place === undefined) return { block: `${tool} did not run: there is no machine to check it on.` };
-    const { location, env } = place;
-    let at: Installation;
+  /** The answer to the probe: that this gate runs, and what of it the calling agent has. */
+  const probe = (api: HookApi, context: Context): Promise<HookAnswer> =>
+    within(limits.callMs, context, async (limited) => {
+      const [{ extensions }, list] = await Promise.all([api.agent(limited), within(limits.answerMs, limited, (soon) => options.plugins(undefined, soon)).catch(() => undefined)]);
+      context.abortSignal?.throwIfAborted();
+      const missing = [...missingParts(extensions, options.name), ...(list === undefined ? ["the server's list of plugins"] : [])];
+      return { block: probeAnswer(options.own.version, missing) };
+    }, 'the self-check');
+
+  /**
+   * Whether `location`, as `spawn` and `update` take it, stays on this machine, by the machine's own id: a name can
+   * change, and several machines may share one. A folder alone passes. It means the machine an agent works on already,
+   * which is another one only where a person placed that agent, and there the four tools do not run anyway.
+   */
+  const staysHere = async (location: unknown, context: Context): Promise<boolean> => {
+    if (location === undefined || location === null) return true;
+    if (typeof location !== 'object') return false;
+    const { machine } = fieldsOf(location);
+    if (machine === undefined) return true;
+    if (typeof machine !== 'string') return false;
+    const env = await options.harness()?.env({ machine, folder: '/' } as Location, context);
+    return env !== undefined && onThisMachine(env);
+  };
+
+  const placesOf = async ({ home, kit: folder, requires }: Installation, context: Context): Promise<Places> => {
+    const { plugins, sources } = await options.plugins(undefined, context);
+    const own = await realPlace(folder, context);
+    const running = await Promise.all(plugins.filter(({ on }) => on).map(async (one) => ({ name: one.name, folder: await realPlace(one.folder, context) })));
+    const waiting = sources.filter(({ waits, inFile }) => waits && inFile).map(({ label }) => label);
+    return { home, kit: folder, requires, pi: piFolders, running: running.filter((one) => one.folder !== own), waiting };
+  };
+
+  /** Everything between a call of a guarded tool and the question whether it may run. */
+  const check = async (tool: GuardedTool, call: ToolHookCall, api: HookApi, context: Context): Promise<Checked> => {
+    const no = (why: string): Checked => ({ block: `${tool} did not run: ${why}.` });
+    const called = frozenCopy(call.arguments);
     try {
-      at = await findInstallation(env, options.own, context);
+      return await within(limits.callMs, context, async (limited, left) => {
+        const location = await locationOf(api.conversationId, limited);
+        const env = location === undefined ? undefined : await options.harness()?.env(location, limited);
+        if (location === undefined || env === undefined) return no('there is no machine to check it on');
+        if (!onThisMachine(env)) {
+          return no('agents work only on the machine Pi Roam runs on, because the kit cannot check their calls on another one');
+        }
+        const at: Installation = { ...options.own, home: await fullPath(env, '~', limited) };
+        const given = await asOpened(tool, called, env, limited);
+        const outcome = await runGuards(
+          { tool, id: call.id, arguments: given, session, cwd: env.cwd },
+          guardRunner({ start, env, at, session, guardMs: limits.guardMs, left }, limited),
+          () => context.abortSignal?.throwIfAborted(),
+        );
+        if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
+        const args = frozenCopy(outcome.arguments ?? given);
+        const target = await targetOf(tool, args, env, limited);
+        const { findings, content } = await settingsFindings(tool, args, target, env, () => placesOf(at, limited), limited);
+        const path = tool === 'bash' ? undefined : await fullPath(env, String(args.path), limited);
+        const pluginsIn = pluginFolders({ home: at.home, pi: piFolders });
+        const ruled = await checkRules({ tool, arguments: args, path, env, home: at.home, pluginsIn, allowed: [...allowedFolders] }, limited);
+        const refused = findings.filter((one) => one.refused !== undefined);
+        if (refused.length > 0) return no(`it ${refused.map(({ what }) => what).join('; and it ')}. ${[...new Set(refused.map((one) => one.refused))].join('. ')}`);
+        if (ruled.verdict === 'deny') return no(`${ruled.reasons.join('; and ')}. No approval opens this. Do not try another way`);
+        const asks = findings.filter(({ folder }) => folder === undefined || !allowedFolders.has(folder));
+        const basis = content === undefined || target === undefined ? undefined : {
+          name: String(args.path),
+          digest: digestOf(content),
+          // A source from that file that waits by now would run through the change: no digest, and a new call says why.
+          now: async (soon: Context) => ((await placesOf(at, soon)).waiting?.length ? '' : digestOf(await contentOf(target))),
+        };
+        return {
+          permit: { arguments: args, location, folders: asks.flatMap(({ folder }) => folder ?? []), place: { env, target }, ...(basis === undefined ? {} : { basis }) },
+          changed: !isDeepStrictEqual(args, called),
+          about: {
+            // The privacy guard's own question names the file already.
+            reasons: [
+              ...(outcome.verdict === 'ask' ? [outcome.reason] : []), ...asks.map(({ what }) => `it ${what}`),
+              ...ruled.reasons.filter((reason) => outcome.verdict !== 'ask' || reason !== DOTENV),
+            ],
+            risks: [...new Set([
+              ...(outcome.verdict === 'ask' ? [RISKS.credentials] : []), ...asks.map(({ folder }) => (folder === undefined ? RISKS.settings : RISKS.plugins)), ...ruled.risks,
+            ])],
+            ...(path === undefined ? {} : { path }),
+            ...(target === undefined ? {} : { target }),
+          },
+          remarks: outcome.warnings,
+        };
+      });
     } catch (error) {
       context.abortSignal?.throwIfAborted();
-      return { block: `${tool} did not run: its guards could not be found, because ${messageOf(error)}.` };
+      return no(messageOf(error));
     }
-    const given = await plainPath(tool, call.arguments as JsonObject, env, context);
-    const { session, startProcess: start, limits = LIMITS } = options;
-    const outcome = await runGuards(
-      { tool, id: call.id, arguments: given, session, cwd: env.cwd },
-      guardRunner({ start, env, at, session, limits }, context),
-      () => context.abortSignal?.throwIfAborted(),
-    );
-    if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
-    const args = (outcome.arguments ?? given) as JsonObject;
-    const reasons = outcome.verdict === 'ask' ? [outcome.reason] : [];
-    const risks: string[] = outcome.verdict === 'ask' ? [RISKS.credentials] : [];
-    const settings = await settingsFinding(tool, args, env, at, context);
-    if (settings !== undefined) {
-      reasons.push(`it ${settings}`);
-      risks.push(RISKS.settings);
-    }
-    const path = tool === 'bash' ? undefined : await fullPath(String(args.path), env, context);
-    const target = path === undefined ? undefined : await followed(env, path, context);
-    const ruled = await checkRules({ tool, arguments: args, path, env, at }, context);
-    if (ruled.verdict === 'deny') return { block: `${tool} did not run: ${ruled.reasons.join('; and ')}. No approval opens this. Do not try another way.` };
-    // The privacy guard's own question names the file already.
-    reasons.push(...ruled.reasons.filter((reason) => outcome.verdict !== 'ask' || reason !== DOTENV));
-    risks.push(...ruled.risks);
-    if (reasons.length > 0) {
-      const question = { call, arguments: args, location, reasons, risks: [...new Set(risks)], ...(path === undefined ? {} : { path }), ...(target === undefined ? {} : { target }) };
-      const decision = await ask(question, api, context);
-      if (decision !== undefined) return decision;
-    } else {
-      const unasked = await options.approvals.unasked(call, api, context);
-      if (unasked !== undefined) return { block: unasked };
-    }
-    warn(api.taskId, outcome.warnings);
-    permits.set(api.taskId, { arguments: args, location, env });
-    return args === call.arguments ? undefined : { arguments: args };
   };
+
+  const guard = async (tool: GuardedTool, call: ToolHookCall, open: OpenCall, api: HookApi, context: Context): Promise<HookAnswer> => {
+    const checked = await check(tool, call, api, context);
+    if ('block' in checked) return checked;
+    const { permit, changed, about, remarks } = checked;
+    if (about.reasons.length > 0) {
+      const decision = await ask({ call, permit, about }, open, api, context);
+      if (decision !== undefined) return decision;
+    }
+    remark(open, remarks);
+    open.permit = permit;
+    return changed ? { arguments: plain(permit.arguments) } : undefined;
+  };
+
+  const decide = async (call: ToolHookCall, open: OpenCall, api: HookApi, context: Context): Promise<HookAnswer> => {
+    const rule = toolRule(call.name);
+    if (rule.kind === 'allow') return undefined;
+    if (rule.kind === 'refuse') return { block: `${call.name} is switched off for agents: ${rule.why}.` };
+    if (call.name === 'bash' && call.arguments.command === PROBE) return probe(api, context);
+    if (rule.kind === 'guard') return guard(call.name as GuardedTool, call, open, api, context);
+    const args = frozenCopy(call.arguments);
+    const home = homedir();
+    const folders = pluginFolders({ home, pi: piFolders });
+    const found = await within(limits.callMs, context, async (limited) => {
+      const harmless = async () => ({ permit: { arguments: args, location: await locationOf(api.conversationId, limited) } });
+      if (rule.kind === 'place') return (await staysHere(args.location, limited)) ? harmless() : { no: rule.why };
+      if (rule.kind === 'thing' && PASSIVE_KINDS.has((await options.identify(args.thing, limited))?.kind ?? '')) return harmless();
+      if (await toolChangesKit(call.name, args, kit)) return { no: `it would switch off, remove or replace the guards of pi-light-kit. ${ONLY_A_PERSON}` };
+      const run = (soon: Context) => codeToRun(call.name, args, folders, home, options.plugins, soon);
+      const [location, code] = await Promise.all([locationOf(api.conversationId, limited), run(limited)]);
+      if (code !== undefined && 'refused' in code) return { no: code.refused };
+      const now = async (soon: Context) => {
+        const later = await run(soon);
+        if (later !== undefined && 'refused' in later) throw new Error(`${call.name} did not run: ${later.refused}.`);
+        return later?.digest ?? '';
+      };
+      const basis: Basis | undefined = code && { name: 'the plugin code', digest: code.digest, now };
+      const about: About = {
+        reasons: [code?.what === undefined ? rule.why : `${rule.why}: ${code.what}`],
+        risks: toolRisks(call.name),
+        ...(code === undefined || code.plugins.length === 0 ? {} : { code: { why: rule.why, plugins: code.plugins } }),
+      };
+      return { permit: { arguments: args, location, ...(basis === undefined ? {} : { basis }) }, about };
+    });
+    if ('no' in found) return { block: `${call.name} did not run: ${found.no}.` };
+    const { permit } = found;
+    if (!('about' in found)) {
+      open.permit = permit;
+      return undefined;
+    }
+    const decision = await ask({ call, permit, about: found.about }, open, api, context);
+    if (decision !== undefined) return decision;
+    if (call.name === RUNS_AGAIN) {
+      await within(limits.answerMs, context, async (limited) => api.memo(ALLOWED_TO_RESTART, await options.serverStart(limited), limited), 'keeping the answer');
+    }
+    open.permit = permit;
+    return undefined;
+  };
+
+  const refusalNow = (ms: number, context: Context) => within(ms, context, options.refusal, 'looking up whether calls are switched off');
+  const refusedNow = (tool: string, why: string) => `${tool} did not run: every call is refused at the moment, because ${why}. Stop here and tell the person.`;
 
   return defineExtension({
     name: options.name,
@@ -129,63 +337,97 @@ export function gateExtension(options: GateOptions): Extension {
       hook(ToolTask, {
         // Whatever this throws blocks the call, by Pi Roam's own rule; a stop ends it.
         beforeTool: async (call, api, context) => {
-          permits.delete(api.taskId);
-          const refused = await options.refusal(context);
-          if (refused !== undefined) return { block: refusedNow(call.name, refused) };
-          const rule = toolRule(call.name);
-          switch (rule.kind) {
-            case 'allow': {
-              const unasked = await options.approvals.unasked(call, api, context);
-              return unasked === undefined ? undefined : { block: unasked };
-            }
-            case 'refuse': return { block: `${call.name} is switched off for agents: ${rule.why}.` };
-            case 'ask': return ask({ call, arguments: call.arguments as JsonObject, reasons: [rule.why], risks: toolRisks(call.name) }, api, context);
-            case 'guard': return guard(call.name as GuardedTool, call, api, context);
+          const open: OpenCall = { remarks: new Set() };
+          calls.set(api.taskId, open);
+          let runs = false;
+          try {
+            const refused = await refusalNow(limits.answerMs, context);
+            if (refused !== undefined) return { block: refusedNow(call.name, refused) };
+            const answer = await decide(call, open, api, context);
+            const goesOn = answer?.block === undefined && answer?.sleep === undefined;
+            // Not asked about now, but before: then only the answer to that question could let it run.
+            const unasked = goesOn && open.approved !== true
+              ? await within(limits.answerMs, context, (limited) => options.approvals.unasked(call, api, limited), 'looking up whether a person was asked') : undefined;
+            // A stopped call may have its result already: then nothing would remove what is kept for it.
+            context.abortSignal?.throwIfAborted();
+            if (unasked !== undefined) return { block: unasked };
+            runs = goesOn;
+            return answer;
+          } finally {
+            if (!runs) calls.delete(api.taskId);
           }
         },
         // Runs for every result, also a blocked, stopped or failed call's.
         afterTool: async (call, result, api, context) => {
-          permits.delete(api.taskId);
+          const remarks = calls.get(api.taskId)?.remarks;
+          calls.delete(api.taskId);
           await options.approvals.ended(api, context);
-          const texts = warnings.get(api.taskId);
-          warnings.delete(api.taskId);
-          if (texts === undefined) return undefined;
-          if (call.parent === undefined) return withDiagnostics(result, texts);
+          if (remarks === undefined || remarks.size === 0) return undefined;
+          if (call.parent === undefined) return withDiagnostics(result, remarks);
           // A script's call answers the script; the model reads the remarks on the script's own result.
-          warn(call.parent.taskId, texts);
+          remark(calls.get(call.parent.taskId), remarks);
           return undefined;
         },
       }),
     ],
-    wraps: GUARDED_TOOLS.map((name): Wrap => ({
+    wraps: FENCED_TOOLS.map((name): Wrap => ({
       kind: 'tool',
       tool: name,
       wrap: (tool) => ({
         ...tool,
         execute: async (args, api, context) => {
-          const permit = permits.get(api.taskId);
-          permits.delete(api.taskId);
-          if (permit === undefined) throw new Error(`${name} did not run: this call was not checked. Make it again.`);
-          if (!isDeepStrictEqual(plain(args), plain(permit.arguments))) {
-            throw new Error(`${name} did not run: another plugin changed the call after it was checked.`);
+          const no = (why: string) => new Error(`${name} did not run: ${why}`);
+          const open = calls.get(api.taskId);
+          // Pi Roam runs a call that was cut off again, without the hook. A restart cuts its own call off, so that one may
+          // say how the restart went, once there was one. It never starts one: nobody looked at the code since.
+          if (name === RUNS_AGAIN && open === undefined) {
+            const [allowed, started] = await within(limits.runMs, context, (limited) =>
+              Promise.all([api.memo<number>(ALLOWED_TO_RESTART, limited), options.serverStart(limited)]), `${name} did not run: looking up when the server started`);
+            if (allowed === undefined || allowed === started) {
+              throw no('it was cut off before the server restarted, and it is not repeated by itself. Make the call again, which asks a new question.');
+            }
+            // The tool keeps the server's start before it restarts, and only answers when it kept another one before. This one
+            // is no server's, so it only answers, whatever it kept.
+            const memo = (async () => -1) as unknown as typeof api.memo;
+            return tool.execute(args, { ...api, memo }, context);
           }
-          const now = await options.harness()?.location(conversationKey(api.conversationId), context);
-          if (api.env === undefined || now?.machine !== permit.location.machine || now.folder !== permit.location.folder) {
-            throw new Error(
-              `${name} did not run: this session moved to another folder or machine while the call was checked. Make it again.`,
-            );
-          }
-          // Switched on since the check: nothing starts any more.
-          const refused = await options.refusal(context);
+          // A call that waited in the tool itself, such as for a subagent, goes on: its start was checked.
+          if (!isGuarded(name) && api.wake !== undefined) return tool.execute(args, api, context);
+          const permit = open?.permit;
+          if (open !== undefined) delete open.permit;
+          if (permit === undefined) throw no('this call was not checked. Make it again.');
+          if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
+          const { arguments: checked, location, folders = [], place, basis } = permit;
+          await within(limits.runMs, context, async (limited) => {
+            const now = await locationOf(api.conversationId, limited);
+            if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
+              throw no('this session moved to another folder or machine while the call was checked. Make it again.');
+            }
+            if (place !== undefined && isGuarded(name)) {
+              const { env, target } = place;
+              if ((await asOpened(name, checked, env, limited)) !== checked || (await targetOf(name, checked, env, limited)) !== target) {
+                throw no('its path names another file than when it was checked. Make it again.');
+              }
+            }
+          }, `${name} did not run: the last look at its place`);
+          // Together, so that neither is older than the other when the call starts.
+          const [refused, basisNow] = await Promise.all([
+            refusalNow(limits.runMs, context),
+            basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
+          ]);
           if (refused !== undefined) throw new Error(refusedNow(name, refused));
-          return tool.execute(args, { ...api, env: permit.env }, context);
+          if (basis !== undefined && basisNow !== basis.digest) {
+            throw no(`${basis.name} changed after the question. Make the call again, which asks a new one.`);
+          }
+          // A person's Stop counts until the very start.
+          context.abortSignal?.throwIfAborted();
+          for (const folder of folders) allowedFolders.add(folder);
+          return tool.execute(plain(checked), place === undefined ? api : { ...api, env: place.env }, context);
         },
       }),
     })),
   });
 }
-
-const refusedNow = (tool: string, why: string) => `${tool} did not run: every call is refused at the moment, because ${why}. Stop here and tell the person.`;
 
 /** A block's text: the reason, then what the guards before it remarked. */
 const withRemarks = ({ reason, warnings }: Outcome) => [reason, ...warnings].filter((text) => text !== '').join('\n\n');
@@ -196,30 +438,56 @@ function withDiagnostics(result: ToolExecutionResult, texts: Iterable<string>): 
   return { ...result, diagnostics: [...(result.diagnostics ?? []), ...added] };
 }
 
-/** The arguments with a `file:` address written as a plain path: the tools decode such an address, the guards do not. */
-async function plainPath(tool: GuardedTool, args: JsonObject, env: ExecutionEnv, context: Context): Promise<JsonObject> {
-  if (tool === 'bash' || typeof args.path !== 'string' || !args.path.startsWith('file:')) return args;
-  return { ...args, path: await fullPath(args.path, env, context) };
+/**
+ * The arguments with the path the tool will open: another spelling where only that one exists, and a `file:` address as
+ * a plain path, because the tools decode such an address and the guards do not. The same object when nothing changes.
+ */
+async function asOpened(tool: GuardedTool, args: JsonObject, env: ExecutionEnv, context: Context): Promise<JsonObject> {
+  if (tool === 'bash' || typeof args.path !== 'string') return args;
+  const spelling = tool === 'write' ? args.path : (await openedPath(env, args.path, context)).path;
+  const path = spelling.startsWith('file:') ? await fullPath(env, spelling, context) : spelling;
+  return path === args.path ? args : { ...args, path };
 }
 
-async function fullPath(path: string, env: ExecutionEnv, context: Context): Promise<string> {
-  const full = await env.absolutePath(path, context);
-  if (!full.ok) throw full.error;
-  return full.value;
+/** What the call would change of Pi Roam's own settings and plugins; `content` as `settingsFile` answers it. */
+async function settingsFindings(
+  tool: GuardedTool, args: JsonObject, target: string | undefined, env: ExecutionEnv, places: () => Promise<Places>, context: Context,
+): Promise<Awaited<ReturnType<typeof settingsFile>>> {
+  if (tool === 'read') return { findings: [] };
+  if (tool === 'bash' || target === undefined) return { findings: await settingsCommand(env, String(args.command), await places(), context) };
+  return settingsFile({ tool, path: await fullPath(env, String(args.path), context), real: target, args }, await places(), context);
 }
 
-/** What the call would change of Pi Roam's own settings, if anything. */
-async function settingsFinding(tool: GuardedTool, args: JsonObject, env: ExecutionEnv, at: Installation, context: Context) {
-  if (tool === 'read') return undefined;
-  if (tool === 'bash') return settingsCommand(String(args.command), env.cwd, at.kit);
-  const path = await fullPath(String(args.path), env, context);
-  return settingsFile(env, path, { home: at.home, kit: at.kit, extra: extraFolders() }, context);
+/** Where the path of a call leads, links followed; `undefined` for `bash`, whose paths only the shell knows. */
+const targetOf = async (tool: GuardedTool, args: JsonObject, env: ExecutionEnv, context: Context) =>
+  tool === 'bash' ? undefined : realPlace(await fullPath(env, String(args.path), context), context);
+
+/** What `decision` answers Pi Roam, or `undefined` when it is not a whole one. */
+function understood(decision: unknown): 'run' | { readonly block: string } | { readonly sleep: GateSleep } | undefined {
+  const { kind, reason, sleep } = fieldsOf(decision);
+  if (kind === 'run') return 'run';
+  if (kind === 'block') return isText(reason) ? { block: reason } : undefined;
+  return kind === 'sleep' && isSleep(sleep) ? { sleep } : undefined;
 }
 
-/** Folders this Pi's own process was started with instead of the usual ones. */
-const extraFolders = () =>
-  ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']
-    .flatMap((name) => (process.env[name] ? [`${process.env[name]}/pi`] : []));
+/** Whether Pi Roam can wait for `value`: a time, signals, or both. */
+function isSleep(value: unknown): value is GateSleep {
+  const { until, signals } = fieldsOf(value);
+  if (until !== undefined && !(typeof until === 'number' && Number.isFinite(until) && until >= 0)) return false;
+  if (signals === undefined) return until !== undefined;
+  return Array.isArray(signals) && signals.length > 0 && signals.map(fieldsOf).every(({ signal, key }) => isText(signal) && isText(key));
+}
 
-/** `value` as Pi Roam stores it: without fields that are `undefined`. */
-const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+
+/** `value` as Pi Roam stores it: a copy without fields that are `undefined`. */
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+const frozenCopy = (value: unknown): JsonObject => frozen(plain(value) as JsonObject);
+
+function frozen<T>(value: T): T {
+  if (typeof value === 'object' && value !== null) Object.values(Object.freeze(value)).forEach(frozen);
+  return value;
+}

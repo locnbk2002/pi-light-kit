@@ -12,7 +12,7 @@ import {
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
 import { ServerRuntime } from '@earendil-works/pi-roam/v1/server';
 import { refused } from '@earendil-works/pi-roam/v1/testing';
-import { callAnswer, context, eventually, script, scriptValue, World } from '../../guards/test/world.ts';
+import { callAnswer, context, eventually, script, scriptValue, standIn, World } from '../../guards/test/world.ts';
 import { Answers, EditorApproval, type ShownCall, WaitingCalls } from '../contract.ts';
 import { cardDigest } from '../digest.ts';
 import { archivedSessions, lastArchive } from '../pi-roam-store.ts';
@@ -28,7 +28,7 @@ before(async () => {
   front = await beforeGate();
   world = await World.start({ questions: 'open', plugins: [front.plugin] });
   who = people(world);
-  await world.proveHome();
+  await world.proveFolders();
 });
 afterEach(async () => {
   await world.afterGate({});
@@ -213,7 +213,7 @@ test('a command that the rules refuse by now does not run, although a person all
   await front.quiet();
   const guard = join(world.kit, 'extensions/kit-runtime/hooks/destructive-command-guard.cjs');
   const text = readFileSync(guard, 'utf8');
-  await writeFile(guard, "console.error('refused by now'); process.exit(2);");
+  await writeFile(guard, standIn("console.error('refused by now'); process.exit(2);"));
   try {
     await who.answer(asked!.request, true);
     assert.match((await texts(session))[0]!, /refused by now/);
@@ -522,8 +522,8 @@ test("a session learns nothing of another session's answer, and of its own only 
 
 /** A question as another plugin in the same worker could raise it, for a call that is none. */
 const card = (text: string): ShownCall => {
-  const shown = { tool: 'bash', kind: 'command', text, options: [], characters: text.length, lines: 1, reasons: [], risks: [] } as const;
-  return { ...shown, options: [], reasons: [], risks: [], digest: cardDigest(shown as unknown as ShownCall) };
+  const shown = { tool: 'bash', kind: 'command', text, options: [], things: [], plugins: [], characters: text.length, lines: 1, reasons: [], risks: [] } as const;
+  return { ...shown, options: [], things: [], plugins: [], reasons: [], risks: [], digest: cardDigest(shown as unknown as ShownCall) };
 };
 const raise = async (ctx: Parameters<Parameters<typeof who.as>[1]>[0], session: SessionId, input: ShownCall, invocation: string) =>
   (await (await ctx.get(SessionRequestWrites, { session })).raise({

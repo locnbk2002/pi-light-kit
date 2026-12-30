@@ -7,8 +7,7 @@
 import { posix } from 'node:path';
 import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
-import type { Installation } from '../installation.ts';
-import { realPlace } from '../roam-settings.ts';
+import { placeSeen } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
@@ -23,7 +22,11 @@ type Call = {
   /** The file of a `read`, `write` or `edit`, in full. */
   readonly path: string | undefined;
   readonly env: ExecutionEnv;
-  readonly at: Installation;
+  readonly home: string;
+  /** The folders in which each folder is a plugin: writing its files asks nobody, because only an apply runs them. */
+  readonly pluginsIn?: readonly string[];
+  /** Folders in which a person let this session change files. */
+  readonly allowed?: readonly string[];
 };
 
 /** More files than this are more than a person can follow: the owner decides. All of them are looked up even so. */
@@ -31,22 +34,26 @@ const MAX_FILES = 1_000;
 const AT_ONCE = 16;
 const MAX_NAMED = 3;
 
-export async function checkRules({ tool, arguments: args, path, env, at }: Call, context: Context): Promise<Ruled> {
+export async function checkRules({ tool, arguments: args, path, env, home, pluginsIn = [], allowed = [] }: Call, context: Context): Promise<Ruled> {
   const cwd = env.cwd.replace(/(.)\/+$/, '$1');
-  const work = [...new Set([cwd, (await followed(env, cwd, context)) ?? cwd])];
+  const work = [...new Set([cwd, await placeSeen(cwd, context)])];
+  const plugins = [...new Set([...pluginsIn, ...(await Promise.all(pluginsIn.map((folder) => placeSeen(folder, context))))])];
+  const own = [...work, ...allowed, ...OPEN_FOLDERS];
+  const mayWrite = (at: string) => DEVICES.has(at) || at.startsWith('/dev/fd/') || own.some((folder) => isWithin(at, folder))
+    || plugins.some((folder) => isWithin(at, folder) && /^\/[^/]+\/[^/]/.test(at.slice(folder.length)));
   if (tool !== 'bash') {
-    return ruled(await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], work, env, at, context));
+    return ruled(await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], mayWrite, env, home, context));
   }
-  const { findings, touches, locals } = checkCommand(String(args.command), cwd, at.home, work.at(-1));
-  return ruled([...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, work, env, at, context))]);
+  const { findings, touches, locals } = checkCommand(String(args.command), cwd, home, work.at(-1));
+  return ruled([...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, mayWrite, env, home, context))]);
 }
 
 /** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */
 async function localFindings(locals: readonly Local[], work: readonly string[], env: ExecutionEnv, context: Context): Promise<readonly Finding[]> {
   const findings = await inTurn(locals, async ({ named, environment }): Promise<readonly Finding[]> => {
-    const real = await followed(env, named, context);
+    const real = await placeSeen(named, context);
     const elsewhere = (why: string): readonly Finding[] => [{ verdict: 'ask', reason: `installs programs, and ${posix.normalize(named)} ${why}`, risk: 'machine' }];
-    if (real === undefined || !work.some((folder) => isWithin(real, folder))) return elsewhere('leads out of this project');
+    if (!work.some((folder) => isWithin(real, folder))) return elsewhere('leads out of this project');
     // One that is not there yet is made in this project.
     const [folder, config] = environment ? await Promise.all([env.exists(real, context), env.exists(`${real}/pyvenv.cfg`, context)]) : [];
     return folder !== undefined && !(folder.ok && !folder.value) && !(config!.ok && config!.value) ? elsewhere('is no virtual environment') : [];
@@ -64,10 +71,9 @@ function ruled(findings: readonly Finding[]): Ruled {
   };
 }
 
-async function fileFindings(touches: readonly Touch[], work: readonly string[], env: ExecutionEnv, at: Installation, context: Context): Promise<readonly Finding[]> {
-  const own = [...work, ...OPEN_FOLDERS];
-  const mayWrite = (path: string) => DEVICES.has(path) || path.startsWith('/dev/fd/') || own.some((folder) => isWithin(path, folder));
-
+async function fileFindings(
+  touches: readonly Touch[], mayWrite: (path: string) => boolean, env: ExecutionEnv, home: string, context: Context,
+): Promise<readonly Finding[]> {
   const seen = new Map<string, Touch>();
   const deleted: Touch[] = [];
   for (const touch of touches) {
@@ -83,29 +89,28 @@ async function fileFindings(touches: readonly Touch[], work: readonly string[], 
     // A pattern is judged by the folder it stands in, and by what it could match.
     const pattern = /[*?[]/.test(path);
     const place = pattern ? folderOf(path) : path;
-    const real = await followed(env, pattern ? folderOf(named) : named, context);
+    const real = await placeSeen(pattern ? folderOf(named) : named, context);
     if (!sure) {
-      const found = real === undefined ? undefined : await env.exists(real, context);
-      if (found?.ok !== true || !found.value) return { findings: [] };
+      const found = await env.exists(real, context);
+      if (!found.ok || !found.value) return { findings: [] };
     }
-    const names = pattern ? [path, `${real ?? place}${path.slice(place.length)}`] : [path, real ?? path];
-    const findings = names.flatMap((name) => secretFinding(name, at.home, pattern, contents));
-    // A link that leads nowhere yet may lead anywhere.
-    if (!writes || (mayWrite(place) && real !== undefined && mayWrite(real))) return { findings };
-    return { findings, outside: real === undefined ? `${path} (a link that leads nowhere yet)` : real === place ? path : `${path} (in truth ${real}${path.slice(place.length)})` };
+    const names = pattern ? [path, `${real}${path.slice(place.length)}`] : [path, real];
+    const findings = names.flatMap((name) => secretFinding(name, home, pattern, contents));
+    if (!writes || (mayWrite(place) && mayWrite(real))) return { findings };
+    return { findings, outside: real === place ? path : `${path} (in truth ${real}${path.slice(place.length)})` };
   });
   const findings = looked.flatMap((each) => each.findings);
   // A link can lead to what may never be deleted.
-  const home = await followed(env, at.home, context);
+  const realHome = await placeSeen(home, context);
   const places = await inTurn(deleted, async ({ named, deletes }) => {
     const cut = named.lastIndexOf('/');
     // Of a link itself only the link goes.
-    if (deletes === 'inside' || cut === named.length - 1) return followed(env, named || '/', context);
-    const folder = await followed(env, named.slice(0, cut) || '/', context);
-    return folder === undefined ? undefined : posix.join(folder, named.slice(cut + 1));
+    if (deletes === 'inside' || cut === named.length - 1) return placeSeen(named || '/', context);
+    const folder = await placeSeen(named.slice(0, cut) || '/', context);
+    return posix.join(folder, named.slice(cut + 1));
   });
   for (const real of places) {
-    if (real === '/' || real === at.home || (real !== undefined && real === home)) findings.push({ verdict: 'deny', reason: `deletes ${real === '/' ? 'the whole system' : 'the home folder'} (rm)` });
+    if (real === '/' || real === home || real === realHome) findings.push({ verdict: 'deny', reason: `deletes ${real === '/' ? 'the whole system' : 'the home folder'} (rm)` });
   }
   const outside = [...new Set(looked.flatMap((each) => each.outside ?? []))];
   if (outside.length > 0) {
@@ -114,20 +119,6 @@ async function fileFindings(touches: readonly Touch[], work: readonly string[], 
   }
   if (seen.size > MAX_FILES) findings.push({ verdict: 'ask', reason: 'names more files than a person can check', risk: 'unknown' });
   return findings;
-}
-
-/**
- * Where `path` leads, links followed; `undefined` for a link that leads nowhere yet. A `..` behind a link leaves the
- * folder the link leads to.
- */
-export async function followed(env: ExecutionEnv, path: string, context: Context): Promise<string | undefined> {
-  for (let left = path; ;) {
-    const up = /[^/]\/+\.\.(?=\/|$)/.exec(left);
-    if (up === null) return realPlace(env, posix.normalize(left), context);
-    const real = await realPlace(env, posix.normalize(left.slice(0, up.index + 1)), context);
-    if (real === undefined) return undefined;
-    left = posix.join(real, '..') + left.slice(up.index + up[0].length);
-  }
 }
 
 /** `each` for all `items`, a few at a time, with the answers in the order of the items. */

@@ -28,7 +28,7 @@ const started = async (world: World, ...answers: readonly string[]): Promise<Ses
 async function inWorld(options: WorldOptions, run: (world: World) => Promise<void>): Promise<void> {
   const world = await World.start({ questions: 'open', ...options });
   try {
-    await world.proveHome();
+    await world.proveFolders();
     await run(world);
   } finally {
     await world.close();
@@ -162,7 +162,7 @@ test('a call that was let through before the switch does not start after it, and
       const own = await ctx.get(Answers, { session: waiting });
       const request = (await (await ctx.get(SessionRequestWrites, { session: waiting })).raise({
         type: 'locbt.kit.approval', why: 'x', origin: { conversation: '1', toolCall: 'c' }, invocation: '1',
-        input: { tool: 'bash', kind: 'command', options: [], text: 'x', characters: 1, lines: 1, reasons: [], risks: [], digest: 'x' },
+        input: { tool: 'bash', kind: 'command', options: [], things: [], plugins: [], text: 'x', characters: 1, lines: 1, reasons: [], risks: [], digest: 'x' },
       }, ctx)).request;
       const about = { request, conversation: '1', call: 'c', task: '1', action: 'x', card: 'x' };
       await refused(own.record({ ...about, title: 'x' }, ctx), 'forbidden');

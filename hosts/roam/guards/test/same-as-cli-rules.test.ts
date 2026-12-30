@@ -11,7 +11,8 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1';
 import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
-import { checkRules, followed } from '../rules/check.ts';
+import { realPlace } from '../roam-settings.ts';
+import { checkRules } from '../rules/check.ts';
 import { checkCommand } from '../rules/check-command.ts';
 import { RISKS } from '../rules/risks.ts';
 import { RULE_CASES, type RuleCase, type Verdict } from './rule-cases.ts';
@@ -48,10 +49,9 @@ const textOf = ([call]: RuleCase) => (typeof call === 'string' ? call : `${call.
 
 async function inRoam([call]: RuleCase) {
   const env = new NodeExecutionEnv({ cwd: work });
-  const at = { node: '/usr/bin/node', kit: '/opt/kit', home };
-  if (typeof call === 'string') return checkRules({ tool: 'bash', arguments: { command: call }, path: undefined, env, at }, context);
+  if (typeof call === 'string') return checkRules({ tool: 'bash', arguments: { command: call }, path: undefined, env, home }, context);
   const path = call.path.startsWith('~') ? home + call.path.slice(1) : join(call.path.startsWith('/') ? '/' : work, call.path);
-  return checkRules({ tool: call.tool, arguments: call, path, env, at }, context);
+  return checkRules({ tool: call.tool, arguments: call, path, env, home }, context);
 }
 
 test('every call of the table gets the verdict of the CLI, or the one listed beside it', async (t) => {
@@ -160,9 +160,8 @@ test('links before `..` lead where the shell and the program really go', async (
   await symlink(home, join(root, 'to-home'));
   await symlink(join(home, '.ssh'), join(work, 'keys'));
   const places = async (command: string) => {
-    const env = new NodeExecutionEnv({ cwd: work });
     const { touches } = checkCommand(command, work, home);
-    return Promise.all(touches.filter(({ path, writes }) => writes && path.endsWith('/f')).map(({ named }) => followed(env, named, context)));
+    return Promise.all(touches.filter(({ path, writes }) => writes && path.endsWith('/f')).map(({ named }) => realPlace(named, context)));
   };
   const cases: readonly (readonly [command: string, place: string])[] = [
     ['cd -P near/.. && echo x > f', join(far, 'f')], ['cd -P near && cd .. && echo x > f', join(far, 'f')], ['cd -P -- near/.. && touch ./f', join(far, 'f')],
@@ -266,12 +265,11 @@ test('no limit hides what never runs', async () => {
 test('the reasons of a call have one order, however fast its files are looked up', async () => {
   const command = 'cat .env ~/.gnupg/*; cp a /opt/b /opt/a; git push; curl https://example.com';
   const env = new NodeExecutionEnv({ cwd: work });
-  const slow = Object.create(env, { canonicalPath: { value: async (path: string, inner: typeof context) => {
+  const slow = Object.create(env, { exists: { value: async (path: string, inner: typeof context) => {
     await new Promise((resolve) => setTimeout(resolve, Math.random() * 20));
-    return env.canonicalPath(path, inner);
+    return env.exists(path, inner);
   } } }) as NodeExecutionEnv;
-  const at = { node: '/usr/bin/node', kit: '/opt/kit', home };
-  const runs = await Promise.all(Array.from({ length: 8 }, () => checkRules({ tool: 'bash', arguments: { command }, path: undefined, env: slow, at }, context)));
+  const runs = await Promise.all(Array.from({ length: 8 }, () => checkRules({ tool: 'bash', arguments: { command }, path: undefined, env: slow, home }, context)));
   for (const { reasons, risks } of runs) assert.deepEqual([reasons, risks], [runs[0]!.reasons, runs[0]!.risks]);
 });
 

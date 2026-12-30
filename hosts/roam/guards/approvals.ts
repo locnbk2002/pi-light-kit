@@ -1,5 +1,9 @@
 // Where a question of the gate goes to a person, and what their answer lets run. See also ../approvals.
 //
+// The gate asks here for every call that is neither allowed nor blocked, on every pass: a parked call that wakes is
+// checked again from the start, and only then its answer is looked up. The gate waits a few seconds for that and blocks
+// then, so nothing here waits for a person: the call sleeps, and the answer wakes it.
+//
 // A call that needs a person is parked, and a request with the exact call goes to the people who may answer. The call is
 // bound by a digest of everything it would do: tool, final arguments, folder, machine, the file it reaches, reasons and
 // who may answer. The digest is kept with the call before anybody is asked, so every later pass of the gate compares
@@ -9,6 +13,10 @@
 //
 // Pi Roam runs the gate again from the top on every wake (an answer, a restart, an update of a plugin), so all of this
 // is safe to repeat: the same call raises the same request, and nothing here runs a call by itself.
+//
+// One case comes from Pi Roam and is accepted: when it stops in the middle of an approved call and starts again, it runs a
+// tool that says it may be repeated ("replay: safe") a second time with the stored arguments, without the gate. That
+// concerns only tools the gate does not know: its wrapper around all others lets an approved call run once.
 
 import {
   type Context, type Ctx, type JsonObject, type JsonValue, type PiRoamPrincipal, type RequestId, type SessionId, SessionRequestWrites, withAbortSignal,
@@ -19,27 +27,43 @@ import { kitPlugin } from '../../../plugin.ts';
 import { type Answer, Answers, EditorApproval, headline, LASTS_MS, OwnerApproval } from '../approvals/contract.ts';
 import { digestOf } from '../approvals/digest.ts';
 import { cut, shownCall, visibleLine } from '../approvals/shown-call.ts';
+import { within } from './deadline.ts';
 import { messageOf } from './guard-scripts.ts';
+import type { Identified } from './identify.ts';
+import type { NamedPlugin } from './plugin-code.ts';
 
 export type HookAnswer = Awaited<ReturnType<ToolHooks['beforeTool']>>;
 
-/** What a person decides: this call, with these arguments, in this place. */
+/** What a person decides: this exact call, once, in this place. Both sets of arguments are frozen copies. */
 export type Question = {
   readonly call: ToolHookCall;
   /** The arguments it would run with, after the guards' changes. */
   readonly arguments: JsonObject;
-  /** The folder and machine it would run in; `undefined` for a tool that works on neither. */
+  /** Where the conversation works, whatever the tool is; `undefined` only when it works nowhere. */
   readonly location: Location | undefined;
   /** The file a `read`, `write` or `edit` would reach, in full. */
   readonly path?: string;
-  /** Where that leads, links followed; without it, a link that leads nowhere yet. */
+  /** Where that leads, links followed. */
   readonly target?: string;
+  /** Why it needs a person, one reason or more, in words that follow "because". */
   readonly reasons: readonly string[];
+  /** The plugin code it would run, one by one, and the reason without it, for a card that lists it. */
+  readonly code?: { readonly why: string; readonly plugins: readonly NamedPlugin[] };
+  /** The things and places whose ids are in the arguments, with their kinds and names as they are now. */
+  readonly things: readonly Identified[];
+  /**
+   * A digest of what the question is about besides the call: the plugin code it would run, or the `pi.json` it changes. An
+   * answer holds for this digest alone, and the gate blocks a call whose digest changed since its first question.
+   */
+  readonly basis?: string | undefined;
   /** What makes it high-risk, in a few words each: only the owner may answer then. */
   readonly risks: readonly string[];
 };
 
-/** `run`: a person allowed exactly this. `sleep`: nobody answered yet. */
+/**
+ * `run`: a person allowed exactly this. `sleep`: nobody answered yet; it needs a time, signals or both. The gate blocks on
+ * anything else, also on a `block` without a reason.
+ */
 export type Decision =
   | { readonly kind: 'run' }
   | { readonly kind: 'block'; readonly reason: string }
@@ -61,12 +85,6 @@ const refused = ({ call, reasons }: Question, outcome: string): Decision => ({
   reason: `${call.name} did not run: it needs a person's approval because ${reasons.join('; and because ')}.\n${outcome} ${NO_OTHER_WAY}`,
 });
 
-export const noApprovals: Approvals = {
-  decide: async (question) => refused(question, 'This Pi cannot ask for approvals.'),
-  unasked: async () => undefined,
-  ended: async () => {},
-};
-
 const CHANGED = 'The call, its place or the reasons are no longer what the person was asked about. If it is still needed, make the call again.';
 
 /** The memos of a waiting call's task. */
@@ -74,10 +92,13 @@ const ACTION = kitPlugin.id('approval-action');
 const REQUEST = kitPlugin.id('approval-request');
 const RECORDED = kitPlugin.id('approval-recorded');
 const DEADLINE = kitPlugin.id('approval-deadline');
+const THINGS = kitPlugin.id('approval-things');
 
 /** How soon a waiting call looks again when nothing can wake it: at first, and at most. */
 const RETRY_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
+/** How long an answer is looked up. Less than the gate gives, so that a call without one goes on waiting. */
+const LOOKUP_MS = 2_000;
 /** How long the end of a call waits for the server; what it misses is made up for at the next end, or when the worker starts. */
 const END_MS = 5_000;
 
@@ -95,12 +116,16 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
   };
 
   const decide: Approvals['decide'] = async (question, api, context) => {
-    const { call, arguments: args, location, path, target, reasons, risks } = question;
+    const { call, arguments: args, location, path, target, reasons, risks, code } = question;
     const action = actionOf(question);
     if ((await api.memo<string>(ACTION, action, context)) !== action) {
       return refused(question, CHANGED);
     }
-    const shown = shownCall({ tool: call.name, arguments: args, path, target, location, reasons, risks });
+    // As they were named when it was asked: the ids are what the answer holds for, and a name can change meanwhile.
+    const things = await api.memo<Identified[]>(THINGS, [...question.things], context);
+    // A list of its own on the card, where that has one.
+    const why = code === undefined ? reasons : [code.why];
+    const shown = shownCall({ tool: call.name, arguments: args, path, target, location, reasons: why, risks, things, plugins: code?.plugins ?? [] });
     if ('tooLong' in shown) return refused(question, `Nobody was asked, because ${shown.tooLong}. Split it into smaller calls, each short enough to read.`);
 
     // Kept with the call, so that a restart gives it no more time.
@@ -108,12 +133,12 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     let request = await api.memo<RequestId>(REQUEST, context);
     if (request === undefined) {
       const ownerOnly = risks.length > 0;
-      const why = cut(reasons.map((reason) => `${reason[0]!.toUpperCase()}${visibleLine(reason.slice(1))}.`).join('\n'), 4_000);
+      const text = cut(why.map((reason) => `${reason[0]!.toUpperCase()}${visibleLine(reason.slice(1))}.`).join('\n'), 4_000);
       const to = ownerOnly ? [(await chord(async (ctx) => (await ctx.get(Answers, { session })).owner({}, ctx), context)).person] : undefined;
       const invocation = withRequestInvocation({ conversationId: api.conversationId, callId: call.id, taskId: api.taskId }, context);
       const type = ownerOnly ? OwnerApproval : EditorApproval;
       // The same call always gets the same request back, so a crash right after this line asks nobody twice.
-      const receipt = await raiseAsAgents(type, { input: shown, why, ...(to === undefined ? {} : { to }) }, invocation);
+      const receipt = await raiseAsAgents(type, { input: shown, why: text, ...(to === undefined ? {} : { to }) }, invocation);
       request = await api.memo(REQUEST, receipt.request, context);
     }
     const about = { request, conversation: String(api.conversationId), call: call.id, task: String(api.taskId), action, card: shown.digest };
@@ -126,7 +151,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     }
     let answer: Answer;
     try {
-      answer = await chord(async (ctx) => (await ctx.get(Answers, { session })).answer(about, ctx), context);
+      answer = await within(LOOKUP_MS, context, (limited) => chord(async (ctx) => (await ctx.get(Answers, { session })).answer(about, ctx), limited), 'looking it up');
     } catch (error) {
       context.abortSignal?.throwIfAborted();
       if (isRefusal(error)) throw error;
@@ -186,9 +211,9 @@ export async function withdraw(session: SessionId, request: RequestId, ctx: Work
 const isRefusal = (error: unknown): boolean => /forbidden|invalid/.test(String((error as { code?: unknown })?.code)) || messageOf(error).startsWith('locbt.kit:');
 
 /** A digest of everything an approval covers. */
-export function actionOf({ call, arguments: args, location, path, target, reasons, risks }: Question): string {
+export function actionOf({ call, arguments: args, location, path, target, reasons, risks, basis }: Omit<Question, 'things'>): string {
   const place = location === undefined ? null : { folder: location.folder, machine: location.machine };
-  return digestOf({ tool: call.name, arguments: args, place, path: path ?? null, target: target ?? null, reasons, risks });
+  return digestOf({ tool: call.name, arguments: args, place, path: path ?? null, target: target ?? null, reasons, risks, basis: basis ?? null });
 }
 
 /** Whether a task's memos say that its call raises, or is about to raise, a request the server has not written down. */

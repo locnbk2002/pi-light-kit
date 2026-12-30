@@ -18,6 +18,7 @@ import { messages } from './messages.ts';
 export const TEXT_MAX = 20_000;
 export const REASON_MAX = 1_000;
 export const REASONS_MAX = 20;
+export const PLUGINS_MAX = 100;
 
 /**
  * The whole call as a person reads it. Its texts come from the agent: they are shown as text, never as markup, and with
@@ -39,6 +40,10 @@ export const ShownCall = obj({
   folder: opt(str({ max: TEXT_MAX })),
   /** The machine's id as a thing; the page looks up its name. */
   machine: opt(str({ max: 200 })),
+  /** What the ids in its arguments stand for. */
+  things: arr(obj({ id: str({ max: 200 }), kind: str({ max: 200 }), name: str({ max: TEXT_MAX }) }), { max: 20 }),
+  /** The plugins and sources whose code it would run, each with what is known of it; `unfixed`: nobody knows yet which version. */
+  plugins: arr(obj({ name: str({ max: TEXT_MAX }), where: str({ max: TEXT_MAX }), says: str({ max: TEXT_MAX }), unfixed: bool() }), { max: PLUGINS_MAX }),
   reasons: arr(str({ max: REASON_MAX }), { max: REASONS_MAX }),
   /** Why only the owner may answer, in a few words each; empty for an ordinary question. */
   risks: arr(str({ max: 100 }), { max: 20 }),

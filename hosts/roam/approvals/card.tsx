@@ -20,10 +20,11 @@ const FOLDED_CHARACTERS = 700;
 
 export function ApprovalForm({ input, workspace, canAnswer, pending, failed, answer, mine }: Props) {
   const { t } = useMessages(messages);
-  const { path, target, options, folder, risks, digest } = input;
+  const { path, target, options, folder, risks, digest, things, plugins } = input;
   const long = input.lines > FOLDED_LINES || input.text.length > FOLDED_CHARACTERS;
   const [opened, setOpened] = useState(false);
-  const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value])].some((text) => text?.includes('\\u{'));
+  const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value]),
+    ...things.map(({ name }) => name), ...plugins.flatMap(({ name, where, says }) => [name, where, says])].some((text) => text?.includes('\\u{'));
   return (
     <Stack align="stretch" gap="small" data-kit-approval="">
       <dl className={styles.facts}>
@@ -31,9 +32,11 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
         {path !== undefined && <Fact name={t('file')}>{path}</Fact>}
         {target !== undefined && <Fact name={t('target')}>{target}</Fact>}
         {options.map(({ name, value }) => <Fact key={name} name={t('option')}>{`${name} = ${value}`}</Fact>)}
+        {things.map(({ id, kind, name }) => <Fact key={id} name={t('thing')}>{`${name} (${kind}, ${id})`}</Fact>)}
         {folder !== undefined && <Fact name={t('folder')}>{folder}</Fact>}
         {input.machine !== undefined && <Fact name={t('machine')}><Machine id={input.machine} at={workspace} /></Fact>}
       </dl>
+      {plugins.length > 0 && <Plugins plugins={plugins} />}
       {input.text !== '' && <CallText input={input} long={long} onOpen={() => setOpened(true)} />}
       {escaped && <Text className={styles.hint}>{t('escaped')}</Text>}
       {risks.length > 0 && <Text className={styles.warning}>{t('ownerOnly', risks.join('; '))}</Text>}
@@ -67,6 +70,27 @@ function Fact({ name, children }: { readonly name: string; readonly children: Re
       <dt>{name}</dt>
       <dd>{children}</dd>
     </div>
+  );
+}
+
+/** Every plugin and source by itself: never folded, because this is what the answer is about. */
+function Plugins({ plugins }: { readonly plugins: ShownCall['plugins'] }) {
+  const { t } = useMessages(messages);
+  return (
+    <section aria-label={t('plugins')}>
+      <Text className={styles.warning}>{t('plugins')}</Text>
+      <ul className={styles.plugins}>
+        {plugins.map(({ name, where, says, unfixed }, index) => (
+          // One plugin can be there twice, from two places.
+          <li key={index}>
+            <strong>{name}</strong>
+            <span>{says}</span>
+            <span className={styles.where}>{where}</span>
+            {unfixed && <span className={styles.warning}>{t('unfixed')}</span>}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

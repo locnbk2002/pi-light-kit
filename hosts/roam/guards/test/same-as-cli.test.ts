@@ -10,7 +10,7 @@ import { GUARDS } from '../guard-scripts.ts';
 import { guardFolder } from '../installation.ts';
 import { GUARDED_TOOLS } from '../tool-rules.ts';
 import { GUARD_CASES } from './guard-cases.ts';
-import { callAnswer, KIT, type Result, World } from './world.ts';
+import { callAnswer, KIT, type Result, standIn, World } from './world.ts';
 
 type Seen = {
   readonly verdict: 'allow' | 'ask' | 'block';
@@ -35,6 +35,7 @@ before(async () => {
     writeFile(join(folder, 'show.sh'), 'true'),
     writeFile(join(folder, 'big.txt'), 'a line of text\n'.repeat(200_000)), writeFile(join(folder, 'medium.txt'), 'a line of text\n'.repeat(20_000)),
   ]);
+  await world.proveFolders();
   await world.afterGate({ dryRun: true });
   cli = await cliBridge();
 });
@@ -113,7 +114,7 @@ console.log(JSON.stringify({ hookSpecificOutput: { updatedInput: ${change}, addi
   const replaced = { 'scout-block.cjs': answer('{ command: tool_input.command + " | head" }'), 'context-firewall.cjs': answer('{ ...tool_input, timeout: 7 }') };
   for (const [script, text] of Object.entries(replaced)) {
     await rename(join(hooks, script), join(hooks, `${script}.kept`));
-    await writeFile(join(hooks, script), text);
+    await writeFile(join(hooks, script), standIn(text));
   }
   try {
     const input = { command: 'ls src', timeout: 30 };

@@ -12,7 +12,11 @@ export type ToolRule =
   /** Never runs, whoever would approve it. */
   | { readonly kind: 'refuse'; readonly why: string }
   /** A person decides. */
-  | { readonly kind: 'ask'; readonly why: string };
+  | { readonly kind: 'ask'; readonly why: string }
+  /** Runs without a check on the machine Pi Roam runs on, and never on any other. */
+  | { readonly kind: 'place'; readonly why: string }
+  /** Runs without a check for a thing of a `PASSIVE_KINDS` kind; for any other a person decides. */
+  | { readonly kind: 'thing'; readonly why: string };
 
 /** The tools whose calls the kit's guard scripts check. */
 export const GUARDED_TOOLS = ['read', 'write', 'edit', 'bash'] as const;
@@ -32,17 +36,14 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__context__tools__read: 'reads this conversation',
 
   // Subagents: every tool they call passes this gate too.
-  pi__subagents__tools__spawn: 'starts a subagent, whose calls are checked like these',
   pi__subagents__tools__send: 'messages a subagent of this session',
   pi__subagents__tools__answer: "reads a subagent's last answer",
-  pi__subagents__tools__update: "changes a subagent's model, folder or tools; its calls stay checked where it works then",
   pi__subagents__tools__stop: 'stops a subagent of this session',
   pi__subagents__tools__list: "lists this session's subagents",
 
   // Places and things.
   pi__things__workspace__things: 'lists things the agents may see',
   pi__things__workspace__workspaces: 'lists places the agents have a role in',
-  pi__things__workspace__open: 'shows a thing beside the conversation, only to people who may see it',
   pi__things__workspace__rename: 'changes a name, which can be changed back',
   pi__things__workspace__archived: 'lists archived places',
   pi__things__workspace__preview_move: 'says what a move would change and moves nothing',
@@ -108,12 +109,29 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__vcs__tools__config: SWITCHES,
 };
 
+const HERE = 'agents work only on the machine Pi Roam runs on, because the kit cannot check their calls on another one. Leave `machine` out';
+
+/** Tools whose arguments decide, each with the reason it asks or is refused. */
+export const DEPENDS: Readonly<Record<string, Extract<ToolRule, { readonly kind: 'place' | 'thing' }>>> = {
+  pi__subagents__tools__spawn: { kind: 'place', why: HERE },
+  pi__subagents__tools__update: { kind: 'place', why: HERE },
+  // The page of a thing opens by itself for everybody who looks at the session.
+  pi__things__workspace__open: { kind: 'thing', why: 'it opens a page for everybody in this session that may run code or change settings' },
+};
+
+/** Kinds of things whose page only shows what people wrote or what agents said. */
+export const PASSIVE_KINDS: ReadonlySet<string> = new Set(['pi.markdown-documents.document', 'pi.canvas.board', 'pi.sessions.agent']);
+
 const PLUGINS = "changes which code runs in Pi Roam, with access to all of this Pi's data";
 const MCP = 'can start a program or change which outside tools the agents get';
 const ACCESS = 'changes who can reach what';
 const SETTINGS = "changes Pi Roam's settings for the agents";
 
-/** Reviewed tools that ask, each with the reason a person reads. A tool that is on neither list asks too. */
+/**
+ * Reviewed tools that ask, each with the reason a person reads. A tool that is on no list asks too. A person decides on
+ * exactly the arguments of the call. Some of these tools take a name and look up what has it only while they run; the
+ * question therefore shows the ids in the arguments, and what had them when it was asked.
+ */
 export const ASKS: Readonly<Record<string, string>> = {
   pi__control__plugins__install: PLUGINS,
   pi__control__plugins__new: PLUGINS,
@@ -121,8 +139,8 @@ export const ASKS: Readonly<Record<string, string>> = {
   pi__control__plugins__retry: PLUGINS,
   pi__control__plugins__remove: PLUGINS,
   pi__control__plugins__switch: PLUGINS,
-  pi__control__plugins__apply: PLUGINS,
-  pi__control__plugins__restart: "restarts Pi Roam and everybody's sessions",
+  pi__control__plugins__apply: "runs all plugin code that changed since the last time, with access to all of this Pi's data",
+  pi__control__plugins__restart: "restarts Pi Roam and everybody's sessions, and runs all plugin code that changed",
   pi__control__plugins__check_updates: 'makes the server contact every plugin source',
   pi__control__tools__make: SETTINGS,
   pi__control__tools__switch: SETTINGS,
@@ -213,6 +231,15 @@ export const ASKS: Readonly<Record<string, string>> = {
   pi__ports__forwards__close: 'closes an address somebody may be using',
 };
 
+/** The tools that run only as they were checked or approved, and once: all that ask, and those whose arguments decide. */
+export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, ...Object.keys(ASKS), ...Object.keys(DEPENDS)];
+
+/**
+ * The one tool that has to run twice: the restart it asks for cuts it off, and the second run only answers, because it
+ * finds a server that started later. The gate sees to it that the second run does no more than that.
+ */
+export const RUNS_AGAIN = 'pi__control__plugins__restart';
+
 /** Every tool of the agents' terminals: typed text cannot be checked, and `bash` does what they are for. */
 const TERMINALS = 'pi__terminals__';
 
@@ -223,6 +250,7 @@ export function toolRule(name: string): ToolRule {
   }
   // `Object.hasOwn`: a tool may be named like a property every object has.
   if (Object.hasOwn(HARMLESS, name)) return { kind: 'allow', why: HARMLESS[name]! };
+  if (Object.hasOwn(DEPENDS, name)) return DEPENDS[name]!;
   if (Object.hasOwn(ASKS, name)) return { kind: 'ask', why: `it ${ASKS[name]}` };
   return { kind: 'ask', why: 'it is not on the list of reviewed tools' };
 }

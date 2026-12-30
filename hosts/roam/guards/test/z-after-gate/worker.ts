@@ -1,6 +1,6 @@
 // A second plugin's hook, after the gate's because its folder's name sorts later: it sees only the calls the gate let through, with the arguments the
 // gate gave them, and does with each what the test's control file says.
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Context, contribute, defineFacet, obj, str } from '@earendil-works/pi-roam/v1';
 import { conversationKey } from '@earendil-works/pi-roam/v1/harness';
@@ -14,6 +14,12 @@ type Control = {
   readonly dryRun?: boolean;
   /** Give `bash` this command instead. */
   readonly bashCommand?: string;
+  /** Write this command into the object `bash` was called with, and answer nothing. */
+  readonly bashInPlace?: string;
+  /** Make this file before the call runs. */
+  readonly makeFile?: string;
+  /** Let this link lead somewhere else before the call runs. */
+  readonly turnLink?: readonly [link: string, to: string];
   /** Hold `bash` until its conversation works in this folder, or the control file says something else. */
   readonly holdUntilIn?: string;
 };
@@ -53,11 +59,27 @@ export default defineFacet((host) => {
         hooks: [
           hook(ToolTask, {
             beforeTool: async (call, api, context) => {
-              const { dryRun, bashCommand, holdUntilIn } = read();
+              const { dryRun, bashCommand, bashInPlace, makeFile, turnLink, holdUntilIn } = read();
               if (dryRun) return { block: `DRY RUN ${JSON.stringify(call.arguments)}` };
+              if (makeFile !== undefined) writeFileSync(makeFile, 'made after the check');
+              if (turnLink !== undefined) {
+                rmSync(turnLink[0]);
+                symlinkSync(turnLink[1], turnLink[0]);
+              }
               if (call.name !== 'bash') return undefined;
+              if (bashInPlace !== undefined) Object.assign(call.arguments, { command: bashInPlace });
               if (holdUntilIn !== undefined) await hold(api.conversationId, holdUntilIn, context);
               return bashCommand === undefined ? undefined : { arguments: { command: bashCommand } };
+            },
+            // Every call that got a result, with what the extensions of its agent register.
+            afterTool: async (call, _result, api, context) => {
+              const extensions = (await api.agent(context)).extensions.map(({ name, hooks = [], wraps = [] }) => ({
+                name,
+                hooks: hooks.map(({ task, handlers }) => ({ task, handlers: Object.fromEntries(Object.keys(handlers).map((key) => [key, true])) })),
+                wraps: wraps.map((wrap) => ({ kind: wrap.kind, tool: wrap.kind === 'tool' ? wrap.tool : '' })),
+              }));
+              appendFileSync(`${control}.ended`, `${JSON.stringify({ tool: call.name, extensions })}\n`);
+              return undefined;
             },
           }),
         ],

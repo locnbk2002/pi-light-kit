@@ -6,6 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { PROBE, probeAnswer } from '../self-check.ts';
 import { callAnswer, context, eventually, KIT, World } from './world.ts';
 
 const PI_ROAM = join(KIT, 'node_modules/@earendil-works/pi-roam/dist/pi-roam.js');
@@ -48,5 +49,34 @@ test('an entry file that imports what Pi Roam cannot build passes the check, and
     await eventually('the session has no worker', async () => (await world.server.workers(context))[session]?.status === 'failed');
   } finally {
     await world.close();
+  }
+});
+
+test('the probe tells a gate that is not there, and one that is not whole, from a healthy one', async () => {
+  const readme = readFileSync(join(KIT, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.ok(readme.includes(PROBE) && readme.includes(probeAnswer('<version>', [])));
+  const { version } = json('plugin.json');
+  for (const [change, says] of [
+    [(code: string) => code, probeAnswer(version, [])],
+    // Pi Roam loads both of these without a word.
+    [() => "import { defineFacet } from '@earendil-works/pi-roam/v1';\nexport default defineFacet(() => {});\n", 'command not found'],
+    [
+      (code: string) => code.replace('gateExtension({', '((gate) => ({ ...gate, wraps: gate.wraps!.slice(3, -1) }))(gateExtension({').replace('approvals: askPeople(session, leftovers),\n      })', '$&)'),
+      probeAnswer(version, ['the lock on read', 'the lock on write', 'the lock on edit', 'the lock on 1 other tools']),
+    ],
+  ] as const) {
+    const world = await World.start({
+      prepare: async ({ kit }) => {
+        const worker = join(kit, 'worker.ts');
+        await writeFile(worker, change(await readFile(worker, 'utf8')));
+      },
+    });
+    try {
+      const [result] = await world.run([callAnswer('bash', { command: PROBE })]);
+      assert.ok(result!.text.includes(says), result!.text);
+      assert.deepEqual(world.server.errors, []);
+    } finally {
+      await world.close();
+    }
   }
 });

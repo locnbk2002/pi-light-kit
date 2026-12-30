@@ -14,6 +14,10 @@ export const messages = kitPlugin.messages({
     // The names of options come from the agent: on their own they could pass for one of these.
     option: 'Option',
     tool: 'Tool',
+    // By its kind, such as `pi.markdown-documents.document`.
+    thing: 'Names',
+    plugins: 'Plugin code that would run',
+    unfixed: 'No fixed version: Pi Roam takes whatever is there when it runs, so nobody can check it before.',
     ownerOnly: (risks: string) => `Only the owner may answer: ${risks}.`,
     onceOnly: 'Allows exactly this call, once.',
     long: (lines: number, characters: number) => `Long text: ${lines.toLocaleString('en')} lines, ${characters.toLocaleString('en')} characters.`,
