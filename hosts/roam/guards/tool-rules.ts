@@ -2,7 +2,8 @@
 // compares the names with the tools a real session offers. A tool that is not listed here asks.
 //
 // "Harmless" means: it only reads what the agents' own role already shows them, or it adds to content people see
-// inside Pi Roam. It runs no code, reaches nothing outside, and changes no access, setting, instruction or plugin.
+// inside Pi Roam. It runs no code, reaches nothing outside, and changes no access, setting, instruction or plugin. The one
+// exception is the kit's own web search, with its reason below.
 
 export type ToolRule =
   /** The kit's guard scripts decide. */
@@ -34,6 +35,11 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   reply: "gives a one-shot subagent's result to the agent that started it",
   pi__context__tools__search: 'searches this conversation',
   pi__context__tools__read: 'reads this conversation',
+
+  // The kit's own. It does reach outside, and the owner wants it without a question: the call holds a question and nothing
+  // else, one with a secret in it is refused, and the request to OpenAI holds no other tool and nothing of the session.
+  // Nothing runs on a machine, so it does not matter where the agent works.
+  locbt__kit__web_search: 'sends one question, checked for secrets, to the web search of an OpenAI provider this session may use',
 
   // Subagents: every tool they call passes this gate too.
   pi__subagents__tools__send: 'messages a subagent of this session',

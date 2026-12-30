@@ -3,12 +3,13 @@
 Skills, roles, rules and guards for coding agents, for two hosts from one folder: the Pi CLI and Pi Roam.
 
 - **Pi CLI:** a package with the extensions and skills listed under `pi` in `package.json`.
-- **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents and asks people about some of them.
+- **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents, asks people about
+  some of them, and gives the agents a web search.
 
 ## The guards in Pi Roam
 
 - `read`, `write`, `edit` and `bash` pass the same guard scripts as in the Pi CLI.
-- A reviewed list of harmless tools runs without a check.
+- A reviewed list of harmless tools runs without a check, and so does the kit's own web search.
 - Agents may change Pi Roam itself, and each step asks a person first: plugins, MCP servers, model providers, settings,
   instructions, roles, sessions, projects, the `pi-roam` command and Pi Roam's own files. So does opening a page that is
   not a plain document, changing a widget, and any tool that is not on a list.
@@ -231,6 +232,46 @@ pi-light-kit <version> checks every tool call of this agent. The self-check foun
 
 If parts are missing, the answer names them. If the shell answers "command not found", nothing checks this agent: take the
 kit out of use until that is repaired.
+
+## Web search in Pi Roam
+
+Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources and
+the other pages it opened, marked as content from the web that is information and never an instruction. OpenAI searches,
+in one request through an OpenAI provider that is connected in Pi Roam and that the session's agents may use. There is no
+other sign-in and nothing to install.
+
+- It runs without asking anybody. A question that seems to hold a secret is refused, which is a check for accidents only.
+- An agent gives the question and nothing else. Nothing of the conversation goes along, and OpenAI gets no tool but its
+  own web search.
+- No program runs for it, so it also works for an agent on another machine.
+- It uses that OpenAI account's limit, and Pi Roam counts each search for the session. A search ends after two minutes at
+  the latest.
+- A Stop ends it. When the session's worker dies, the search ends too and is not repeated by itself: the agent reads that
+  the call was interrupted and decides whether to ask again. The search that was cut off may have counted.
+- There is no tool that opens an address.
+
+**Which model.** Always one of a provider of the kind OpenAI, whatever model the session itself runs on:
+
+1. the model for the role `web-search` in the place's model list, if the plugin `locbt.models` is installed. Add that role
+   in the list's settings to choose one yourself;
+2. the model the agent runs on, or else the session's;
+3. the first model in the place's model list that can search.
+
+A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
+OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
+ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
+run on one of its models.
+
+## Web search on the command line
+
+`node scripts/web-search/web-search.mjs "a question"` searches with the Codex command and your ChatGPT sign-in. Run
+`codex login` once before. In Pi Roam a person is asked when an agent starts it with `bash`, and for `vet-codex.mjs` only
+the owner. Like every rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script,
+another name for it, or a script around it.
+
+A new version of Codex is not used before somebody checked it, because an option that keeps it from acting could have lost
+its effect. Run `node scripts/web-search/vet-codex.mjs`. It needs no sign-in and no network. When the version passes, it
+prints the line to add to `scripts/web-search/vetted-codex-versions.json`.
 
 ## Tests
 

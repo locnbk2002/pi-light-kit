@@ -137,4 +137,8 @@ export const RULE_CASES: readonly RuleCase[] = [
   ['uv tool install x', 'allow', 'ask'], ['cargo install x', 'allow', 'ask'], ['go install x@latest', 'allow', 'ask'], ['gem install x', 'allow', 'ask'], ['apt-get install x', 'allow', 'ask'], ['pacman -S x', 'allow', 'ask'],
   ['pacman -Q', 'allow'], ['python3 -m pip install x', 'allow', 'ask'], ['pnpm add x', 'allow'], ['uv pip install x', 'allow', 'ask'], ['uv pip install --python .venv/bin/python x', 'allow'], ['uv pip list', 'allow'],
   ['uv add x', 'allow'], ['uv sync', 'allow'], ['UV_PROJECT_ENVIRONMENT=/usr uv sync', 'allow', 'ask'], ['cargo build', 'allow'],
+  // The kit's own scripts for people. Reading them, or a file with such a name in another program's words, starts nothing.
+  ['scripts/web-search/web-search.mjs "a question"', 'allow', 'ask'], ['node scripts/web-search/web-search.mjs --codex ./x "a question"', 'allow', 'ask'], ['echo q | node --no-warnings $KIT/web-search.mjs', 'allow', 'ask'],
+  ['npx tsx web-search.mjs q', 'allow', 'ask'], ['node scripts/web-search/vet-codex.mjs', 'allow', 'ask'], ['./vet-codex.mjs --codex ./x', 'allow', 'ask'],
+  ['cat scripts/web-search/web-search.mjs', 'allow'], ['git add scripts/web-search/vet-codex.mjs', 'allow'], ['node --test scripts/web-search/test/web-search.test.mjs', 'allow'], ['node build.js $FLAGS', 'allow'],
 ];

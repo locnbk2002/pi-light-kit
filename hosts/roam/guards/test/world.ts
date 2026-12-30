@@ -25,7 +25,7 @@ import {
 } from '@earendil-works/pi-roam/v1';
 import { Project } from '@earendil-works/pi-roam/v1/coding';
 import { makeWorkspace, Things } from '@earendil-works/pi-roam/v1/server';
-import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
+import type { ConversationKey, ModelChoice } from '@earendil-works/pi-roam/v1/harness';
 import { AgentConversation, AgentKind, SessionWorkspace } from '@earendil-works/pi-roam/v1/sessions';
 import {
   callAnswer,
@@ -284,7 +284,11 @@ export class World {
 
   /** A new session on a model of its own that answers with `answers`. */
   async session(answers: readonly string[]): Promise<SessionId> {
-    const model = await this.model(answers);
+    return this.sessionOn(await this.model(answers));
+  }
+
+  /** A new session on `model`. */
+  sessionOn(model: ModelChoice): Promise<SessionId> {
     return this.asServer(async (ctx) => {
       const things = await ctx.get(Things, {});
       const made = { workspace: this.project, name: 'Session', input: { model }, by: this.by };

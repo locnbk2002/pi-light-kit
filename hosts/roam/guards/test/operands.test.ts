@@ -60,7 +60,7 @@ test('for operands that nobody can know the command itself decides who is asked'
       'ls | xargs rm', 'ls | xargs git add', 'ls | parallel touch', ...['-L1', '-L 2', '-n1', '-I{}', '-i'].map((option) => `ls | xargs ${option} touch`)],
     // These could be given an option, or a second name, with which they write or run something.
     ['ordinary', ...['sort', 'sort -o x', 'uniq', 'find', 'sed -n 1p', 'awk 1', 'file', 'rg --pre ./x y', 'rg --pre=./x y', 'rg --hostname-bin ./x y'].map((inner) => `ls | xargs ${inner}`)],
-    ['owner', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
+    ['owner', 'ls | xargs git', 'xargs -a list /usr/bin/git', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
     ['deny', 'ls | xargs rm -rf /', `ls | xargs cat ${home}/.ssh/id_ed25519`, 'ls | parallel rm -rf /'],
     ['allow', ...['grep x', '-0 cat', 'wc -l', 'head -3', 'tail', 'ls -la', 'stat', 'du -s', 'basename', 'dirname', 'cksum', 'rg x', 'rg --pretty x', '-n1 cat', '-L1 cat'].map((inner) => `ls | xargs ${inner}`), 'echo a | xargs', 'ls | xargs'],
   ] as const) for (const command of commands) assert.equal(await asked(command), expected, command);

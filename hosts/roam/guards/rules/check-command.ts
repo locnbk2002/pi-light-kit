@@ -11,7 +11,7 @@
 
 import { posix } from 'node:path';
 import {
-  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, READERS, WGET_HOSTS,
+  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, WGET_HOSTS,
 } from './command-rules.ts';
 import { inputOf, namesIn, readsAnything } from './operands.ts';
 import type { Risk } from './risks.ts';
@@ -396,6 +396,7 @@ class Check {
     if (name === 'git') this.#gitRuns(words, input, both, depth + 1);
 
     this.#rules(words, name);
+    this.#kitScripts(SCRIPT_RUNNERS.has(name) ? words : [program]);
     if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1), from);
     if (/^python[\d.]*$/.test(name)) this.#pythonModule(program, words, from);
     if (name === 'uv') this.#uv(words, input, works);
@@ -505,6 +506,8 @@ class Check {
       const fromFile = words.slice(1, words.length - inner.length).some(({ text }) => /^(?:-a|--arg-file)/.test(text));
       const command = [...inner, ...namesIn(input.fed ?? '')];
       if (input.fed === undefined || fromFile ? !readsAnything(command) : !isReader(command)) this.#ask(`runs another command through ${name}`);
+      // An unknown name may also choose what the program does: `xargs git` can push.
+      if (input.fed === undefined || fromFile) this.#rules([...inner, { text: COMPUTED, quoted: true }], inner[0]!.text.split('/').at(-1)!);
       // The command itself gets an empty input.
       return void this.#words(command, NO_INPUT, from, depth + 1);
     }
@@ -544,6 +547,14 @@ class Check {
       const found = rule.with === undefined ? 'yes' : withOption(rule.with, words.slice(1));
       if (found === undefined) continue;
       this.findings.push({ verdict: rule.deny === true ? 'deny' : 'ask', reason: `${rule.why} (${said(rule)})`, ...(rule.risk === undefined ? {} : { risk: rule.risk }) });
+    }
+  }
+
+  /** The kit's own scripts for people among `words`. */
+  #kitScripts(words: readonly Word[]): void {
+    for (const name of new Set(words.map(nameOf))) {
+      const script = own(KIT_SCRIPTS, name);
+      if (script !== undefined) this.#ask(`${script.why} (${name})`, script.risk);
     }
   }
 

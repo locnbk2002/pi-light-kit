@@ -15,7 +15,7 @@ const HOST_ONLY = [
   ['Pi CLI tool', /\b(?:ask_user|route_task|subagent_(?:resume|interrupt|done)|subagents_list|caller_ping|locbt_workflow)\b/],
   ['Pi CLI tool', /`(?:subagent|browser)`|\bsubagent\(|\bbrowser (?:open|screenshot|snapshot|console|close) \{/],
   ['Pi CLI environment', /\bherdr\b|\.pi\/agent\b|\bPI_CODING_AGENT_DIR\b/i],
-  ['Pi Roam tool', /\bpi__[a-z]\w*/],
+  ['Pi Roam tool', /\b(?:pi|locbt)__[a-z]\w*/],
   ['Pi Roam environment', /\.config\/pi\b/],
   ['Claude Code tool', /\b(?:AskUserQuestion|TodoWrite|SendMessage|Task(?:List|Get|Create|Update))\b|\bTask tool\b|\bTask\(/],
 ];
@@ -64,7 +64,7 @@ test('shared texts name no tool or folder that only one host has', () => {
 
 test('the check catches each kind of host-only name and leaves neutral wording alone', () => {
   for (const text of ['ask with `ask_user`', 'subagent({ agent })', 'use `browser`', 'a herdr pane', 'in ~/.pi/agent/skills',
-    'tools.pi__things__workspace__ask', '~/.config/pi/skills', 'check `TaskList`', 'via `Task(x)`', 'browser open {url}']) {
+    'tools.pi__things__workspace__ask', 'tools.locbt__kit__web_search', '~/.config/pi/skills', 'check `TaskList`', 'via `Task(x)`', 'browser open {url}']) {
     assert.notEqual(hostOnlyMentions(text).length, 0, text);
   }
   assert.deepEqual(hostOnlyMentions('Ask the user with the question tool, start a subagent, use the browser tool.\nTask (small): list subagents.'), []);
@@ -75,7 +75,7 @@ test('the CLI loads its tool map first, then the shared rules, and nothing of Pi
   assert.deepEqual(failures, []);
   assert.deepEqual(rules.map((rule) => rule.fileName), ['ak-engineer-tool-map.md', ...listFiles(path.join(ROOT, 'rules'))]);
   assert.match(rules[0].body, /`ask_user`/);
-  for (const rule of rules) assert.doesNotMatch(rule.body, /\bpi__/);
+  for (const rule of rules) assert.doesNotMatch(rule.body, /\b(?:pi|locbt)__/);
   // Not even a scan of Pi Roam's folder would load its map.
   assert.deepEqual(scanOwnedRulesDir(path.join(ROOT, 'hosts/roam')).rules, []);
 });
@@ -108,7 +108,7 @@ function argumentNames(text, open) {
 
 test('the Pi Roam map names only verified tools, with arguments they take', () => {
   const calls = [];
-  for (const { 0: name, index } of roamMap.matchAll(/\bpi__[a-z]\w*/g)) {
+  for (const { 0: name, index } of roamMap.matchAll(/\b(?:pi|locbt)__[a-z]\w*/g)) {
     if (verified.namespaces.includes(name)) continue;
     assert.ok(Object.hasOwn(verified.script, name), `not a verified Pi Roam tool: ${name}`);
     const after = index + name.length;
@@ -120,6 +120,7 @@ test('the Pi Roam map names only verified tools, with arguments they take', () =
   // The parser really saw the calls the map depends on.
   assert.deepEqual(calls.find(([name]) => name.endsWith('__spawn')), ['pi__subagents__tools__spawn', ['name', 'task', 'model', 'tools']]);
   assert.deepEqual(calls.find(([name]) => name.endsWith('__ask')), ['pi__things__workspace__ask', ['question', 'choices', 'why']]);
+  assert.deepEqual(calls.find(([name]) => name.endsWith('__web_search')), ['locbt__kit__web_search', ['question']]);
   // Direct tools named as a list, and in the allowlists for roles.
   const direct = /Call (.*) directly\./.exec(roamMap)[1].match(/\w+(?=`)/g);
   assert.deepEqual(direct.sort(), Object.keys(verified.direct).sort());
