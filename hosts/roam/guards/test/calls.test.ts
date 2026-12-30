@@ -422,6 +422,23 @@ test('a yes that comes after a wait holds for the plugin code, or the pi.json, o
   assert.equal(calls.size, 0);
 });
 
+test('a pi.json does not change once a source from it waits to be installed, also when that comes after the yes', async () => {
+  const data = join(folder, 'sources-wait');
+  const settings = join(data, 'pi.json');
+  await mkdir(data, { recursive: true });
+  await writeFile(settings, '{ "port": 1 }');
+  let sources: PluginList['sources'] = [];
+  const { run } = gate({ piFolders: [data], approvals: async () => ({ kind: 'run' }), plugins: async () => ({ ...NO_PLUGINS, sources }) });
+  for (const [tool, args] of [['write', { path: settings, content: '{ "port": 2 }' }], ['edit', { path: settings, edits: [{ oldText: '"port": 1', newText: '"port": 2' }] }]] as const) {
+    sources = [];
+    assert.deepEqual((await run(tool, args)).ran, args);
+    const late = await run(tool, args, { later: () => { sources = [{ source: 'npm:@acme/a', label: '@acme/a', folder: null, revision: null, waits: true, inFile: true }]; } });
+    assert.equal(late.ran, undefined, tool);
+    assert.match(late.error!, /Make the call again/);
+    assert.match((await run(tool, args)).answer!.block!, /try again to install @acme\/a/);
+  }
+});
+
 test('without the list of plugins no plugin code runs, and neither files nor commands that could change it', async () => {
   const { run, asked } = gate({ plugins: async () => { throw new Error('the server gave no list'); } });
   for (const [tool, args] of [['pi__control__plugins__apply', {}], ['pi__control__plugins__switch', { plugins: ['acme.x'], on: true }], ['write', { path: 'a', content: '' }], ['bash', { command: 'touch x' }]] as const) {

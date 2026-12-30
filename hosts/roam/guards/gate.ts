@@ -216,8 +216,12 @@ export function gateExtension(options: GateOptions): Extension {
         const refused = findings.filter((one) => one.refused !== undefined);
         if (refused.length > 0) return no(`it ${refused.map(({ what }) => what).join('; and it ')}. ${[...new Set(refused.map((one) => one.refused))].join('. ')}`);
         const asks = findings.filter(({ folder }) => folder === undefined || !allowedFolders.has(folder));
-        const basis = content === undefined || target === undefined ? undefined
-          : { name: String(args.path), digest: digestOf(content), now: async () => digestOf(await contentOf(target)) };
+        const basis = content === undefined || target === undefined ? undefined : {
+          name: String(args.path),
+          digest: digestOf(content),
+          // A source from that file that waits by now would run through the change: no digest, and a new call says why.
+          now: async (soon: Context) => ((await placesOf(at, soon)).waiting?.length ? '' : digestOf(await contentOf(target))),
+        };
         return {
           permit: { arguments: args, place: { location, env, target }, ...(basis === undefined ? {} : { basis }) },
           changed: !isDeepStrictEqual(args, called),

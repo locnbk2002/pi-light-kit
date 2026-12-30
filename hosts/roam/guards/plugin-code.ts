@@ -115,15 +115,20 @@ async function everything(list: PluginList, folders: readonly string[], trees: F
   const repositories = await Promise.all(roots.map(async (root) => (sources.has(root) ? [root] : trees.repositories(root))));
   const found = new Set((await Promise.all(repositories.flat().map((folder) => trees.pluginsIn(folder)))).flat());
 
-  const listed = async ({ name, folder, on, changed }: PluginList['plugins'][number]): Promise<Part> => {
+  const listed = async ({ name, folder, dir, on, offByDefault, changed }: PluginList['plugins'][number]): Promise<Part> => {
     const where = await trees.real(folder);
     const { stamp, fresh } = await trees.tree(folder, since);
     const isLeft = left.some((one) => one.name === name || one.at === where);
     const isChanged = changed || fresh.length > 0;
-    const says = [...(isLeft ? [UNFINISHED] : []), ...(on ? [] : ['switched off']), ...(isChanged ? [changedFiles(fresh)] : [])].join(', ');
+    // The list has the names and switches of Pi Roam's last look; its next one reads the manifests as they are now.
+    const manifest = await manifestIn(dir);
+    const nowNamed = manifest?.name ?? name;
+    const isRenamed = nowNamed !== name;
+    const starts = !on && manifest !== undefined && (isRenamed || (offByDefault && manifest.default !== 'off'));
+    const says = [...(isLeft ? [UNFINISHED] : []), ...(isRenamed ? [`until now ${name}`] : []), ...(on ? [] : [starts ? 'switched off until now' : 'switched off']), ...(isChanged ? [changedFiles(fresh)] : [])].join(', ');
     // The plugins of one repository share its folder: one that is off is named only where none of them runs.
-    const counts = isLeft || (isChanged && (on || !runningIn.has(where)));
-    return { name, where, stamp: `${stamp} ${on} ${isLeft}`, ...(counts ? { says } : {}) };
+    const counts = isLeft || isRenamed || starts || (isChanged && (on || !runningIn.has(where)));
+    return { name: nowNamed, where, stamp: `${stamp} ${on} ${isLeft}`, ...(counts ? { says } : {}) };
   };
   /** Left undone, and with no plugin on the list yet, or none any more. */
   const unlisted = left.filter(({ name, at }) => !names.has(name) && !(at !== undefined && places.has(at)));
@@ -131,7 +136,7 @@ async function everything(list: PluginList, folders: readonly string[], trees: F
     ({ name, where: at ?? 'not on the list of plugins', stamp: `${at === undefined ? '' : (await trees.tree(at)).stamp} ${on}`, says: UNFINISHED });
   const added = async (dir: string): Promise<Part> => {
     const { stamp, fresh } = await trees.tree(dir, since);
-    const manifest = await nameIn(dir);
+    const manifest = (await manifestIn(dir))?.name;
     return { name: manifest ?? dir.replace(/^.*\//, ''), where: dir, stamp, ...(manifest !== undefined || fresh.length > 0 ? { says: 'new' } : {}) };
   };
   /** Everything where Pi Roam looks for plugins, whether it is one or not. */
@@ -170,7 +175,7 @@ async function fromSource(source: PluginList['asked'], text: string | undefined,
   if (source === null) return { name: text ?? 'no source', where: 'not a source Pi Roam knows', stamp: '', says: 'nothing to run' };
   const { label, folder, revision } = source;
   if (folder === null) return { name: source.source, where: label, stamp: revision ?? 'not fixed', says: revisionWords(revision) };
-  const names = (await Promise.all((await trees.pluginsIn(folder)).map(nameIn))).filter((name) => name !== undefined);
+  const names = (await Promise.all((await trees.pluginsIn(folder)).map(manifestIn))).flatMap((manifest) => manifest?.name ?? []);
   return { name: names.length === 0 ? label : names.join(', '), where: folder, stamp: (await trees.tree(folder)).stamp, says: 'as it is on the disk now' };
 }
 
@@ -178,11 +183,11 @@ const revisionWords = (revision: string | null) => (revision === null
   ? 'its revision is not fixed: Pi Roam takes what is there when it runs'
   : `exactly ${revision}; the packages it depends on are fetched when it runs`);
 
-/** The name in the manifest of the plugin in `folder`; `undefined` when it has none. */
-async function nameIn(folder: string): Promise<string | undefined> {
+/** What the manifest of the plugin in `folder` says now; `undefined` when it has none with a name. */
+async function manifestIn(folder: string): Promise<{ readonly name: string; readonly default: unknown } | undefined> {
   try {
-    const { name } = JSON.parse(await readFile(join(folder, 'plugin.json'), 'utf8')) as { name?: unknown };
-    return typeof name === 'string' ? name : undefined;
+    const { name, default: byDefault } = JSON.parse(await readFile(join(folder, 'plugin.json'), 'utf8')) as { name?: unknown; default?: unknown };
+    return typeof name === 'string' ? { name, default: byDefault } : undefined;
   } catch {
     return undefined;
   }

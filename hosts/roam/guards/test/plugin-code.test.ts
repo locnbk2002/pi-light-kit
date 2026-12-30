@@ -2,7 +2,7 @@
 // code the question named, by the plugin tools alone, and what a running plugin reads from the disk asks too.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { callAnswer, eventually, type Result, script, World } from './world.ts';
@@ -147,6 +147,44 @@ test('a new plugin in a source whose plugins are all off counts for the yes to a
   assertFine(await world.run([call(APPLY)]));
   assert.match(reasons().at(-1)!, /acme\.loud \([^)]*\/suite\/loud; new\)/);
   assert.equal(content(ran), 'loud');
+});
+
+test('the question of an apply names every plugin of a changed folder that then runs, by the name it has now', async () => {
+  const folder = join(await world.newFolder('sources'), 'family');
+  const names = ['steady', 'sleeper', 'renamed', 'asleep'];
+  const ran = Object.fromEntries(await Promise.all(names.map(async (name) =>
+    [name, await plugin(join(folder, name), name, undefined, name === 'steady' ? {} : { default: 'off' })] as const)));
+  await writeFile(join(folder, 'package.json'), JSON.stringify({ name: 'family', version: '1.0.0', chord: { plugins: ['*'] } }));
+  assertFine(await world.run([call('pi__control__plugins__install', { source: folder })]));
+  assert.deepEqual(names.filter((name) => content(ran[name]!) !== undefined), ['steady']);
+  person.forget();
+  // One wakes by its manifest, one gets another name and wakes, one stays as it is.
+  await plugin(join(folder, 'sleeper'), 'sleeper');
+  await plugin(join(folder, 'renamed'), 'other-name');
+  await writeFile(join(folder, 'steady/server.ts'), says(ran.steady!, 'second'));
+  assertFine(await world.run([call(APPLY)]));
+  assert.deepEqual([content(ran.steady!), content(ran.sleeper!), content(join(world.folder, 'other-name-ran')), content(ran.asleep!)], ['second', 'first', 'first', undefined]);
+  for (const name of ['steady', 'sleeper', 'other-name']) assert.ok(reasons()[0]!.includes(`acme.${name} (`), `${name}: ${reasons()[0]}`);
+  assert.doesNotMatch(reasons()[0]!, /acme\.(?:renamed|asleep) \(/);
+});
+
+test('a folder of the device policy that was empty at the last look counts for the yes to an apply', async () => {
+  const someone = new YesPerson();
+  const [admin, theirs] = [await world.newFolder('policy'), await world.newFolder('repositories')];
+  await plugin(join(theirs, 'first'), 'first-there');
+  await writeFile(join(admin, 'pi.json'), JSON.stringify({ plugins: { sources: [theirs] } }));
+  const other = await World.start({ prepare: someone.prepare, admin: { folder: admin } });
+  try {
+    await rm(join(theirs, 'first'), { recursive: true });
+    const [emptied] = await other.run([call(APPLY)]);
+    assertFine([emptied!]);
+    someone.forget();
+    await plugin(join(theirs, 'second'), 'second-there');
+    await other.run([call(APPLY)]);
+    assert.match(someone.questions()[0]!.reasons[0]!, /acme\.second-there \([^)]*\/second; new\)/);
+  } finally {
+    await other.close();
+  }
 });
 
 test('a source without a fixed revision is named as one, and one with it by that revision', async () => {

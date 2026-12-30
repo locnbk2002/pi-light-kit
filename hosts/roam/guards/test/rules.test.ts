@@ -229,7 +229,7 @@ test('the digest of plugin code changes with everything a build may read, and wi
   await symlink(linked, join(plugin, 'node_modules/words'));
   await symlink(linked, join(plugin, 'words'));
   await symlink(plugin, join(linked, 'round'));
-  const row = { shipped: false, on: true, changed: false, dir: plugin };
+  const row = { shipped: false, on: true, offByDefault: false, changed: false, dir: plugin };
   const list: PluginList = {
     plugins: [{ ...row, name: 'acme.polls', folder: plugin }, { ...row, name: 'acme.off', folder: off, dir: off, on: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000, sources: [], roots: [], owed: [], asked: null,
   };
@@ -287,7 +287,7 @@ test('the digest of an apply holds everything where Pi Roam looks for plugins, a
   await writeFile(join(suite, 'package.json'), '{ "chord": { "plugins": ["*"] } }');
   await symlink(suite, join(links, 'dir-suite'));
   const list: PluginList = {
-    plugins: [{ name: 'acme.one', folder: join(links, 'dir-suite'), dir: join(suite, 'one'), shipped: false, on: false, changed: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000,
+    plugins: [{ name: 'acme.one', folder: join(links, 'dir-suite'), dir: join(suite, 'one'), shipped: false, on: false, offByDefault: false, changed: false }], base: [], own: join(root, 'nowhere'), since: Date.now() + 60_000,
     sources: [{ source: `dir:${suite}`, label: suite, folder: suite, revision: null, waits: false, inFile: false }], roots: [links], owed: [], asked: null,
   };
   const code = async (verb: string, changed: Partial<PluginList> = {}, maxFiles?: number) => {
@@ -313,6 +313,19 @@ test('the digest of an apply holds everything where Pi Roam looks for plugins, a
   // What was left undone has its place in the question of the apply.
   assert.match((await code('apply', { owed: [{ name: suite, folder: join(links, 'dir-suite'), on: true }] })).what, /^acme\.one \(\S+\/suite; left over from an earlier change.*, switched off\)$/);
   assert.match((await code('apply', { owed: [{ name: 'acme.gone', folder: join(links, 'npm-gone'), on: true }] })).what, /^acme\.gone \(\S+\/npm-gone; left over/);
+
+  // Its name and its switch are those of its manifest now, whatever the list says and however old the file looks.
+  const manifest = async (text: object) => { await writeFile(join(suite, 'one/plugin.json'), JSON.stringify(text)); await utimes(join(suite, 'one/plugin.json'), 1, 1); };
+  const [one] = list.plugins;
+  await manifest({ name: 'acme.one', default: 'off' });
+  assert.doesNotMatch((await code('apply', { plugins: [{ ...one!, offByDefault: true }] })).what, /acme/);
+  await manifest({ name: 'acme.one' });
+  assert.match((await code('apply', { plugins: [{ ...one!, offByDefault: true }] })).what, /^acme\.one \(\S+; switched off until now\)$/);
+  // Somebody switched it off: that stays, but only for this name.
+  assert.doesNotMatch((await code('apply')).what, /acme/);
+  await manifest({ name: 'acme.uno' });
+  assert.match((await code('apply')).what, /^acme\.uno \(\S+; until now acme\.one, switched off until now\)$/);
+  await manifest({ name: 'acme.one' });
 
   // One limit for all folders together; a file that several folders lead to counts once.
   await code('apply', {}, 60);

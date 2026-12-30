@@ -40,6 +40,8 @@ export const PluginList = obj({
     shipped: bool(),
     /** Whether it runs, or would at the next apply. */
     on: bool(),
+    /** Whether it is off only because its manifest says so, or said so when Pi Roam last read it. */
+    offByDefault: bool(),
     /** Whether Pi Roam sees code of it that does not run yet. */
     changed: bool(),
   })),
