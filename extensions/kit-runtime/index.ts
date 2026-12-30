@@ -416,6 +416,10 @@ function executeCommand(handler, encodedPayload, options, budget) {
     if (signal?.aborted) return Promise.reject(new Error("hook execution aborted"));
   }
   const env = childEnvironment(handler, options.sessionId, options.projectTrusted === true);
+  // With `--require`, Node reads the package.json of the folder it starts in and gives up when that file is broken, for
+  // example during a merge. So a guard starts in the kit's folder, and the preload changes to the project's folder.
+  const startsInKit = handler.failureMode === "closed";
+  if (startsInKit) env.PI_KIT_HOOK_CWD = resolve(options.cwd);
   return new Promise((resolveResult, reject) => {
     let stdout = "";
     let stderr = "";
@@ -434,7 +438,7 @@ function executeCommand(handler, encodedPayload, options, budget) {
     // that value is never used as a command — process.execPath is always the spawn target.
     const child = spawn(process.execPath, args, {
       shell: false,
-      cwd: options.cwd,
+      cwd: startsInKit ? options.root : options.cwd,
       env,
       detached: process.platform !== "win32",
       windowsHide: true,
