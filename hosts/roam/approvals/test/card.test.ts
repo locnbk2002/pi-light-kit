@@ -253,6 +253,7 @@ test("a widget's page cannot reach the card, its buttons or a person's sign-in",
   };
   await allow('pi__html_widgets__widget__make');
   await eventually('the command asks', async () => (await who.asked(session)).some(({ input }) => input.tool === 'bash'));
+  await allow('pi__things__workspace__open');
   await allow('pi__html_widgets__widget__run');
   await browser.screenshot(join(SHOTS, 'widget-beside-card.png'));
   const question = (await who.asked(session)).find(({ input }) => input.tool === 'bash')!;
