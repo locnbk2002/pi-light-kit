@@ -212,7 +212,10 @@ test('a result counts for nothing when calls were allowed in between, also when 
     let asked = 0;
     const { folder, server } = await socketOf(async (request) => {
       const { args } = request as { args: { do: string } };
-      const value = args.do === 'state' ? { refusing: states[Math.min(asked++, states.length - 1)] ?? null }
+      const number = states[Math.min(asked, states.length - 1)] ?? null;
+      if (args.do === 'state') asked++;
+      // Always the same time: only the number tells.
+      const value = args.do === 'state' ? { refusing: number === null ? null : { since: 1, number } } : args.do === 'archived' ? { sessions: 0 }
         : args.do === 'page' ? { rows: [], next: null } : { sessions: [], unknown: [] };
       return { kind: 'answer', value };
     });
@@ -223,6 +226,52 @@ test('a result counts for nothing when calls were allowed in between, also when 
     assert.match(text, /NOT DONE/);
     assert.doesNotMatch(text, /^CHECKED/m);
   }
+});
+
+test('a drain stops at the first question after somebody allowed calls again, also when they are refused anew', async () => {
+  await inWorld({}, async (world) => {
+    const who = people(world);
+    const refuse = async (on: boolean) => ((await command(world, { do: 'refuse', on })) as { refusing: { number: number } | null }).refusing?.number;
+    const first = (await refuse(true))!;
+    assert.equal(await refuse(true), first);
+    assert.equal(await refuse(false), undefined);
+    const session = await started(world, ordinary('for-people.txt'));
+    const [asked] = await who.asked(session);
+    assert.deepEqual(await command(world, { do: 'withdraw', session, refusal: first }), { waiting: 1, stopped: true });
+    assert.ok(!(await who.read(asked!.request)).outcome);
+    assert.equal(await refuse(true), first + 1);
+    assert.equal(((await command(world, { do: 'withdraw', session, refusal: first })) as { stopped: boolean }).stopped, true);
+    assert.deepEqual(await command(world, { do: 'withdraw', session, refusal: first + 1 }), { waiting: 0, stopped: false });
+    await world.restart();
+    assert.equal(await refuse(false), undefined);
+    assert.equal(await refuse(true), first + 2);
+  });
+});
+
+test('archived sessions are counted, and the tool says that it looked into none', async () => {
+  await inWorld({}, async (world) => {
+    const who = people(world);
+    const sessions = [await world.session(['Done.']), await world.session(['Done.'])];
+    await command(world, { do: 'refuse', on: true });
+    const calls = await toolOf(world);
+    await calls.run('withdraw');
+    assert.doesNotMatch((await calls.run('list')).text, /archived session/);
+    await who.archive(sessions[0]!, true);
+    const one = await calls.run('list');
+    assert.equal(one.code, 0, one.text);
+    assert.match(one.text, /1 archived session was NOT LOOKED INTO[\s\S]*An update of the kit is safe[\s\S]*Before you remove the kit[\s\S]*restore, stop and empty/);
+    await who.archive(sessions[1]!, true);
+    assert.match((await calls.run('list')).text, /2 archived sessions were NOT LOOKED INTO/);
+    await who.archive(sessions[1]!, false);
+    assert.match((await calls.run('list')).text, /1 archived session was/);
+    calls.close();
+  });
+  const { folder, server } = await socketOf(async (request) => {
+    const { do: what } = (request as { args: { do: string } }).args;
+    return { kind: 'answer', value: { state: { refusing: { since: 1, number: 1 } }, page: { rows: [], next: null }, working: { sessions: [], unknown: [] }, archived: { sessions: null } }[what] };
+  });
+  assert.match((await tool('list', folder)).text, /ARCHIVED SESSIONS WERE NOT LOOKED INTO, and how many there are cannot be told/);
+  server.close();
 });
 
 test('a call in an archived session cannot be ended: the tool names it and fails, until the session is restored', async () => {
@@ -275,9 +324,10 @@ test('whatever the tool cannot find out makes it fail', async () => {
     ['an error', () => ({ kind: 'failed', error: 'broken' }), /did not run the command: broken/],
     ['another protocol', () => ({ hello: 1 }), /did not run the command/],
     ['no state', () => ({ kind: 'answer', value: {} }), /did not say whether calls are refused/],
-    ['a strange page', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: 1 } : {} }), /page of the waiting calls was not understood/],
-    ['endless pages', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: 1 } : { rows: [], next: 'same' } }), /has no end/],
-    ['no sessions', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: 1 } : args.do === 'page' ? page : {} }), /sessions at work was not understood/],
+    ['a strange page', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: { since: 1, number: 1 } } : {} }), /page of the waiting calls was not understood/],
+    ['endless pages', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: { since: 1, number: 1 } } : { rows: [], next: 'same' } }), /has no end/],
+    ['no sessions', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: { since: 1, number: 1 } } : args.do === 'page' ? page : {} }), /sessions at work was not understood/],
+    ['no archived sessions', (args) => ({ kind: 'answer', value: args.do === 'state' ? { refusing: { since: 1, number: 1 } } : args.do === 'page' ? page : args.do === 'working' ? { sessions: [], unknown: [] } : {} }), /number of archived sessions was not understood/],
   ];
   for (const [name, answer, expected] of answers) {
     const { folder, server } = await socketOf(async (request) => answer((request as { args: { do: string } }).args));

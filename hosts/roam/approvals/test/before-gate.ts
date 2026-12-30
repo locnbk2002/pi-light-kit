@@ -35,9 +35,9 @@ export default defineFacet((host) => {
       name: frontPlugin.id('hook'),
       hooks: [hook(ToolTask, {
         beforeTool: (call, api) => {
+          writeFileSync(${JSON.stringify(control)} + '/passed', '');
           if (call.name !== 'bash') return undefined;
           waiting = api.taskId;
-          writeFileSync(${JSON.stringify(control)} + '/passed', '');
           const rewrite = read('rewrite.json');
           return rewrite === undefined ? undefined : { arguments: rewrite };
         },

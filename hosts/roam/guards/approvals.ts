@@ -16,7 +16,7 @@ import {
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import { chord, type HookApi, raiseAsAgents, RequestSettled, type TaskId, type ToolHookCall, type ToolHooks, withRequestInvocation } from '@earendil-works/pi-roam/v1/worker';
 import { kitPlugin } from '../../../plugin.ts';
-import { type Answer, Answers, EditorApproval, headline, OwnerApproval } from '../approvals/contract.ts';
+import { type Answer, Answers, EditorApproval, headline, LASTS_MS, OwnerApproval } from '../approvals/contract.ts';
 import { digestOf } from '../approvals/digest.ts';
 import { cut, shownCall, visibleLine } from '../approvals/shown-call.ts';
 import { messageOf } from './guard-scripts.ts';
@@ -73,17 +73,19 @@ const CHANGED = 'The call, its place or the reasons are no longer what the perso
 const ACTION = kitPlugin.id('approval-action');
 const REQUEST = kitPlugin.id('approval-request');
 const RECORDED = kitPlugin.id('approval-recorded');
+const DEADLINE = kitPlugin.id('approval-deadline');
 
 /** How soon a waiting call looks again when nothing can wake it: at first, and at most. */
 const RETRY_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
-/** How often it looks again when the server gives no answer: for about half an hour. */
-const RETRIES = 30;
-/** How long the end of a call waits for the server; what it misses is made up for when the worker starts. */
+/** How long the end of a call waits for the server; what it misses is made up for at the next end, or when the worker starts. */
 const END_MS = 5_000;
 
-/** The approvals of session `session`: requests to people, in the conversation of the call and in the Inbox. */
-export function askPeople(session: SessionId): Approvals {
+/**
+ * The approvals of session `session`: requests to people, in the conversation of the call and in the Inbox. `leftovers`
+ * withdraws the questions of the session that no call waits for; the call of task `ended` waits for none any more.
+ */
+export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: WorkerCtx) => Promise<void>): Approvals {
   /** How often a call looked again in this worker. */
   const looked = new Map<TaskId, number>();
   const again = (task: TaskId): number => {
@@ -101,6 +103,8 @@ export function askPeople(session: SessionId): Approvals {
     const shown = shownCall({ tool: call.name, arguments: args, path, target, location, reasons, risks });
     if ('tooLong' in shown) return refused(question, `Nobody was asked, because ${shown.tooLong}. Split it into smaller calls, each short enough to read.`);
 
+    // Kept with the call, so that a restart gives it no more time.
+    const deadline = await api.memo<number>(DEADLINE, api.now() + LASTS_MS, context);
     let request = await api.memo<RequestId>(REQUEST, context);
     if (request === undefined) {
       const ownerOnly = risks.length > 0;
@@ -126,8 +130,8 @@ export function askPeople(session: SessionId): Approvals {
     } catch (error) {
       context.abortSignal?.throwIfAborted();
       if (isRefusal(error)) throw error;
-      // The server restarts, or loads a new version of the kit: the call keeps waiting, for a while.
-      if ((looked.get(api.taskId) ?? 0) >= RETRIES) return refused(question, `The answer could not be looked up: ${messageOf(error)}.`);
+      // The server restarts, or loads a new version of the kit: the call keeps waiting, as long as its question may.
+      if (api.now() >= deadline) return refused(question, `The answer could not be looked up: ${messageOf(error)}.`);
       return { kind: 'sleep', sleep: { until: api.now() + again(api.taskId) } };
     }
     switch (answer.kind) {
@@ -150,12 +154,16 @@ export function askPeople(session: SessionId): Approvals {
 
   const ended: Approvals['ended'] = async (api, context) => {
     looked.delete(api.taskId);
+    if ((await api.memo<string>(ACTION, context)) === undefined) return;
     const request = await api.memo<RequestId>(REQUEST, context);
-    if (request === undefined) return;
     try {
-      await chord((ctx) => settle(session, request, ctx), withAbortSignal(AbortSignal.timeout(END_MS), context));
+      await chord(async (ctx) => {
+        if (request !== undefined) await settle(session, request, ctx);
+        // This call, or one that ended while this one was asking, may have asked without learning of its question.
+        await leftovers(api.taskId, ctx);
+      }, withAbortSignal(AbortSignal.timeout(END_MS), context));
     } catch {
-      // `settleEnded` in ../approvals/worker-part.ts finds it when the session's worker starts or is asked to.
+      // ../approvals/worker-part.ts finds it when the session's worker starts or is asked to.
     }
   };
   return { decide, unasked, ended };

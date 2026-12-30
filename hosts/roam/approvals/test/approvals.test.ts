@@ -7,12 +7,15 @@ import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import {
   AllPeople, type PiRoamPrincipal, Request, RequestInbox, type RequestId, type SessionId, SessionRequests, SessionRequestWrites,
+  PI_WORKSPACE, Workspace,
 } from '@earendil-works/pi-roam/v1';
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
+import { ServerRuntime } from '@earendil-works/pi-roam/v1/server';
 import { refused } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, script, scriptValue, World } from '../../guards/test/world.ts';
 import { Answers, EditorApproval, type ShownCall, WaitingCalls } from '../contract.ts';
 import { cardDigest } from '../digest.ts';
+import { archivedSessions, lastArchive } from '../pi-roam-store.ts';
 import { QuestionStore } from '../store.ts';
 import { beforeGate } from './before-gate.ts';
 import { people } from './people.ts';
@@ -96,7 +99,9 @@ test('a Stop right after the yes, before the command starts, runs nothing', asyn
   // The plugin after the gate holds the call until the session works in a folder it never goes to.
   await world.afterGate({ holdUntilIn: '/nowhere' });
   const session = await started(ordinary('late-stop.txt'));
-  await who.answer((await who.asked(session))[0]!.request, true);
+  const [asked] = await who.asked(session);
+  await front.quiet();
+  await who.answer(asked!.request, true);
   await eventually('the gate let the call through', () => world.holding());
   await world.stop(session);
   await world.afterGate({});
@@ -310,19 +315,94 @@ test('an archived session\'s question is closed, and its call does not run after
   assert.ok(!world.made('archived.txt'));
 });
 
+const ARCHIVED_SINCE = /The answer counts for nothing, because this session, or something else in this Pi, was archived before the call ran\. If it is still needed, make the call again/;
+
 test('a yes that a call did not use before its session was archived counts for nothing after the restore', async () => {
   // The plugin after the gate holds the call between the yes and the start of the command.
   await world.afterGate({ holdUntilIn: '/nowhere' });
   const session = await started(ordinary('unused-yes.txt'));
   const [asked] = await who.asked(session);
+  await front.quiet();
   await who.answer(asked!.request, true);
   await eventually('the gate let the call through', () => world.holding());
   await who.archive(session, true);
   await eventually('its worker ended', () => !world.holding());
   await world.afterGate({});
   await who.archive(session, false);
-  assert.match((await texts(session))[0]!, /The answer counts for nothing, because its session was archived before the call ran\. If it is still needed, make the call again/);
+  assert.match((await texts(session))[0]!, ARCHIVED_SINCE);
   assert.ok(!world.made('unused-yes.txt'));
+});
+
+test('an archive and restore right after each other void an unused yes, also of the whole project and over a restart', async () => {
+  const project = async (archived: boolean) => who.as(world.owner, async (ctx) => {
+    const above = await ctx.get(Workspace, { workspace: PI_WORKSPACE });
+    await above.archiveWorkspace!({ workspace: world.project, archived }, ctx);
+  });
+  const ways: Readonly<Record<string, (session: SessionId) => Promise<void>>> = {
+    fast: async (session) => {
+      await who.archive(session, true);
+      await who.archive(session, false);
+    },
+    project: async () => {
+      await project(true);
+      await project(false);
+    },
+    restart: async (session) => {
+      await who.archive(session, true);
+      await world.restart();
+      await who.archive(session, false);
+      await world.restart();
+    },
+  };
+  for (const [name, archiveAndRestore] of Object.entries(ways)) {
+    await world.afterGate({ holdUntilIn: '/nowhere' });
+    const session = await started(ordinary(`${name}-archived.txt`), ordinary(`${name}-again.txt`));
+    const [asked] = await who.asked(session);
+    await front.quiet();
+    await who.answer(asked!.request, true);
+    await eventually('the gate let the call through', () => world.holding());
+    await archiveAndRestore(session);
+    await world.afterGate({});
+    console.log(name, await world.results(session), await who.asked(session, 0));
+    // The agent asks once more, and that yes counts.
+    await who.answer((await who.asked(session))[0]!.request, true);
+    assert.match((await texts(session))[0]!, ARCHIVED_SINCE, name);
+    assert.ok(!world.made(`${name}-archived.txt`) && world.made(`${name}-again.txt`), name);
+  }
+});
+
+test('an archive of something else before the yes takes nothing from it', async () => {
+  const other = await world.session(['Done.']);
+  const session = await started(ordinary('archive-before.txt'));
+  const [asked] = await who.asked(session);
+  await who.archive(other, true);
+  await who.answer(asked!.request, true);
+  await world.finished(session);
+  assert.ok(world.made('archive-before.txt'));
+});
+
+test('a yes right before a restart still counts', async () => {
+  await world.afterGate({ holdUntilIn: '/nowhere' });
+  const session = await started(ordinary('yes-then-restart.txt'));
+  const [asked] = await who.asked(session);
+  await front.quiet();
+  await who.answer(asked!.request, true);
+  await eventually('the gate let the call through', () => world.holding());
+  await world.restart();
+  await world.afterGate({});
+  await world.finished(session);
+  assert.ok(world.made('yes-then-restart.txt'));
+});
+
+test('where Pi Roam keeps the time of the last archive in another way, it is not guessed', async () => {
+  const { store } = (await world.server.host.registry(ServerRuntime, context)).value;
+  assert.ok((await lastArchive(store, context))! > 0);
+  const other = (change: object) => ({ read: () => assert.fail('nothing is read'), table: (name: string) => ({ ...store.table(name)!, ...change }) });
+  for (const change of [{ version: 2 }, { state: 'dropped' }, { columns: {} }, { columns: { archivedAt: { type: 'str' }, kind: { type: 'str' } } }]) {
+    const changed = other(change) as unknown as typeof store;
+    assert.deepEqual([await lastArchive(changed, context), await archivedSessions(changed, context)], [undefined, undefined]);
+  }
+  assert.equal(await lastArchive({ ...other({}), table: () => undefined } as unknown as typeof store, context), undefined);
 });
 
 test('a subagent that starts from a copy of the conversation asks for itself, and gets nothing of the answer to the first', async () => {
@@ -493,6 +573,18 @@ test('a question that was asked but never written down is withdrawn when the wor
   await world.finished(session);
 });
 
+test('a question that was asked but never written down is also withdrawn when a call of its session ends', async () => {
+  const session = await started(ordinary('ends.txt'), ordinary('goes-on.txt'));
+  const [asked] = await who.asked(session);
+  const lost = await asWorker(session, (ctx) => raise(ctx, session, card('lost'), '900'));
+  await who.decline(asked!.request);
+  await eventually('the lost question is withdrawn', async () => (await who.read(lost)).outcome?.kind === 'closed');
+  // The next call of the same session keeps its own.
+  await who.answer((await who.asked(session))[0]!.request, true);
+  await world.finished(session);
+  assert.ok(world.made('goes-on.txt'));
+});
+
 test('a signal that only looks like an answer wakes the call and runs nothing; the real answer still counts', async () => {
   const session = await started(ordinary('forged.txt'));
   const [asked] = await who.asked(session);
@@ -512,6 +604,7 @@ test('a yes of somebody who was removed since counts for nothing', async () => {
   await world.afterGate({ holdUntilIn: '/nowhere' });
   const session = await started(ordinary('by-removed.txt'));
   const [asked] = await who.asked(session, 1, editor);
+  await front.quiet();
   await who.answer(asked!.request, true, editor);
   await eventually('the gate let the call through', () => world.holding());
   await who.as(world.owner, async (ctx) => (await ctx.get(AllPeople, {})).removePerson({ person: editor.person }, ctx));
@@ -534,8 +627,8 @@ test('a question nobody answers in time ends the call, and an answer after that 
   const short = await World.start({ questions: 'open', prepare: async ({ kit }) => {
     const contract = join(kit, 'hosts/roam/approvals/contract.ts');
     const text = readFileSync(contract, 'utf8');
-    assert.ok(text.includes('lasts: 7 * 86_400_000'));
-    await writeFile(contract, text.replace('lasts: 7 * 86_400_000', 'lasts: 4_000'));
+    assert.ok(text.includes('LASTS_MS = 7 * 86_400_000'));
+    await writeFile(contract, text.replace('LASTS_MS = 7 * 86_400_000', 'LASTS_MS = 4_000'));
     const store = join(kit, 'hosts/roam/approvals/store.ts');
     const kept = readFileSync(store, 'utf8');
     assert.ok(kept.includes('const KEPT_MS = 30 * 86_400_000;'));
@@ -564,12 +657,14 @@ test('a question nobody answers in time ends the call, and an answer after that 
   }
 });
 
-test('a server that never gives an answer ends the call after a while, and nothing runs', async () => {
+test('a server that never gives an answer ends the call when its question would expire, also after a restart, and nothing runs', async () => {
+  const lasts = 16_000;
   const broken = await World.start({ questions: 'open', prepare: async ({ kit }) => {
     for (const [file, from, to] of [
       ['approvals/server-part.ts', 'const known = await questions.get({ request }, ctx);', "throw new Error('broken for the test');"],
       ['guards/approvals.ts', 'const RETRY_MS = 5_000;', 'const RETRY_MS = 50;'],
-      ['guards/approvals.ts', 'const RETRIES = 30;', 'const RETRIES = 3;'],
+      ['guards/approvals.ts', 'const RETRY_MAX_MS = 60_000;', 'const RETRY_MAX_MS = 500;'],
+      ['approvals/contract.ts', 'LASTS_MS = 7 * 86_400_000', `LASTS_MS = ${lasts}`],
     ] as const) {
       const path = join(kit, 'hosts/roam', file);
       const text = readFileSync(path, 'utf8');
@@ -578,10 +673,35 @@ test('a server that never gives an answer ends the call after a while, and nothi
     }
   } });
   try {
-    const [result] = await broken.run([ordinary('no-answer.txt')]);
+    const session = await broken.session([ordinary('no-answer.txt'), 'Done.']);
+    await broken.send(session);
+    const [asked] = await people(broken).asked(session);
+    await new Promise((resolve) => setTimeout(resolve, lasts - 6_000));
+    await broken.restart();
+    const [result] = await broken.finished(session);
+    // Counted anew after the restart, it would take the whole time again.
+    assert.ok(Date.now() - asked!.raisedAt < 2 * lasts - 6_000);
     assert.match(result!.text, /The answer could not be looked up: /);
     assert.ok(!broken.made('no-answer.txt'));
   } finally {
     await broken.close();
+  }
+});
+
+// Another world takes the plugin after the gate away from the first one when it ends, so these come last.
+test('a yes for a session that sleeps still counts', async () => {
+  const drowsy = await World.start({ questions: 'open', idleMs: 500 });
+  try {
+    const there = people(drowsy);
+    const asleep = await drowsy.session([ordinary('asleep.txt'), 'Done.']);
+    await drowsy.send(asleep);
+    const [asked] = await there.asked(asleep);
+    await eventually('the session sleeps', async () =>
+      Object.values(await drowsy.server.workers(context)).every((state) => !/running|starting/.test(JSON.stringify(state))));
+    await there.answer(asked!.request, true);
+    await drowsy.finished(asleep);
+    assert.ok(drowsy.made('asleep.txt'));
+  } finally {
+    await drowsy.close();
   }
 });

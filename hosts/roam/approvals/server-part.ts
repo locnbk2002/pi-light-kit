@@ -14,9 +14,9 @@ import {
 import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveRequestTypes, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
 import { kitPlugin } from '../../../plugin.ts';
-import { ArchivedSessions } from './archived-sessions.ts';
 import { type Answer, Answers, approvalRequests, OwnerApproval, QUESTIONS, Verdict } from './contract.ts';
 import { cardDigest } from './digest.ts';
+import { lastArchive } from './pi-roam-store.ts';
 import { QuestionStore, serveQuestions } from './store.ts';
 import { serveLiveSessions, WAITING_COMMAND, waitingCommand } from './waiting-command.ts';
 
@@ -25,7 +25,6 @@ const requests = approvalRequests((card, answer) => {
 });
 
 export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
-  const archived = new ArchivedSessions();
   serveRequestTypes(self, Object.values(requests));
   serveQuestions(host);
   serveLiveSessions(host);
@@ -40,8 +39,9 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         // As the calling worker: Pi Roam refuses a request that another session raised.
         const { type } = await (await ctx.get(SessionRequests, { session })).read({ request }, ctx);
         if (!QUESTIONS.has(type)) throw forbidden('locbt.kit: this request is not one of the kit');
+        // Then no yes could ever count, so nobody is asked for one.
+        if ((await lastArchive(runtime.value.store, ctx)) === undefined) throw forbidden('locbt.kit: this version of Pi Roam does not say when a session was archived');
         await questions.add({ request, session, type, ...about }, ctx);
-        archived.follow(session);
         return null;
       },
       answer: async ({ request, ...about }, ctx) => {
@@ -57,11 +57,12 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
           const held = await root.get(RequestOutcomeOf, { request });
           return until(held.outcome, () => true, root);
         }, ctx);
-        return answerOf(outcome, { ...known, ownerOnly: known.type === OwnerApproval.name }, owner);
+        // Read after the answer, so an archive that came between the two is seen.
+        const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
+        return answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
       },
       ended: async ({ request }, ctx) => {
         await questions.ended({ request, session }, ctx);
-        if ((await questions.waitingOf({ session }, ctx)).length === 0) archived.release(session);
         return null;
       },
       refusing: (_args, ctx) => questions.refusing({}, ctx),
@@ -75,14 +76,8 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
   contribute(host, kitPlugin.id('questions-of-removed-sessions'), (own) => {
     const questions = own.get(QuestionStore, {});
     own.contribute(SessionRemoved, async (session, ctx) => {
-      archived.release(session);
       await questions.forget({ session }, ctx);
     });
-  });
-
-  contribute(host, kitPlugin.id('archived-sessions'), (own) => {
-    const needs = { questions: own.get(QuestionStore, {}), things: own.get(Things, {}) };
-    own.onLive((ctx) => archived.start(needs, ctx));
   });
 
   contribute(host, kitPlugin.id('waiting-command'), (own) => {
@@ -91,15 +86,18 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
     const runtime = own.registry(ServerRuntime);
     own.contribute(ServerCommands, {
       name: WAITING_COMMAND,
-      run: (context, args) => waitingCommand({ questions, things, host: () => runtime.value.host }, args, context),
+      run: (context, args) => waitingCommand({ questions, things, runtime: () => runtime.value }, args, context),
     });
   });
 }
 
 type Outcome = { readonly kind: 'open' } | { readonly kind: 'gone' } | RequestOutcome;
 
+/** `archivedAt`: when something in this Pi was archived last. */
+type About = { readonly ownerOnly: boolean; readonly card: string; readonly archivedAt: number };
+
 /** What a stored outcome means for the call. Only a plain yes, of somebody who may give it, allows. */
-export function answerOf(outcome: Outcome, asked: { readonly ownerOnly: boolean; readonly card: string; readonly archived: boolean }, owner: PersonId): Answer {
+export function answerOf(outcome: Outcome, asked: About, owner: PersonId): Answer {
   switch (outcome.kind) {
     case 'open': return { kind: 'open' };
     case 'expired': return { kind: 'expired' };
@@ -114,7 +112,7 @@ export function answerOf(outcome: Outcome, asked: { readonly ownerOnly: boolean;
       const said = [outcome.result, answer.answer].map((value) => (checkValue(Verdict, value) === undefined ? (value as Verdict) : undefined));
       if (!said.every((verdict) => verdict?.allow === true) || (asked.ownerOnly && !by.owner)) return { kind: 'refused', by, at: outcome.at };
       if (!said.every((verdict) => verdict?.card === asked.card)) return { kind: 'void', why: 'the person was shown something else' };
-      if (asked.archived) return { kind: 'void', why: 'its session was archived before the call ran' };
+      if (outcome.at <= asked.archivedAt) return { kind: 'void', why: 'this session, or something else in this Pi, was archived before the call ran' };
       return { kind: 'allowed', by, at: outcome.at };
     }
   }

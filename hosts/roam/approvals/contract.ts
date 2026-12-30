@@ -47,6 +47,9 @@ export const ShownCall = obj({
 });
 export type ShownCall = Static<typeof ShownCall>;
 
+/** How long a question waits for its answer: Pi Roam's default, a week. The call is checked again before it runs, however late the answer is. */
+export const LASTS_MS = 7 * 86_400_000;
+
 /** `card`: the `digest` of what the person was shown. */
 export const Verdict = obj({ allow: bool(), card: str({ max: 100 }) });
 export type Verdict = Static<typeof Verdict>;
@@ -60,8 +63,7 @@ const declaration = {
   workerRaise: true,
   // The answer wakes the waiting call. No message to the agent, so no turn of its own.
   notice: false,
-  // Pi Roam's default, a week: the call is checked again before it runs, however late the answer is.
-  lasts: 7 * 86_400_000,
+  lasts: LASTS_MS,
   describe: (call: ShownCall) => headline(call),
 } as const;
 
@@ -133,6 +135,12 @@ export const Answer = union([
 export type Answer = Static<typeof Answer>;
 
 /**
+ * Every call is refused `since` then. `number` goes up by one each time that is switched on and never down, so whoever
+ * sees the same number twice knows that calls were refused all the time between.
+ */
+export const Refusing = union([obj({ since: EpochMs, number: int({ min: 1 }) }), nul()]);
+
+/**
  * Session `session`'s questions on the server, for that session's worker alone. A question is told apart by its request,
  * conversation, call, task, action and card together: with any of them different, the server says nothing about it.
  *
@@ -153,8 +161,7 @@ export const Answers = kitPlugin.remote('answers', {
     answer: method(obj(CallIds), Answer),
     /** The call ended, or never waited: nothing waits for this request any more. */
     ended: method(obj({ request: RequestIdText })),
-    /** Since when every call is refused (`refusal` in store.ts); `null`: calls are checked as usual. */
-    refusing: method(obj({}), union([EpochMs, nul()])),
+    refusing: method(obj({}), Refusing),
     /** The calls of this session written down as waiting. */
     waiting: method(obj({}), arr(obj({ request: RequestIdText, task: str() }))),
   },
@@ -166,7 +173,11 @@ export const WaitingCalls = kitPlugin.remote('waiting-calls', {
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),
   methods: {
-    /** Withdraws every open question of the session and settles calls that ended unnoticed; answers how many still wait. */
-    withdrawAll: method(obj({}), obj({ waiting: int({ min: 0 }) })),
+    /**
+     * Withdraws every open question of the session and settles calls that ended unnoticed; answers how many still wait.
+     * Only while calls are refused with the number `refusal`: `stopped` when they were allowed since, because questions
+     * asked then are for people.
+     */
+    withdrawAll: method(obj({ refusal: int({ min: 1 }) }), obj({ waiting: int({ min: 0 }), stopped: bool() })),
   },
 });

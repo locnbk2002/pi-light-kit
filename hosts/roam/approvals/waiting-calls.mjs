@@ -80,14 +80,19 @@ export function askServer(folder, args, ms = ASK_MS) {
   });
 }
 
-/** Since when every call is refused, `null` for not at all. */
+/**
+ * Since when every call is refused, and its number: that goes up each time somebody runs `refuse` after a `resume`, so
+ * the same number twice says that calls were refused all the time between. `null`: they are not refused.
+ */
 function refusingOf(state) {
-  if (state?.refusing !== null && !Number.isInteger(state?.refusing)) throw new Unchecked('the kit did not say whether calls are refused');
-  return state.refusing;
+  const refusing = state?.refusing;
+  if (refusing !== null && !(Number.isInteger(refusing?.since) && Number.isInteger(refusing.number))) throw new Unchecked('the kit did not say whether calls are refused');
+  return refusing;
 }
+const isSame = (one, other) => one?.number === other?.number;
 
 /**
- * Everything that waits, all pages of it, and the sessions still at work. `ask` sends one command. `refusing` is `null`
+ * Everything that waits, all pages of it, the sessions still at work, and how many are archived. `ask` sends one command. `refusing` is `null`
  * too when calls were allowed at some time meanwhile: what was read before that says nothing any more.
  */
 export async function look(ask) {
@@ -105,8 +110,10 @@ export async function look(ask) {
   }
   const working = await ask({ do: 'working' });
   if (!Array.isArray(working?.sessions) || !Array.isArray(working.unknown)) throw new Unchecked('the list of sessions at work was not understood');
-  const same = refusingOf(await ask({ do: 'state' })) === refusing;
-  return { refusing: same ? refusing : null, changed: !same, calls, pages, working: working.sessions, unknown: working.unknown };
+  const archived = (await ask({ do: 'archived' }))?.sessions;
+  if (archived !== null && !Number.isInteger(archived)) throw new Unchecked('the number of archived sessions was not understood');
+  const same = isSame(refusingOf(await ask({ do: 'state' })), refusing);
+  return { refusing: same ? refusing : null, changed: !same, calls, pages, working: working.sessions, unknown: working.unknown, archived };
 }
 
 const isDone = ({ refusing, calls, working, unknown }) => refusing !== null && calls.length === 0 && working.length === 0 && unknown.length === 0;
@@ -114,11 +121,11 @@ const isDone = ({ refusing, calls, working, unknown }) => refusing !== null && c
 /** Control characters written out: a title comes from an agent and must not steer the terminal. */
 const plain = (text) => String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (sign) => `\\u{${sign.codePointAt(0).toString(16)}}`);
 
-function report({ refusing, changed, calls, pages, working, unknown }, say) {
+function report({ refusing, changed, calls, pages, working, unknown, archived }, say) {
   if (changed) say('Calls were refused only a part of the time: somebody ran `resume` or `refuse` meanwhile. Start again with `refuse`.');
   else say(refusing === null
     ? 'Calls are NOT refused: agents can still start new ones and ask for more approvals. Run `refuse` first.'
-    : `Every call is refused since ${new Date(refusing).toISOString()}.`);
+    : `Every call is refused since ${new Date(refusing.since).toISOString()}.`);
   say(`${calls.length} waiting call${calls.length === 1 ? '' : 's'} (${pages} page${pages === 1 ? '' : 's'} read)${calls.length > 0 ? ':' : '.'}`);
   for (const { session, state, conversation, title, open, askedAt } of calls.slice(0, LISTED)) {
     const what = [state === 'archived' ? 'ARCHIVED session' : 'session', session, 'conversation', conversation].join(' ');
@@ -128,6 +135,13 @@ function report({ refusing, changed, calls, pages, working, unknown }, say) {
   if (working.length > 0) say(`${working.length} session${working.length === 1 ? ' still has' : 's still have'} agents at work; stop them and their subagents:`);
   for (const session of working.slice(0, LISTED)) say(`  session ${plain(session)}`);
   if (unknown.length > 0) say(`${unknown.length} session${unknown.length === 1 ? ' has' : 's have'} never said how they stand; \`withdraw\` starts and asks them.`);
+  if (archived !== 0) {
+    say(archived === null
+      ? 'ARCHIVED SESSIONS WERE NOT LOOKED INTO, and how many there are cannot be told.'
+      : `${archived} archived session${archived === 1 ? ' was' : 's were'} NOT LOOKED INTO.`);
+    say('  An update of the kit is safe: its calls are checked when it is restored. Before you remove the kit, or go back to a version');
+    say('  without these checks, restore, stop and empty every archived session that had work, or never restore it without the kit.');
+  }
 }
 
 async function set(on, ask, say) {
@@ -156,8 +170,10 @@ export async function withdraw(ask, say, settleMs = SETTLE_MS) {
   let unchecked = false;
   const sessions = [...new Set([...found.calls.map(({ session }) => session), ...found.unknown])];
   for (const [index, session] of sessions.entries()) {
-    const { waiting, why } = (await ask({ do: 'withdraw', session })) ?? {};
+    const { waiting, why, stopped } = (await ask({ do: 'withdraw', session, refusal: refusing.number })) ?? {};
     const count = `${index + 1}/${sessions.length} session ${plain(session)}`;
+    // Questions asked since then are for people. What is said below then is that calls were allowed.
+    if (stopped === true) break;
     if (waiting === 0) say(`${count}: nothing waits`);
     else if (Number.isInteger(waiting)) say(`${count}: ${waiting} still wait`);
     else {
@@ -168,7 +184,7 @@ export async function withdraw(ask, say, settleMs = SETTLE_MS) {
   // Lifted and set again in between is as good as lifted.
   const lookAgain = async () => {
     const now = await look(ask);
-    return now.refusing === refusing ? now : { ...now, refusing: null, changed: true };
+    return isSame(now.refusing, refusing) ? now : { ...now, refusing: null, changed: true };
   };
   const end = Date.now() + settleMs;
   found = await lookAgain();

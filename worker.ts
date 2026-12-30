@@ -4,7 +4,7 @@ import { contribute, defineFacet } from '@earendil-works/pi-roam/v1';
 import { WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { MachineProcesses } from '@earendil-works/pi-roam/v1/worker/environments';
 import { HarnessPlugins, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
-import { refusal, serveWaitingCalls } from './hosts/roam/approvals/worker-part.ts';
+import { refusal, serveWaitingCalls, withdrawUnrecorded } from './hosts/roam/approvals/worker-part.ts';
 import { askPeople } from './hosts/roam/guards/approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
@@ -23,7 +23,9 @@ export default defineFacet((host) => {
         harness: () => harness.value,
         startProcess: (env, options, context) => processes.value.start(env, options, context),
         own: ownInstallation(),
-        approvals: askPeople(session),
+        approvals: askPeople(session, async (ended, ctx) => {
+          if (harness.value !== undefined) await withdrawUnrecorded(session, harness.value, ctx, ended);
+        }),
         refusal: (context) => refusal(session, context),
       }),
     ]);

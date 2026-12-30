@@ -25,7 +25,8 @@ A call that needs approval waits, and a card with the exact call appears in the 
 covers this one call: when anything about it, its folder, its machine, the file it reaches or the reasons has changed, it
 does not run. When somebody refuses, nobody answers within a week, or the agent is stopped, the call does not run and the
 agent is told not to try another way. An answer that was not used before its session was archived counts for nothing
-after a restore; the kit notices this only while it is switched on.
+after a restore, also when the kit was off meanwhile: Pi Roam keeps the time of its last archive, and an older answer
+counts no more. When something else is archived in the moment between an answer and the call, the agent asks once more.
 
 The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command, the
 old and the new text of an edit. A long text has to be opened before "Allow once" works. Nobody is asked about a call of
@@ -46,7 +47,8 @@ its own name (`make release`) is not recognised.
 Who may view a session sees its transcript, as everywhere in Pi Roam: Viewers read every command and file content an
 agent submits and every result it gets, also those only the owner may allow. An approval decides whether a call runs, not
 who reads it. So keep work with secrets in a session or project that only the right people can view. The kit's own list
-of questions holds one short line of each call and drops it 30 days after the call ended.
+of questions holds one short line of each call. When a new question is stored, the lines of calls that ended more than 30
+days ago are deleted.
 
 Agents cannot answer: Pi Roam takes answers from signed-in people only. But an agent's commands run as the same user as
 Pi Roam. A program it starts could therefore ask Pi Roam for a sign-in link; the kit asks the owner when a command names
@@ -74,7 +76,7 @@ keep this order:
 3. `node hosts/roam/approvals/waiting-calls.mjs withdraw <data folder>`: finds the waiting calls of all sessions, starts
    sleeping sessions, withdraws the questions and looks again. Go on only after "CHECKED" and exit code 0. Otherwise it
    says what is left. A call in an archived session cannot be ended there: restore the session, run this again, and
-   archive it again.
+   archive it again. When somebody runs `resume` meanwhile, it stops: questions asked since then are for people.
 4. Restart Pi Roam, with calls still refused. A call that was just being checked is checked again then, and refused.
 5. `node hosts/roam/approvals/waiting-calls.mjs list <data folder>`: only looks. Again, go on only after "CHECKED".
 6. Update, roll back or remove the kit.
@@ -87,6 +89,14 @@ keep this order:
 It is no proof that nothing is left. Pi Roam offers no way to see a call that was being checked at the moment its session
 was archived, sessions report their state with a delay, and programs that earlier calls started may still run. If somebody
 runs `resume` in between, start again with step 1.
+
+**Archived sessions** are not looked into. The tool prints how many there are, or that this cannot be told. What to do with
+them depends on the change:
+
+- **You update the kit.** Nothing. The gate stays, and the calls of an archived session are checked when it is restored.
+- **You remove the kit, or go back to a version without the gate.** Before step 2, restore every archived session that had
+  work, stop its agents, and empty it: withdraw what waits and delete messages that are still queued. Or never restore it
+  while the kit is not there: its calls would run unchecked.
 
 ### Install it as part of the device policy
 

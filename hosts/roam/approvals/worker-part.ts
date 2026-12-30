@@ -12,8 +12,8 @@ const WITHDRAW_MS = 30_000;
 
 /** Why every call is refused now, if so. Asked anew for each call, so it counts at once; no answer from the server blocks. */
 export async function refusal(session: SessionId, context: Context): Promise<string | undefined> {
-  const since = await chord(async (ctx) => (await ctx.get(Answers, { session })).refusing({}, ctx), context);
-  return since === null ? undefined : `the owner of this Pi switched every call off (${new Date(since).toISOString()})`;
+  const now = await chord(async (ctx) => (await ctx.get(Answers, { session })).refusing({}, ctx), context);
+  return now === null ? undefined : `the owner of this Pi switched every call off (${new Date(now.since).toISOString()})`;
 }
 
 export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
@@ -31,16 +31,19 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
   host.serve(WaitingCalls, ({ session }, _principal, _admitted, self) => {
     const harness = self.registry(SessionHarness);
     return {
-      withdrawAll: async (_args, ctx) => {
+      withdrawAll: async ({ refusal: number }, ctx) => {
         const open = (await until(harness, (value) => value !== undefined, ctx))!;
         await open.ready(ctx);
         const end = Date.now() + WITHDRAW_MS;
-        await withdrawUnrecorded(session, open, ctx);
+        const answers = await ctx.get(Answers, { session });
+        const isRefused = async () => (await answers.refusing({}, ctx))?.number === number;
+        if (await isRefused()) await withdrawUnrecorded(session, open, ctx);
         for (;;) {
           const waiting = await settleEnded(session, open, ctx);
-          if (waiting.length === 0 || Date.now() > end) return { waiting: waiting.length };
+          if (!(await isRefused())) return { waiting: waiting.length, stopped: true };
+          if (waiting.length === 0 || Date.now() > end) return { waiting: waiting.length, stopped: false };
           // Each closed question wakes its call, and the gate then refuses it.
-          for (const { request } of waiting) await withdraw(session, request, ctx).catch(() => {});
+          for (const { request } of waiting) if (await isRefused()) await withdraw(session, request, ctx).catch(() => {});
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       },
@@ -66,8 +69,10 @@ export async function settleEnded(session: SessionId, open: Pick<OpenHarness, 'd
  * call: they stand in no list of the kit. A call that is still about to write its question down asks for the same one
  * again, so nothing is withdrawn while there is one. The order of the three lookups matters: a question found first was
  * raised by a call that is seen second, or is in the list read last.
+ *
+ * `ended`: the task of a call that writes nothing down any more, although it has not ended yet.
  */
-export async function withdrawUnrecorded(session: SessionId, open: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
+export async function withdrawUnrecorded(session: SessionId, open: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>, ended?: TaskId): Promise<void> {
   const asked: RequestId[] = [];
   const requests = await ctx.get(SessionRequests, { session });
   for (let after: string | undefined; ;) {
@@ -76,17 +81,17 @@ export async function withdrawUnrecorded(session: SessionId, open: Pick<OpenHarn
     if (next === undefined) break;
     after = next;
   }
-  if (asked.length === 0 || (await isAsking(open, ctx))) return;
+  if (asked.length === 0 || (await isAsking(open, ended, ctx))) return;
   const known = new Set((await (await ctx.get(Answers, { session })).waiting({}, ctx)).map(({ request }) => request));
   for (const request of asked) if (!known.has(request)) await withdraw(session, request, ctx);
 }
 
-/** Whether a call of the session is between its question and the server's record of it. */
-async function isAsking({ durable }: Pick<OpenHarness, 'durable'>, context: Context): Promise<boolean> {
+/** Whether a call of the session, other than `ended`, is between its question and the server's record of it. */
+async function isAsking({ durable }: Pick<OpenHarness, 'durable'>, ended: TaskId | undefined, context: Context): Promise<boolean> {
   for (const status of ['pending', 'running', 'waiting', 'sleeping'] as const) {
     for (let cursor: Cursor | undefined; ;) {
       const { items, next } = await durable.commit((tx) => tx.scanTasks({ status }, 100, cursor), context);
-      if (items.some((task) => isUnrecorded(task.memos))) return true;
+      if (items.some((task) => task.id !== ended && isUnrecorded(task.memos))) return true;
       if (next === undefined) break;
       cursor = next;
     }
