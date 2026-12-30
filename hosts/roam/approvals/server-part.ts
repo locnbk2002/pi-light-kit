@@ -14,34 +14,44 @@ import {
 import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveRequestTypes, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
 import { kitPlugin } from '../../../plugin.ts';
-import { type Answer, Answers, approvalRequests, OwnerApproval, QUESTIONS, Verdict } from './contract.ts';
+import { type Answer, Answers, approvalRequests, EditorApproval, OwnerApproval, QUESTIONS, type ShownCall, Verdict } from './contract.ts';
 import { cardDigest } from './digest.ts';
 import { lastArchive } from './pi-roam-store.ts';
+import { serveAllowances } from './session-allowances.ts';
 import { QuestionStore, serveQuestions } from './store.ts';
 import { serveLiveSessions, WAITING_COMMAND, waitingCommand } from './waiting-command.ts';
 
 const requests = approvalRequests((card, answer) => {
   if (answer.card !== cardDigest(card)) throw invalid('args', 'locbt.kit: this answer is for another card');
+  if (answer.session === true && !mayLast(card, answer)) throw invalid('args', 'locbt.kit: this can only be allowed once');
 });
+
+/** Whether `answer` may count for the whole session: only a yes to a card that offered it, and never to a high-risk one. */
+const mayLast = ({ cover, risks }: ShownCall, { allow }: Verdict): boolean => allow && cover !== undefined && risks.length === 0;
 
 export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
   serveRequestTypes(self, Object.values(requests));
   serveQuestions(host);
   serveLiveSessions(host);
+  const allowances = serveAllowances(host);
 
   host.serve(Answers, ({ session }, _principal, _admitted, own) => {
     const questions = own.get(QuestionStore, {});
     const things = own.get(Things, {});
     const runtime = own.registry(ServerRuntime);
+    const { holding, covering } = allowances({ questions, runtime });
     return {
       owner: async (_args, ctx) => ({ person: await things.owner({}, ctx) }),
-      record: async ({ request, ...about }, ctx) => {
+      record: async ({ request, shown, ...about }, ctx) => {
         // As the calling worker: Pi Roam refuses a request that another session raised.
         const { type } = await (await ctx.get(SessionRequests, { session })).read({ request }, ctx);
         if (!QUESTIONS.has(type)) throw forbidden('locbt.kit: this request is not one of the kit');
         // Then no yes could ever count, so nobody is asked for one.
         if ((await lastArchive(runtime.value.store, ctx)) === undefined) throw forbidden('locbt.kit: this version of Pi Roam does not say when a session was archived');
-        await questions.add({ request, session, type, ...about }, ctx);
+        // The answer names the card Pi Roam stored with the request, so what it offers counts only when it is this one.
+        if (shown !== undefined && cardDigest(shown) !== about.card) throw forbidden('locbt.kit: this is another card');
+        const cover = type === EditorApproval.name && shown?.risks.length === 0 ? shown.cover : undefined;
+        await questions.add({ request, session, type, ...about, ...(cover === undefined ? {} : { cover }) }, ctx);
         return null;
       },
       answer: async ({ request, ...about }, ctx) => {
@@ -59,7 +69,16 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         }, ctx);
         // Read after the answer, so an archive that came between the two is seen.
         const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
-        return answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
+        const said = answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
+        if (said.kind !== 'allowed' || !said.session) return said;
+        const { by: { person, name = '' }, at } = said;
+        await questions.give({ request, person, by: name, at }, ctx);
+        // Taken back before this call ran, it does not cover this call either.
+        return (await holding(session, ctx)).some((one) => one.request === request) ? said : { kind: 'void', why: 'what was allowed in this session has ended' };
+      },
+      covered: async (call, ctx) => {
+        const found = await covering(session, call, ctx);
+        return found === undefined ? null : { by: found.by, at: found.at };
       },
       ended: async ({ request }, ctx) => {
         await questions.ended({ request, session }, ctx);
@@ -113,7 +132,7 @@ export function answerOf(outcome: Outcome, asked: About, owner: PersonId): Answe
       if (!said.every((verdict) => verdict?.allow === true) || (asked.ownerOnly && !by.owner)) return { kind: 'refused', by, at: outcome.at };
       if (!said.every((verdict) => verdict?.card === asked.card)) return { kind: 'void', why: 'the person was shown something else' };
       if (outcome.at <= asked.archivedAt) return { kind: 'void', why: 'this session, or something else in this Pi, was archived before the call ran' };
-      return { kind: 'allowed', by, at: outcome.at };
+      return { kind: 'allowed', by, at: outcome.at, session: said.every((verdict) => verdict?.session === true) };
     }
   }
 }

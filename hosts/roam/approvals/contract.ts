@@ -5,6 +5,7 @@
 //   second, which is the owner. No agent can answer either: Pi Roam gives requests to signed-in people only.
 // - `Answers`: the server's record of what was asked for which call, and who answered. A session's worker reaches its
 //   own session's part only.
+// - `SessionAllowances`: what people allowed for a whole session, for the page. No worker reaches it.
 // - `WaitingCalls`: a session's worker, asked by the server to withdraw every question of that session.
 
 import {
@@ -19,6 +20,32 @@ export const TEXT_MAX = 20_000;
 export const REASON_MAX = 1_000;
 export const REASONS_MAX = 20;
 export const PLUGINS_MAX = 100;
+
+const Covering = {
+  key: str({ min: 1, max: 100 }),
+  /** Compared character by character, and shown to nobody. */
+  kinds: arr(str({ max: TEXT_MAX }), { max: 100 }),
+};
+
+/**
+ * What "Allow in this session" would cover: later calls with the same `key`, that ask for no other kinds of reasons. For
+ * a command `key` stands for all of it: its text and options, folder and machine. For files it stands for the machine
+ * and whether they are read or changed, and `files` says which.
+ */
+export const Cover = obj({
+  ...Covering,
+  /** All files in this folder and below, by their real place. */
+  files: opt(obj({ folder: str({ min: 2, max: TEXT_MAX }), changes: bool() })),
+});
+export type Cover = Static<typeof Cover>;
+
+/** A call that asks an ordinary question, for the comparison with that; `file`: where the path of a file tool leads. */
+export const CoveredCall = obj({ ...Covering, file: opt(str({ max: TEXT_MAX })) });
+export type CoveredCall = Static<typeof CoveredCall>;
+
+export const covers = ({ key, kinds, files }: Cover, call: CoveredCall): boolean =>
+  key === call.key && call.kinds.length > 0 && call.kinds.every((kind) => kinds.includes(kind))
+  && (files === undefined ? call.file === undefined : call.file?.startsWith(`${files.folder}/`) === true);
 
 /**
  * The whole call as a person reads it. Its texts come from the agent: they are shown as text, never as markup, and with
@@ -47,6 +74,8 @@ export const ShownCall = obj({
   reasons: arr(str({ max: REASON_MAX }), { max: REASONS_MAX }),
   /** Why only the owner may answer, in a few words each; empty for an ordinary question. */
   risks: arr(str({ max: 100 }), { max: 20 }),
+  /** What the person may allow for the whole session instead of once. Never for a question with `risks`. */
+  cover: opt(Cover),
   /** Stands for all of the above (`cardDigest`). An answer names it, and the server accepts it only for this very card. */
   digest: str({ min: 1, max: 100 }),
 });
@@ -55,8 +84,8 @@ export type ShownCall = Static<typeof ShownCall>;
 /** How long a question waits for its answer: Pi Roam's default, a week. The call is checked again before it runs, however late the answer is. */
 export const LASTS_MS = 7 * 86_400_000;
 
-/** `card`: the `digest` of what the person was shown. */
-export const Verdict = obj({ allow: bool(), card: str({ max: 100 }) });
+/** `card`: the `digest` of what the person was shown. `session`: a yes for all that the card's `cover` says. */
+export const Verdict = obj({ allow: bool(), card: str({ max: 100 }), session: opt(bool()) });
 export type Verdict = Static<typeof Verdict>;
 
 const declaration = {
@@ -128,7 +157,8 @@ const CallIds = {
 const By = obj({ person: PersonId, name: opt(str()), owner: bool() });
 export const Answer = union([
   obj({ kind: lit('open') }),
-  obj({ kind: lit('allowed'), by: By, at: EpochMs }),
+  /** `session`: for the whole session, and still so. */
+  obj({ kind: lit('allowed'), by: By, at: EpochMs, session: bool() }),
   /** A no, a decline, or an answer of somebody who may not give this one. */
   obj({ kind: lit('refused'), by: opt(By), at: EpochMs }),
   obj({ kind: lit('expired') }),
@@ -161,15 +191,43 @@ export const Answers = kitPlugin.remote('answers', {
     /** Whom high-risk questions are addressed to. */
     owner: method(obj({}), obj({ person: PersonId })),
     /** Writes down what a request was raised for, once. Refused for a request of another session, and while every call is refused. */
-    record: method(obj({ ...CallIds, title: str({ max: 200 }) })),
+    record: method(obj({
+      ...CallIds,
+      title: str({ max: 200 }),
+      /** The card itself, when it offers to allow something for the whole session. */
+      shown: opt(ShownCall),
+    })),
     /** Refused once the call ended, and while every call is refused. */
     answer: method(obj(CallIds), Answer),
+    /**
+     * Who allowed what covers this call for the whole session, as it is now; `null` when nobody did. This only reads:
+     * such a yes comes from a person's answer alone.
+     */
+    covered: method(CoveredCall, union([obj({ by: str(), at: EpochMs }), nul()])),
     /** The call ended, or never waited: nothing waits for this request any more. */
     ended: method(obj({ request: RequestIdText })),
     refusing: method(obj({}), Refusing),
     /** The calls of this session written down as waiting. */
     waiting: method(obj({}), arr(obj({ request: RequestIdText, task: str() }))),
   },
+});
+
+/** Something a person allowed for the whole session. */
+export const Allowance = obj({ request: RequestIdText, title: str(), cover: Cover, by: str(), at: EpochMs });
+export type Allowance = Static<typeof Allowance>;
+
+/**
+ * What is allowed in session `session` until somebody takes it back: for everybody who is in the session. Who may answer
+ * its ordinary questions may take back each of them.
+ */
+export const SessionAllowances = kitPlugin.remote('session-allowances', {
+  version: 1,
+  params: { session: SessionId },
+  hostAddress: () => Server(),
+  admission: obj({}),
+  state: { allowed: arr(Allowance) },
+  methods: { takeBack: method(obj({ request: RequestIdText })) },
+  ticks: { answer: { gives: ['takeBack'] } },
 });
 
 export const WaitingCalls = kitPlugin.remote('waiting-calls', {

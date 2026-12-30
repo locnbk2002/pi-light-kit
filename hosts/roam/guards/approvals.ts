@@ -24,13 +24,14 @@ import {
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import { chord, type HookApi, raiseAsAgents, RequestSettled, type TaskId, type ToolHookCall, type ToolHooks, withRequestInvocation } from '@earendil-works/pi-roam/v1/worker';
 import { kitPlugin } from '../../../plugin.ts';
-import { type Answer, Answers, EditorApproval, headline, LASTS_MS, OwnerApproval } from '../approvals/contract.ts';
+import { type Answer, Answers, type Cover, type CoveredCall, EditorApproval, headline, LASTS_MS, OwnerApproval } from '../approvals/contract.ts';
 import { digestOf } from '../approvals/digest.ts';
 import { cut, shownCall, visibleLine } from '../approvals/shown-call.ts';
 import { within } from './deadline.ts';
 import { messageOf } from './guard-scripts.ts';
 import type { Identified } from './identify.ts';
 import type { NamedPlugin } from './plugin-code.ts';
+import type { SessionCover } from './session-cover.ts';
 
 export type HookAnswer = Awaited<ReturnType<ToolHooks['beforeTool']>>;
 
@@ -58,20 +59,28 @@ export type Question = {
   readonly basis?: string | undefined;
   /** What makes it high-risk, in a few words each: only the owner may answer then. */
   readonly risks: readonly string[];
+  /** For an ordinary question of the four guarded tools: what a yes for the whole session would cover, and has to. */
+  readonly cover?: SessionCover | undefined;
 };
 
+/** Who allowed something in this session before, and when. */
+export type Earlier = { readonly by: string; readonly at: number };
+
 /**
- * `run`: a person allowed exactly this. `sleep`: nobody answered yet; it needs a time, signals or both. The gate blocks on
- * anything else, also on a `block` without a reason.
+ * `run`: a person allowed exactly this. With `session` it runs only as long as what they allowed for the whole session
+ * covers the call: `now` with the answer to its own question, `earlier` before, so that nobody was asked. `sleep`: nobody
+ * answered yet; it needs a time, signals or both. The gate blocks on anything else, also on a `block` without a reason.
  */
 export type Decision =
-  | { readonly kind: 'run' }
+  | { readonly kind: 'run'; readonly session?: 'now' | 'earlier' }
   | { readonly kind: 'block'; readonly reason: string }
   | { readonly kind: 'sleep'; readonly sleep: NonNullable<NonNullable<HookAnswer>['sleep']> };
 
 /** Both are called with the hook's own `api` and `context`, for the memos and signals of the call's task. */
 export type Approvals = {
   readonly decide: (question: Question, api: HookApi, context: Context) => Promise<Decision>;
+  /** Who allowed what covers this call in the whole session, if it still does. */
+  readonly covered: (call: CoveredCall, context: Context) => Promise<Earlier | undefined>;
   /** For a call that needs no person now: why it does not run all the same, because one was asked about it before. */
   readonly unasked: (call: ToolHookCall, api: HookApi, context: Context) => Promise<string | undefined>;
   /** After every call, however it ended: a question that nobody needs any more is withdrawn. */
@@ -93,6 +102,7 @@ const REQUEST = kitPlugin.id('approval-request');
 const RECORDED = kitPlugin.id('approval-recorded');
 const DEADLINE = kitPlugin.id('approval-deadline');
 const THINGS = kitPlugin.id('approval-things');
+const COVER = kitPlugin.id('approval-cover');
 
 /** How soon a waiting call looks again when nothing can wake it: at first, and at most. */
 const RETRY_MS = 5_000;
@@ -115,17 +125,26 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     return Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** count);
   };
 
+  const covered: Approvals['covered'] = async (call, context) =>
+    (await chord(async (ctx) => (await ctx.get(Answers, { session })).covered(call, ctx), context)) ?? undefined;
+
   const decide: Approvals['decide'] = async (question, api, context) => {
-    const { call, arguments: args, location, path, target, reasons, risks, code } = question;
+    const { call, arguments: args, location, path, target, reasons, risks, code, cover } = question;
     const action = actionOf(question);
+    // A call that was asked about waits for its own answer.
+    if (cover !== undefined && (await api.memo<string>(ACTION, context)) === undefined) {
+      if ((await covered(cover.call, context)) !== undefined) return { kind: 'run', session: 'earlier' };
+    }
     if ((await api.memo<string>(ACTION, action, context)) !== action) {
       return refused(question, CHANGED);
     }
     // As they were named when it was asked: the ids are what the answer holds for, and a name can change meanwhile.
     const things = await api.memo<Identified[]>(THINGS, [...question.things], context);
+    // As it was offered: whether a folder may be allowed can change too, and the call has to find its card again.
+    const offered = (await api.memo<Cover | null>(COVER, cover?.offered ?? null, context)) ?? undefined;
     // A list of its own on the card, where that has one.
     const why = code === undefined ? reasons : [code.why];
-    const shown = shownCall({ tool: call.name, arguments: args, path, target, location, reasons: why, risks, things, plugins: code?.plugins ?? [] });
+    const shown = shownCall({ tool: call.name, arguments: args, path, target, location, reasons: why, risks, things, plugins: code?.plugins ?? [], cover: offered });
     if ('tooLong' in shown) return refused(question, `Nobody was asked, because ${shown.tooLong}. Split it into smaller calls, each short enough to read.`);
 
     // Kept with the call, so that a restart gives it no more time.
@@ -146,7 +165,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     // before the kit is removed, and would then run unchecked. If this fails, Pi Roam blocks the call.
     if ((await api.memo<boolean>(RECORDED, context)) === undefined) {
       const title = cut(headline(shown), 120);
-      await chord(async (ctx) => (await ctx.get(Answers, { session })).record({ ...about, title }, ctx), context);
+      await chord(async (ctx) => (await ctx.get(Answers, { session })).record({ ...about, title, ...(shown.cover === undefined ? {} : { shown }) }, ctx), context);
       await api.memo(RECORDED, true, context);
     }
     let answer: Answer;
@@ -166,7 +185,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
         const used = await api.readSignal(RequestSettled, request, context);
         return { kind: 'sleep', sleep: used === undefined ? { signals: [RequestSettled.key(request)] } : { until: api.now() + again(api.taskId) } };
       }
-      case 'allowed': return { kind: 'run' };
+      case 'allowed': return answer.session ? { kind: 'run', session: 'now' } : { kind: 'run' };
       case 'refused': return refused(question, 'A person refused it.');
       case 'expired': return refused(question, 'Nobody answered in time.');
       case 'closed': return refused(question, 'The question was withdrawn before anybody answered.');
@@ -191,7 +210,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
       // ../approvals/worker-part.ts finds it when the session's worker starts or is asked to.
     }
   };
-  return { decide, unasked, ended };
+  return { decide, covered, unasked, ended };
 }
 
 type WorkerCtx = Ctx<PiRoamPrincipal>;

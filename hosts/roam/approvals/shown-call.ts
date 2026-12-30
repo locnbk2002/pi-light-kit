@@ -7,7 +7,7 @@
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import type { Identified } from '../guards/identify.ts';
 import type { NamedPlugin } from '../guards/plugin-code.ts';
-import { PLUGINS_MAX, REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
+import { type Cover, PLUGINS_MAX, REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
 import { cardDigest } from './digest.ts';
 
 type Given = {
@@ -22,10 +22,11 @@ type Given = {
   readonly risks: readonly string[];
   readonly things?: readonly Identified[];
   readonly plugins?: readonly NamedPlugin[];
+  readonly cover?: Cover | undefined;
 };
 
 /** The call for the card, or why nobody can be asked about it. */
-export function shownCall({ tool, arguments: args, path, target, location, reasons, risks, things = [], plugins = [] }: Given): ShownCall | { readonly tooLong: string } {
+export function shownCall({ tool, arguments: args, path, target, location, reasons, risks, things = [], plugins = [], cover }: Given): ShownCall | { readonly tooLong: string } {
   const { kind, text, options } = partsOf(tool, args);
   const shown = {
     tool: visibleLine(tool),
@@ -45,12 +46,17 @@ export function shownCall({ tool, arguments: args, path, target, location, reaso
   if (length > TEXT_MAX || options.length > 100) {
     return { tooLong: `it is ${length.toLocaleString('en')} characters long, more than the ${TEXT_MAX.toLocaleString('en')} a person can check` };
   }
+  const why = reasons.slice(0, REASONS_MAX).map((reason) => cut(visibleLine(reason), REASON_MAX));
+  // Only what the person can read in full may count for later calls.
+  const whole = why.length === reasons.length && why.every((reason, index) => reason === reasons[index]);
+  const offered = cover !== undefined && risks.length === 0 && whole && visibleLine(cover.files?.folder ?? '') === (cover.files?.folder ?? '');
   const card = {
     ...shown,
     characters: text.length,
     lines: text === '' ? 0 : text.split('\n').length,
-    reasons: reasons.slice(0, REASONS_MAX).map((reason) => cut(visibleLine(reason), REASON_MAX)),
+    reasons: why,
     risks: risks.slice(0, 20).map((risk) => cut(risk, 100)),
+    ...(offered ? { cover } : {}),
   };
   return { ...card, digest: cardDigest(card) };
 }

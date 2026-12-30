@@ -73,9 +73,33 @@ counts no more. When something else is archived in the moment between an answer 
 
 The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command, the
 old and the new text of an edit, what the ids in the arguments stand for, and each plugin whose code would run with its
-folder and changed files, or that it has no fixed version. A long text has to be opened before "Allow once" works. Nobody is asked about a call of
+folder and changed files, or that it has no fixed version. A long text has to be opened before it can be allowed. Nobody is asked about a call of
 more than 20,000 characters; the agent is told to split it. Characters that a page does not show are written as
 `\u{202e}`; where the call has such text itself, its backslash is doubled.
+
+**"Allow in this session"** stands beside "Allow once" for ordinary questions of `bash`, `write` and `edit` (see the table).
+The card says what it covers before anybody presses it:
+
+- A command: exactly the same text and options, in the same folder on the same machine.
+- `write` and `edit`: every file in the folder the file really is in, and below it, on the same machine. Links are
+  followed at every call. It is not offered for `/`, the home folder and those above it, folders of the system, of Pi or
+  of Pi Roam, and folders with secrets or with settings of the guards.
+
+It holds for the session's subagents too, and for no other session. Every check still runs on every call. A reason of a
+kind that was not in the question asks again, and so does another place outside the working folder that a command would
+write to; a risk asks the owner; what never runs is refused. Whether it still holds is looked up once more directly before the
+call runs. A call that runs this way says so in one line of its result and of the guards' log
+(`~/.pi/agent/pi-light-kit/logs/hook-log.jsonl`).
+
+The answered card then says "Allowed in this session" and has "Take back". The whole list is a view of the session: "+"
+beside its tabs, then "Allowed in this session". Everybody in the session can see it; its Editors and above can take back
+each entry, also what others allowed. That counts for the very next call, and for one that is just about to run.
+
+It ends by itself, for good, when the person who gave it may no longer answer such questions there, when the session is
+archived or removed, when every call is refused (`waiting-calls.mjs refuse`), and when the kit was off during a plugin
+change. It stays through a restart. Two limits: Pi Roam does not say what was archived, so archiving anything in this Pi
+ends all of them. And when Pi Roam is stopped, started without the kit, stopped again and started with it, without any
+plugin change while it ran, nothing shows that; so follow the steps for a removal below, which end them all.
 
 | Question | Who may answer |
 | --- | --- |

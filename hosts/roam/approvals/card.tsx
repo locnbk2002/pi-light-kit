@@ -1,4 +1,4 @@
-// The question on the page: the exact call, where it would run, and two buttons. The same in the chat and in the Inbox;
+// The question on the page: the exact call, where it would run, and the buttons. The same in the chat and in the Inbox;
 // Pi Roam draws the frame, the heading (`headline`) and the reasons (`why`) around it.
 //
 // Every text of the call is a child of an element, so React writes it as text. A long one starts folded, with its size
@@ -11,6 +11,7 @@ import { type ReactNode, useMemo, useState } from 'react';
 import styles from './card.module.css';
 import type { ShownCall, Verdict } from './contract.ts';
 import { messages } from './messages.ts';
+import { TakeBack, useAllowances, useCoverText } from './session-list.tsx';
 
 type Props = RequestFormProps<ShownCall, Verdict>;
 
@@ -18,9 +19,14 @@ type Props = RequestFormProps<ShownCall, Verdict>;
 const FOLDED_LINES = 12;
 const FOLDED_CHARACTERS = 700;
 
-export function ApprovalForm({ input, workspace, canAnswer, pending, failed, answer, mine }: Props) {
+export function ApprovalForm({ input, workspace, canAnswer, pending, failed, answer, mine, session, request, status }: Props) {
   const { t } = useMessages(messages);
-  const { path, target, options, folder, risks, digest, things, plugins } = input;
+  const { path, target, options, folder, risks, digest, things, plugins, cover } = input;
+  const coverText = useCoverText();
+  const allowances = useAllowances(cover === undefined ? undefined : session);
+  // Who may take it back may give it, and nobody else.
+  const forSession = cover !== undefined && allowances.kind === 'ready' && allowances.held.can.answer !== undefined ? cover : undefined;
+  const given = allowances.kind === 'ready' ? allowances.held.data.allowed.find((one) => one.request === request) : undefined;
   const long = input.lines > FOLDED_LINES || input.text.length > FOLDED_CHARACTERS;
   const [opened, setOpened] = useState(false);
   const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value]),
@@ -40,7 +46,20 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
       {input.text !== '' && <CallText input={input} long={long} onOpen={() => setOpened(true)} />}
       {escaped && <Text className={styles.hint}>{t('escaped')}</Text>}
       {risks.length > 0 && <Text className={styles.warning}>{t('ownerOnly', risks.join('; '))}</Text>}
-      {mine != null && <Text className={styles.warning}>{t(mine.allow ? 'youAllowed' : 'youRefused')}</Text>}
+      {given !== undefined && session !== undefined && (
+        <div className={styles.given} data-kit-allowed="">
+          <div>
+            <Text className={styles.warning}>{t('allowedInSession')}</Text>
+            <Text className={styles.hint}>{coverText(given.cover)}</Text>
+          </div>
+          <TakeBack session={session} allowance={given} />
+        </div>
+      )}
+      {given === undefined && mine != null && (
+        <Text className={styles.warning}>
+          {t(!mine.allow ? 'youRefused' : mine.session === true && status !== 'open' && allowances.kind === 'ready' ? 'allowedBefore' : 'youAllowed')}
+        </Text>
+      )}
       {failed && (
         <Notice.Root live={false} semantic="negative">
           <Notice.Icon />
@@ -49,11 +68,24 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
       )}
       {canAnswer && (
         <div className={styles.actions}>
-          <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>
-          <Stack align="center" direction="row" gap="small">
+          <div className={styles.hints}>
+            <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>
+            {forSession !== undefined && (
+              <Text className={styles.hint} data-kit-cover="">{`${t('sessionCovers', coverText(forSession))} ${t('sessionLasts')}`}</Text>
+            )}
+          </div>
+          <Stack align="center" direction="row" gap="small" wrap="wrap">
             <Button type="button" hierarchy="secondary" disabled={pending} onClick={() => void answer({ allow: false, card: digest })}>
               {t('refuse')}
             </Button>
+            {forSession !== undefined && (
+              <Button
+                type="button" hierarchy="secondary" disabled={pending || (long && !opened)}
+                onClick={() => void answer({ allow: true, card: digest, session: true })}
+              >
+                {t('allowInSession')}
+              </Button>
+            )}
             <Button type="button" hierarchy="primary" disabled={pending || (long && !opened)} onClick={() => void answer({ allow: true, card: digest })}>
               {t('allow')}
             </Button>

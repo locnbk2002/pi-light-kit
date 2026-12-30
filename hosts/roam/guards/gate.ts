@@ -12,6 +12,9 @@
 // changes. Both are looked at again when an answer arrives and directly before the run. `read` changes nothing, so it is
 // the one guarded tool that does without the server's list of plugins.
 //
+// What a person allowed for the whole session answers an ordinary question of a guarded tool, after every check, and only
+// while the server says that it covers this call: asked here, and again directly before the run.
+//
 // Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
 // call off. No answer from the server blocks.
 
@@ -25,6 +28,7 @@ import {
   type ToolExecutionResult, type ToolHookCall, ToolTask, type Wrap,
 } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
+import type { CoveredCall } from '../approvals/contract.ts';
 import type { Approvals, HookAnswer, Question } from './approvals.ts';
 import { within } from './deadline.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
@@ -38,6 +42,7 @@ import { contentOf, isWithin, type Places, pluginFolders, realPlace, settingsCom
 import { checkRules } from './rules/check.ts';
 import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
+import { sessionCover } from './session-cover.ts';
 import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
 
 export type GateOptions = {
@@ -60,6 +65,8 @@ export type GateOptions = {
   /** Why every call is refused now; `undefined` when none is. */
   readonly refusal: (context: Context) => Promise<string | undefined>;
   readonly approvals: Approvals;
+  /** Writes down that a call of this tool runs because of an earlier yes; never fails. */
+  readonly logEarlier: (tool: string) => Promise<void>;
   readonly limits?: Limits;
   /** Where the calls on their way are kept: a map of its own by default. */
   readonly calls?: Map<TaskId, OpenCall>;
@@ -82,6 +89,8 @@ type Permit = {
   readonly basis?: Basis;
   /** Where the conversation worked when it was checked, whatever the tool is. */
   readonly location: Location | undefined;
+  /** For a call that runs because of a yes for the whole session: what that yes has to cover. */
+  readonly session?: { readonly call: CoveredCall; readonly given: 'now' | 'earlier' };
   /** Plugin folders for which one yes holds until the session ends, once the call runs. */
   readonly folders?: readonly string[];
   /** For a guarded tool. */
@@ -95,13 +104,13 @@ type Permit = {
 /** A call from its check until its result, with the remarks its result will carry. */
 export type OpenCall = {
   permit?: Permit;
-  /** Whether a person allowed it. */
-  approved?: boolean;
+  /** Whether a person allowed it: this call alone, or for the whole session, with its own question now or earlier. */
+  approved?: 'once' | 'now' | 'earlier';
   readonly remarks: Set<string>;
 };
 
 /** What a question says about a call, besides the call itself. */
-type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'code'>;
+type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'code' | 'cover'>;
 
 /** What the check of a guarded call found: it may not run, or it may, once a person allowed it if there are `reasons`. */
 type Checked =
@@ -164,13 +173,14 @@ export function gateExtension(options: GateOptions): Extension {
       // Without the names the person still reads the ids.
       context.abortSignal?.throwIfAborted();
     }
-    const no = (why: string) => ({ block: `${call.name} did not run: it needs a person's approval because ${reasons.join('; and because ')}, and ${why}.` });
+    const no = (why: string): HookAnswer => ({ block: `${call.name} did not run: it needs a person's approval because ${reasons.join('; and because ')}, and ${why}.` });
     try {
       const decision = await within(limits.answerMs, context, (limited) => options.approvals.decide({ ...copy, things }, api, limited), 'looking up the answer');
       const answer = understood(decision);
       // Only a whole decision that this gate knows lets a call run or wait.
       if (answer !== 'run') return answer ?? no('the answer was not understood');
-      open.approved = true;
+      const { session: lasting } = fieldsOf(decision);
+      open.approved = lasting === 'now' || lasting === 'earlier' ? lasting : 'once';
       return undefined;
     } catch (error) {
       context.abortSignal?.throwIfAborted();
@@ -232,7 +242,8 @@ export function gateExtension(options: GateOptions): Extension {
         if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
         const args = frozenCopy(outcome.arguments ?? given);
         const target = await targetOf(tool, args, env, limited);
-        const { findings, content } = await settingsFindings(tool, args, target, env, () => placesOf(at, limited), limited);
+        const placesNow = () => placesOf(at, limited);
+        const { findings, content } = await settingsFindings(tool, args, target, env, placesNow, limited);
         const path = tool === 'bash' ? undefined : await fullPath(env, String(args.path), limited);
         const pluginsIn = pluginFolders({ home: at.home, pi: piFolders });
         const ruled = await checkRules({ tool, arguments: args, path, env, home: at.home, pluginsIn, allowed: [...allowedFolders] }, limited);
@@ -246,6 +257,10 @@ export function gateExtension(options: GateOptions): Extension {
           // A source from that file that waits by now would run through the change: no digest, and a new call says why.
           now: async (soon: Context) => ((await placesOf(at, soon)).waiting?.length ? '' : digestOf(await contentOf(target))),
         };
+        // Only a question of the rules alone, without any risk: what the guards or Pi Roam's settings ask is asked each time.
+        const ordinary = ruled.verdict === 'ask' && ruled.risks.length === 0 && outcome.verdict === 'allow' && findings.length === 0 && basis === undefined;
+        const cover = !ordinary || ruled.kinds === undefined ? undefined
+          : await sessionCover({ tool, arguments: args, cwd: env.cwd, location, target, kinds: ruled.kinds }, placesNow, limited);
         return {
           permit: { arguments: args, location, folders: asks.flatMap(({ folder }) => folder ?? []), place: { env, target }, ...(basis === undefined ? {} : { basis }) },
           changed: !isDeepStrictEqual(args, called),
@@ -260,6 +275,7 @@ export function gateExtension(options: GateOptions): Extension {
             ])],
             ...(path === undefined ? {} : { path }),
             ...(target === undefined ? {} : { target }),
+            ...(cover === undefined ? {} : { cover }),
           },
           remarks: outcome.warnings,
         };
@@ -279,7 +295,8 @@ export function gateExtension(options: GateOptions): Extension {
       if (decision !== undefined) return decision;
     }
     remark(open, remarks);
-    open.permit = permit;
+    const given = open.approved;
+    open.permit = about.cover !== undefined && (given === 'now' || given === 'earlier') ? { ...permit, session: { call: about.cover.call, given } } : permit;
     return changed ? { arguments: plain(permit.arguments) } : undefined;
   };
 
@@ -346,7 +363,7 @@ export function gateExtension(options: GateOptions): Extension {
             const answer = await decide(call, open, api, context);
             const goesOn = answer?.block === undefined && answer?.sleep === undefined;
             // Not asked about now, but before: then only the answer to that question could let it run.
-            const unasked = goesOn && open.approved !== true
+            const unasked = goesOn && open.approved === undefined
               ? await within(limits.answerMs, context, (limited) => options.approvals.unasked(call, api, limited), 'looking up whether a person was asked') : undefined;
             // A stopped call may have its result already: then nothing would remove what is kept for it.
             context.abortSignal?.throwIfAborted();
@@ -397,7 +414,7 @@ export function gateExtension(options: GateOptions): Extension {
           if (open !== undefined) delete open.permit;
           if (permit === undefined) throw no('this call was not checked. Make it again.');
           if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
-          const { arguments: checked, location, folders = [], place, basis } = permit;
+          const { arguments: checked, location, folders = [], place, basis, session: lasting } = permit;
           await within(limits.runMs, context, async (limited) => {
             const now = await locationOf(api.conversationId, limited);
             if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
@@ -411,17 +428,26 @@ export function gateExtension(options: GateOptions): Extension {
             }
           }, `${name} did not run: the last look at its place`);
           // Together, so that neither is older than the other when the call starts.
-          const [refused, basisNow] = await Promise.all([
+          const [refused, basisNow, covered] = await Promise.all([
             refusalNow(limits.runMs, context),
             basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
+            lasting === undefined ? undefined
+              : within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, limited), `${name} did not run: the last look at what is allowed in this session`),
           ]);
           if (refused !== undefined) throw new Error(refusedNow(name, refused));
           if (basis !== undefined && basisNow !== basis.digest) {
             throw no(`${basis.name} changed after the question. Make the call again, which asks a new one.`);
           }
+          if (lasting !== undefined && covered === undefined) {
+            throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
+          }
           // A person's Stop counts until the very start.
           context.abortSignal?.throwIfAborted();
           for (const folder of folders) allowedFolders.add(folder);
+          if (lasting?.given === 'earlier' && covered !== undefined) {
+            remark(open, [`${name} ran without a new question: ${covered.by || 'a person'} allowed it in this session on ${new Date(covered.at).toISOString()}.`]);
+            void options.logEarlier(name);
+          }
           return tool.execute(plain(checked), place === undefined ? api : { ...api, env: place.env }, context);
         },
       }),

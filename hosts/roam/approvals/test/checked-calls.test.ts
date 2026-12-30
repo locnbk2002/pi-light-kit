@@ -216,7 +216,7 @@ test('an answer that cannot be looked up in time leaves the call waiting, and it
 
 test('a question that cannot be written down in time blocks the call and is withdrawn', async () => {
   const slow = await changedWorld([
-    ['approvals/server-part.ts', 'await questions.add({ request, session, type, ...about }, ctx);', 'await new Promise((resolve) => setTimeout(resolve, 8_000)); await questions.add({ request, session, type, ...about }, ctx);'],
+    ['approvals/server-part.ts', 'await questions.add({ request, session, type, ...about,', 'await new Promise((resolve) => setTimeout(resolve, 8_000)); await questions.add({ request, session, type, ...about,'],
   ]);
   try {
     const session = await slow.session([callAnswer('bash', { command: 'env A=1 touch unwritten.txt' }), 'Done.']);

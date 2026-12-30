@@ -14,7 +14,17 @@ import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-r
 import { DOTENV, RISKS } from './risks.ts';
 
 /** `reasons` complete "because …"; `risks` are the texts of what makes it high-risk. */
-export type Ruled = { readonly verdict: 'allow' | 'ask' | 'deny'; readonly reasons: readonly string[]; readonly risks: readonly string[] };
+export type Ruled = {
+  readonly verdict: 'allow' | 'ask' | 'deny';
+  readonly reasons: readonly string[];
+  readonly risks: readonly string[];
+  /**
+   * The kinds of the reasons, to tell whether a person knew of them when they allowed something for a whole session. A
+   * file tool writes outside the working folder, wherever that is; a command writes to the places its question named.
+   * `undefined` when the question could not name them all.
+   */
+  readonly kinds: readonly string[] | undefined;
+};
 
 type Call = {
   readonly tool: GuardedTool;
@@ -42,10 +52,10 @@ export async function checkRules({ tool, arguments: args, path, env, home, plugi
   const mayWrite = (at: string) => DEVICES.has(at) || at.startsWith('/dev/fd/') || own.some((folder) => isWithin(at, folder))
     || plugins.some((folder) => isWithin(at, folder) && /^\/[^/]+\/[^/]/.test(at.slice(folder.length)));
   if (tool !== 'bash') {
-    return ruled(await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], mayWrite, env, home, context));
+    return ruled(tool, await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], mayWrite, env, home, context));
   }
   const { findings, touches, locals } = checkCommand(String(args.command), cwd, home, work.at(-1));
-  return ruled([...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, mayWrite, env, home, context))]);
+  return ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, mayWrite, env, home, context))]);
 }
 
 /** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */
@@ -61,13 +71,15 @@ async function localFindings(locals: readonly Local[], work: readonly string[], 
   return findings.flat();
 }
 
-function ruled(findings: readonly Finding[]): Ruled {
+function ruled(tool: GuardedTool, findings: readonly Finding[]): Ruled {
   const denied = findings.filter(({ verdict }) => verdict === 'deny');
   const counted = denied.length > 0 ? denied : findings;
   return {
     verdict: denied.length > 0 ? 'deny' : findings.length > 0 ? 'ask' : 'allow',
     reasons: [...new Set(counted.map(({ reason }) => `it ${reason}`))],
     risks: [...new Set(counted.flatMap(({ risk }) => (risk === undefined ? [] : [RISKS[risk]])))],
+    kinds: tool === 'bash' && counted.some(({ places = [] }) => places.length > MAX_NAMED) ? undefined : [...new Set(counted.flatMap(({ reason, places }) =>
+      (places === undefined ? [reason] : tool === 'bash' ? places.map((place) => `writes to ${place}`) : ['writes outside the working folder'])))],
   };
 }
 
@@ -97,7 +109,8 @@ async function fileFindings(
     const names = pattern ? [path, `${real}${path.slice(place.length)}`] : [path, real];
     const findings = names.flatMap((name) => secretFinding(name, home, pattern, contents));
     if (!writes || (mayWrite(place) && mayWrite(real))) return { findings };
-    return { findings, outside: real === place ? path : `${path} (in truth ${real}${path.slice(place.length)})` };
+    const leads = `${real}${path.slice(place.length)}`;
+    return { findings, outside: real === place ? path : `${path} (in truth ${leads})`, leads };
   });
   const findings = looked.flatMap((each) => each.findings);
   // A link can lead to what may never be deleted.
@@ -115,7 +128,7 @@ async function fileFindings(
   const outside = [...new Set(looked.flatMap((each) => each.outside ?? []))];
   if (outside.length > 0) {
     const more = outside.length > MAX_NAMED ? ` and ${outside.length - MAX_NAMED} more` : '';
-    findings.push({ verdict: 'ask', reason: `can write to ${outside.slice(0, MAX_NAMED).join(', ')}${more}, outside the folder it works in` });
+    findings.push({ verdict: 'ask', reason: `can write to ${outside.slice(0, MAX_NAMED).join(', ')}${more}, outside the folder it works in`, places: [...new Set(looked.flatMap((each) => each.leads ?? []))] });
   }
   if (seen.size > MAX_FILES) findings.push({ verdict: 'ask', reason: 'names more files than a person can check', risk: 'unknown' });
   return findings;

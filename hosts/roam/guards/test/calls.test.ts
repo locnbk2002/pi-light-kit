@@ -69,7 +69,8 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
     plugins: async () => NO_PLUGINS,
     serverStart: async () => 1,
     refusal: async () => undefined,
-    approvals: { decide: approvals, unasked: async () => undefined, ended: async () => {} },
+    approvals: { decide: approvals, covered: async () => undefined, unasked: async () => undefined, ended: async () => {} },
+    logEarlier: async () => {},
     calls,
     ...rest,
   });

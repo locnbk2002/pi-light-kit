@@ -17,7 +17,13 @@ import type { Risk } from './risks.ts';
 import { type Command, COMPUTED, isComputed, parseShell, type Part, type Step, type Word } from './shell.ts';
 
 /** `reason` completes "it …". */
-export type Finding = { readonly verdict: 'ask' | 'deny'; readonly reason: string; readonly risk?: Risk };
+export type Finding = {
+  readonly verdict: 'ask' | 'deny';
+  readonly reason: string;
+  readonly risk?: Risk;
+  /** The places outside the working folder it writes to, links followed: every one, also those the reason does not name. */
+  readonly places?: readonly string[];
+};
 
 /** A file a command names, in full. */
 export type Touch = {

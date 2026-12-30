@@ -89,13 +89,49 @@
 	justify-content: flex-end;
 }
 
+.given {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	align-items: center;
+	justify-content: space-between;
+}
+
+.given > :first-child {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
+.list {
+	display: grid;
+	align-content: start;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-medium);
+	block-size: 100%;
+	overflow: auto;
+}
+
+.about {
+	display: grid;
+}
+
+/* A command or a path of the agent's. */
+.title {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	unicode-bidi: isolate;
+}
+
 .hint {
 	margin: 0;
+	overflow-wrap: anywhere;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 }
 
 /* Beside the buttons where there is room, else on a line of its own: the buttons always stand together. */
-.actions .hint {
+.actions .hints {
+	display: grid;
 	flex: 1 1 16rem;
+	gap: var(--semantic-dimension-space-gap-x-small);
 }

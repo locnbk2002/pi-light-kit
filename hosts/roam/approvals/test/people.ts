@@ -5,7 +5,7 @@ import {
   withAbortSignal, Workspace, type WorkspaceId,
 } from '@earendil-works/pi-roam/v1';
 import { context, type World } from '../../guards/test/world.ts';
-import type { ShownCall } from '../contract.ts';
+import { SessionAllowances, type ShownCall } from '../contract.ts';
 
 export type Asked = RequestView & { readonly input: ShownCall };
 
@@ -38,12 +38,21 @@ export const people = (world: World) => {
         }
       }),
 
-    answer: (request: RequestId, allow: boolean, who = world.owner) =>
+    /** `session`: for the whole session. */
+    answer: (request: RequestId, allow: boolean, who = world.owner, session = false) =>
       as(who, async (ctx) => {
         const held = await ctx.get(Request, { request });
         const { digest } = (await held.read!({}, ctx)).input as unknown as ShownCall;
-        await held.answer!({ answer: { allow, card: digest } }, ctx);
+        await held.answer!({ answer: { allow, card: digest, ...(session ? { session } : {}) } }, ctx);
       }),
+    /** What is allowed in `session`, as `who` sees it on the page. */
+    allowances: (session: SessionId, who = world.owner) =>
+      as(who, async (ctx) => {
+        const held = await ctx.get(SessionAllowances, { session });
+        return until(held.allowed, () => true, ctx);
+      }),
+    takeBack: (session: SessionId, request: RequestId, who = world.owner) =>
+      as(who, async (ctx) => (await ctx.get(SessionAllowances, { session })).takeBack!({ request }, ctx)),
     decline: (request: RequestId, who = world.owner) =>
       as(who, async (ctx) => (await ctx.get(Request, { request })).decline!({}, ctx)),
     read: (request: RequestId, who = world.owner) =>

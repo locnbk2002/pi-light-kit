@@ -219,6 +219,9 @@ async function realFolders(places: Places, context: Context): Promise<readonly P
   return [...folders, ...real.flat()];
 }
 
+/** All folders of Pi Roam and of the kit, by every name. */
+export const ownFolders = async (places: Places, context: Context): Promise<readonly string[]> => (await realFolders(places, context)).map(({ folder }) => folder);
+
 /** A call of a file tool: the full path it names, where that leads, and its arguments. */
 export type FileCall = { readonly tool: 'write' | 'edit'; readonly path: string; readonly real: string; readonly args: JsonObject };
 

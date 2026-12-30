@@ -1,11 +1,13 @@
 // The kit in a Pi Roam session's worker: the gate every tool call of the session's agents passes.
 // Never import a file that uses `import.meta`, `__dirname` or `__filename` from here: Pi Roam cannot build it.
+import { homedir } from 'node:os';
 import { contribute, type Ctx, defineFacet, type PiRoamPrincipal } from '@earendil-works/pi-roam/v1';
 import { type TaskId, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { MachineProcesses } from '@earendil-works/pi-roam/v1/worker/environments';
 import { HarnessPlugins, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { refusal, serveWaitingCalls, withdrawUnrecorded } from './hosts/roam/approvals/worker-part.ts';
 import { askPeople } from './hosts/roam/guards/approvals.ts';
+import { logEarlierYes } from './hosts/roam/guards/earlier-yes-log.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
@@ -34,6 +36,7 @@ export default defineFacet((host) => {
         plugins: readPluginList(session),
         serverStart: readServerStart(session),
         refusal: (context) => refusal(session, context),
+        logEarlier: (tool) => logEarlierYes(homedir(), tool),
         approvals: askPeople(session, leftovers),
       }),
     ]);

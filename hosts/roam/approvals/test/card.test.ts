@@ -1,7 +1,7 @@
 // The card in a real page, on a desktop and on a phone: what it shows of a call, and that its buttons decide. Runs only
 // when asked, with a Chromium: PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=<binary> PI_ROAM_SHOTS=<folder for pictures>.
 import assert from 'node:assert/strict';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { type SessionId, SIGN_IN_STORAGE } from '@earendil-works/pi-roam/v1';
@@ -56,8 +56,8 @@ async function openInbox(browser: Browser): Promise<void> {
     return opened === true;
   });
 }
-const shot = async (browser: Browser, name: string) => {
-  await browser.settled(CARD);
+const shot = async (browser: Browser, name: string, of = CARD) => {
+  await browser.settled(of);
   await browser.screenshot(join(SHOTS, `${name}.png`));
 };
 /** Whether nothing on the page is wider than its window. */
@@ -111,6 +111,7 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
     assert.match(folded, /step 7"\n\[… 50 lines not shown …\]\n[\s\S]*the-last-line/);
     // Only what was opened can be allowed.
     assert.equal(await browser.evaluate(`${button('Allow once')}.disabled && !${button('Refuse')}.disabled`), true);
+    assert.equal(await browser.evaluate(`${button('Allow in this session')} === undefined || ${button('Allow in this session')}.disabled`), true);
     assert.ok(folded.includes('Open the whole text before you allow it'));
     await shot(browser, `long-folded-${name}`);
     await press(browser, 'Show all');
@@ -121,6 +122,60 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
     await press(browser, 'Refuse');
     await world.finished(session);
     assert.match((await world.results(session))[0]!.text, /A person refused it/);
+  });
+
+  test(`${name}: "Allow in this session" says what it covers, and is taken back on the card and in the list`, { skip: BROWSER_SKIP }, async () => {
+    const command = `env STAGE=test tee -a session-${name}.txt <<< ran`;
+    const ran = async () => (await readFile(join(world.folder, `session-${name}.txt`), 'utf8').catch(() => '')).split('\n').length - 1;
+    const shelf = await mkdtemp('/var/tmp/roam-card-');
+    try {
+      const calls = [callAnswer('bash', { command }), callAnswer('bash', { command }), callAnswer('write', { path: `${shelf}/one.txt`, content: 'x' })];
+      const session = await world.session([...calls, 'Done.', calls[0]!, 'Done.']);
+      await world.send(session);
+      await who.asked(session);
+      const browser = await page(at(session), viewport);
+      await browser.wait(`document.querySelector('${CARD} [data-kit-cover]') !== null`);
+      const text = await browser.text(CARD);
+      for (const part of ['Exactly this command with the same options, in the same folder on the same machine', "this session's subagents", 'until somebody takes it back']) assert.ok(text.includes(part), text);
+      // The one-time yes stays the main button.
+      assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('${CARD} button'), (each) => each.textContent.trim())`), ['Refuse', 'Allow in this session', 'Allow once']);
+      assert.equal(await fits(browser), true);
+      await shot(browser, `session-question-${name}`);
+      await press(browser, 'Allow in this session');
+      await browser.wait(`document.querySelector('${CARD} [data-kit-allowed]') !== null`);
+      assert.match(await browser.text(`${CARD} [data-kit-allowed]`), /^Allowed in this session/);
+      await shot(browser, `session-allowed-${name}`);
+
+      await browser.wait(`document.body.textContent.includes('Writing and editing any file in ${shelf}')`);
+      assert.equal(await ran(), 2);
+      await shot(browser, `session-question-folder-${name}`, `${CARD} [data-kit-cover]`);
+      await press(browser, 'Allow in this session');
+      await eventually('the file is there', async () => (await readFile(`${shelf}/one.txt`, 'utf8').catch(() => '')) === 'x');
+      await world.finished(session);
+
+      await browser.click('[data-coding-add]');
+      const entry = `Array.from(document.querySelectorAll('[role="menuitem"], [role="dialog"] button')).find((each) => each.textContent.includes('Allowed in this session'))`;
+      await browser.wait(`${entry}?.checkVisibility() === true`);
+      await browser.evaluate(`${entry}.setAttribute('data-open-list', '')`);
+      await browser.click('[data-open-list]');
+      await browser.wait(`document.querySelector('[data-kit-allowances="2"]')?.checkVisibility() === true`);
+      const list = await browser.text('[data-kit-allowances]');
+      for (const part of [command, shelf, `Allowed by ${world.owner.name}`]) assert.ok(list.includes(part), list);
+      assert.equal(await fits(browser), true);
+      await browser.settled('[data-kit-allowances]');
+      await browser.screenshot(join(SHOTS, `session-list-${name}.png`));
+      await browser.click('[data-kit-allowances] button');
+      await browser.wait(`document.querySelector('[data-kit-allowances="1"]') !== null`);
+      assert.ok(!(await browser.text('[data-kit-allowances]')).includes(command));
+      // It counts for the very next call.
+      await world.send(session);
+      const [again] = await who.asked(session);
+      assert.equal(again!.input.text, command);
+      await who.decline(again!.request);
+      assert.equal(await ran(), 2);
+    } finally {
+      await rm(shelf, { recursive: true, force: true });
+    }
   });
 
   test(`${name}: an owner's question in the Inbox names the risk, and an Editor sees only that there is one`, { skip: BROWSER_SKIP }, async () => {
