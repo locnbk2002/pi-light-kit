@@ -13,6 +13,7 @@ import { posix } from 'node:path';
 import {
   COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, READERS, WGET_HOSTS,
 } from './command-rules.ts';
+import { apart, MAX_ROUNDS, printedBy, readsFile, roundsOf } from './operands.ts';
 import type { Risk } from './risks.ts';
 import { type Command, COMPUTED, isComputed, parseShell, type Part, type Step, type Word } from './shell.ts';
 
@@ -99,7 +100,10 @@ const MORE = '\0';
 /** The folders after a command: when it worked, and when it did not. */
 type After = { readonly ok: Places; readonly failed: Places };
 /** What a program gets besides its words. */
-type Input = Pick<Command, 'assignments' | 'input'>;
+type Input = Pick<Command, 'assignments' | 'input'> & {
+  /** What the command in front of the pipe prints, where that is known (operands.ts). */
+  readonly piped?: string | undefined;
+};
 const NO_INPUT: Input = { assignments: [] };
 
 /** Run what stands behind them as it is: decided as that command. The options that take a word, and how many words come before the command. */
@@ -114,13 +118,15 @@ const RUNNERS: readonly (readonly string[])[] = [['npm', 'exec'], ['npm', 'x'], 
 /** Run what stands behind them in another way: these ask, except in front of a program that only reads. */
 const WRAPPERS: Readonly<Record<string, { readonly valued: readonly string[]; readonly skip?: number }>> = {
   env: { valued: ['-u', '--unset', '-C', '--chdir'] }, nohup: { valued: [] },
-  xargs: { valued: ['-I', '-n', '-P', '-L', '-s', '-d', '-a', '-E', '-J', '-R', '-S', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--replace'] },
+  xargs: { valued: ['-I', '-n', '-P', '-L', '-s', '-d', '-a', '-E', '-J', '-R', '-S', '--max-args', '--max-procs', '--delimiter', '--arg-file'] },
   sudo: { valued: ['-u', '-g', '-h', '-p', '-C', '-T', '-U', '-D', '-R', '--user', '--group'] }, doas: { valued: ['-u', '-C'] }, pkexec: { valued: ['--user'] },
   flock: { valued: ['-w', '-E', '--timeout'], skip: 1 }, watch: { valued: ['-n', '--interval'] },
   parallel: { valued: ['-j', '-N', '-n', '-I', '--jobs'] }, 'rust-parallel': { valued: ['-j'] }, rush: { valued: ['-j', '-i'] },
 };
 /** These hand their words to a shell once more, so nothing about them is certain. */
 const REPARSE = new Set(['watch', 'parallel', 'rust-parallel', 'rush', 'flock']);
+/** Of these, the ones that put each line of their input into a command, or run it as one. */
+const LINE_RUNNERS = new Set(['parallel', 'rust-parallel', 'rush']);
 /** Say something about a file or folder, and nothing of what is in it. */
 const NAMERS = new Set(['ls', 'cd', 'pushd', 'stat', 'mkdir', 'touch', 'test', '[', '[[', 'chmod', 'chown', 'basename', 'dirname', 'realpath', 'echo', 'which']);
 const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish']);
@@ -252,7 +258,10 @@ class Check {
     for (const { after, parts, negated } of steps) {
       const start = this.#few(after === 'success' ? now.ok : after === 'failure' ? now.failed : union(now.ok, now.failed));
       let end = same(start);
-      for (const part of parts) end = this.#part(part, start, depth);
+      parts.forEach((part, index) => {
+        const before = parts[index - 1];
+        end = this.#part(part, start, depth, before?.kind === 'command' ? printedBy(before) : undefined);
+      });
       // Each part of a pipe has a shell of its own; whether the last one has depends on the shell.
       if (parts.length > 1) end = same(union(start, end.ok, end.failed));
       if (negated) end = { ok: end.failed, failed: end.ok };
@@ -262,9 +271,9 @@ class Check {
     return now;
   }
 
-  #part(part: Part, from: Places, depth: number): After {
+  #part(part: Part, from: Places, depth: number, piped?: string): After {
     switch (part.kind) {
-      case 'command': return this.#command(part, from, depth);
+      case 'command': return this.#command(part, from, depth, piped);
       case 'group': return this.#steps(part.steps, from, depth);
       case 'subshell':
         this.#steps(part.steps, from, depth);
@@ -306,7 +315,7 @@ class Check {
     return new Set([MORE, ...['/', this.#home].filter((folder) => places.has(folder)), ...places].slice(0, MAX_FOLDERS + 3));
   }
 
-  #command(command: Command, from: Places, depth: number): After {
+  #command(command: Command, from: Places, depth: number, piped?: string): After {
     this.#commands++;
     for (const steps of command.inside) this.#steps(steps, from, depth);
     for (const { operator, target } of command.redirects) this.#touch(target.text, from, { writes: !/^<&?$/.test(operator), sure: true, contents: true });
@@ -314,7 +323,7 @@ class Check {
     const targets = command.redirects.filter(({ operator }) => !/^<&?$/.test(operator)).map(({ target }) => target);
     const assignments = command.words.length === 0 ? command.assignments : [];
     if (targets.length + assignments.length > 0) this.#run([], { assignments }, from, { targets });
-    return this.#words(command.words, command, from, depth);
+    return this.#words(command.words, { ...command, piped: readsFile(command.redirects) ? undefined : piped }, from, depth);
   }
 
   /** What `NAME=value` sets: some variables make another program run, or move the folders that names stand for. */
@@ -473,21 +482,50 @@ class Check {
       this.#ask('gives env a text to run', 'unknown');
       return this.#search(words.map(({ text }) => text).join(' '), from);
     }
-    let inner = behind(words, wrapper);
+    const all = name === 'xargs' ? apart(words) : words;
+    let inner = behind(all, wrapper);
     if (inner === undefined) return this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
     if (name === 'env' || name === 'sudo') {
       const start = inner.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
       this.#variables(start < 0 ? inner : inner.slice(0, start));
       inner = start < 0 ? [] : inner.slice(start);
     }
+    if (LINE_RUNNERS.has(name)) return this.#eachLine(name, words, inner, input, from, depth);
     if (inner.length === 0) return;
     if (REPARSE.has(name)) {
       this.#ask(`runs another command through ${name}`);
       this.text(inner.map(({ text }) => text).join(' ').replaceAll(COMPUTED, '$x'), from, depth + 1);
       return;
     }
+    if (name === 'xargs') {
+      const { commands, unknown } = roundsOf(all.slice(1, all.length - inner.length), inner, input.input ?? input.piped);
+      if (!commands.every(isReader)) {
+        this.#ask(`runs another command through ${name}`);
+        if (unknown) this.#ask('gives a command names that are known only when it runs (xargs)', 'unknown');
+      }
+      // The command itself gets an empty input.
+      for (const command of commands) this.#words(command, NO_INPUT, from, depth + 1);
+      return;
+    }
     if (!isReader(inner)) this.#ask(`runs another command through ${name}`);
     this.#words(inner, input, from, depth + 1);
+  }
+
+  /** `parallel` and its kind: each line of the input goes into `inner`, or is a command itself, for a shell once more. */
+  #eachLine(name: string, words: readonly Word[], inner: readonly Word[], { input, piped }: Input, from: Places, depth: number): void {
+    this.#ask(`runs another command through ${name}`);
+    const command = inner.map(({ text }) => text).join(' ').replaceAll(COMPUTED, '$x');
+    // The words behind `:::` are its operands; then it reads no input.
+    if (words.some(({ text }) => /^:::\+?$/.test(text))) return void this.text(command, from, depth + 1);
+    const file = words.some(({ text }) => /^(?:::::\+?|-a|--arg-file(?:=.*)?|-i|--input-file(?:=.*)?)$/.test(text));
+    const fed = file ? undefined : (input ?? piped);
+    const lines = fed?.split('\n').filter((line) => line.trim() !== '');
+    if (lines === undefined || lines.length > MAX_ROUNDS || fed!.includes(COMPUTED)) this.#ask(`gives a command names that are known only when it runs (${name})`, 'unknown');
+    for (const line of lines?.slice(0, MAX_ROUNDS) ?? [COMPUTED]) {
+      const quoted = line.includes(COMPUTED) ? `"${line.replace(/["\\`$]/g, '\\$&').replaceAll(COMPUTED, '$x')}"` : `'${line.replaceAll("'", `'\\''`)}'`;
+      const text = command === '' ? line.replaceAll(COMPUTED, '$x') : /\{[./]*\}/.test(command) ? command.replace(/\{[./]*\}/g, () => quoted) : `${command} ${quoted}`;
+      this.text(text, from, depth + 1);
+    }
   }
 
   /** `find … -exec` and `fd … -x`. */
