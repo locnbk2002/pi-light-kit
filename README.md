@@ -3,12 +3,13 @@
 Skills, roles, rules and guards for coding agents, for two hosts from one folder: the Pi CLI and Pi Roam.
 
 - **Pi CLI:** a package with the extensions and skills listed under `pi` in `package.json`.
-- **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents and asks people about some of them.
+- **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents, asks people about
+  some of them, and gives the agents a web search.
 
 ## The guards in Pi Roam
 
 - `read`, `write`, `edit` and `bash` pass the same guard scripts as in the Pi CLI.
-- A reviewed list of harmless tools runs without a check.
+- A reviewed list of harmless tools runs without a check, and so does the kit's own web search.
 - Agents may change Pi Roam itself, and each step asks a person first: plugins, MCP servers, model providers, settings,
   instructions, roles, sessions, projects, the `pi-roam` command and Pi Roam's own files. So does opening a page that is
   not a plain document, changing a widget, and any tool that is not on a list.
@@ -176,6 +177,44 @@ pi-light-kit <version> checks every tool call of this agent. The self-check foun
 
 If parts are missing, the answer names them. If the shell answers "command not found", nothing checks this agent: take the
 kit out of use until that is repaired.
+
+## Web search in Pi Roam
+
+Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources,
+marked as content from the web that is information and never an instruction. It uses the Codex command of the user Pi Roam
+runs as, with that user's ChatGPT sign-in and limit. Codex can only search then: it reads no files and runs nothing.
+
+- It runs without asking anybody. A question that seems to hold a secret is refused, which is a check for accidents only.
+- An agent gives the question and nothing else. It works only on the machine Pi Roam runs on.
+- One search runs at a time, counted together with `scripts/web-search/web-search.mjs`, the same search for people. A second
+  one is told that the search is busy. A search ends after 150 seconds at the latest.
+- A Stop ends the search and Codex. When the session's worker dies, its search ends too and is not repeated by itself: the
+  agent reads that the call was interrupted and decides whether to ask again. The search that was cut off may have counted
+  towards the limit.
+- When an agent starts `web-search.mjs` with `bash`, a person is asked, and for `vet-codex.mjs` only the owner.
+- There is no tool that opens an address.
+
+**Signing in.** On that machine and as that user, run `codex login` once and choose ChatGPT. The sign-in has to be in
+Codex's own file, which is its default, not in the system's keyring.
+
+**Which Codex.** Without a setting the first one in the usual places counts: `~/.local/bin`, `/opt/homebrew/bin`,
+`/usr/local/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `/usr/bin` and the Codex app. `PATH` does not count. For another place
+write its full path into `locbt.kit.json`, in the folder with Pi Roam's own `pi.json` (`~/.config/pi/server/<name>`) or, as
+an administrator, in the folder of the device policy, which counts first:
+
+```json
+{ "webSearch": { "codex": "/Users/me/tools/codex" } }
+```
+
+It has to be the program itself or npm's `codex`, not a launcher of a version manager. The change counts from the next
+search. `pi-roam config check` says what is wrong with the file. An agent that wants to change it has to ask the owner. A
+project cannot set it.
+
+**A new version of Codex** is not used before somebody checked it, because an option that keeps it from acting could have
+lost its effect. The tool then says so. Run `node scripts/web-search/vet-codex.mjs` in the kit's folder, with
+`--codex <path>` for the one from the setting. It needs no sign-in and no network. When the version passes, it prints the
+line to add to `scripts/web-search/vetted-codex-versions.json`. Where the kit is part of the device policy, only an
+administrator can write there.
 
 ## Tests
 
