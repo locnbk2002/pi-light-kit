@@ -35,6 +35,8 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
   change. They are refused when the file says afterwards that other plugins run, or cannot be read; the plugin tools do
   that. They are also refused while a source from that file is not installed, because any change makes Pi Roam try it
   again. A command never changes a `pi.json`, and none that applies, restarts, installs or switches on with `pi-roam` runs.
+  Of two allowed changes of the same `pi.json` in one session, the second waits for the first and is then refused, because
+  the content is another one. Between two sessions only the look right before the change tells that.
 - No yes lets an agent change the guards: switch off, remove or replace this plugin, or edit its folder, its settings or
   the device policy. A person does that.
 - Agents cannot use terminals. People still can.
@@ -151,7 +153,12 @@ shell knows the folder or the end of a name, and what is known of it leads to th
 
 `pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
 `.venv/bin/pip install x`, `uv pip install --python .venv/bin/python x`. An environment that is switched on proves
-nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask.
+nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask. Like `npm`, `uv` may find a project
+above the working folder and change its files; the kit does not look for that.
+
+What a command hands to `xargs` or `parallel` counts as part of the command where its text stands there: in a
+here-document, a here-string, or an `echo`, `printf` or `cat` before the pipe. Otherwise the owner is asked, unless the
+command it goes to only reads.
 
 ### Before an update, a rollback or a removal
 
@@ -160,7 +167,8 @@ So before you change the kit, on the machine Pi Roam runs on and as its user (`p
 keep this order. Do not run `resume` while `withdraw` runs: it can still withdraw a question that was asked after that.
 
 1. `node hosts/roam/approvals/waiting-calls.mjs refuse <data folder>`: from now on every call of every agent is refused,
-   also one that is allowed afterwards. This stays until step 8, through restarts and new versions.
+   also one that is allowed afterwards. This stays until step 8, through restarts and new versions. The last look at this
+   comes right before a call runs; one that passed it counts as started, and step 2 is what ends it.
 2. Stop the agents at work, and their subagents one by one: stopping the main one does not stop them.
 3. `node hosts/roam/approvals/waiting-calls.mjs withdraw <data folder>`: finds the waiting calls of all sessions, starts
    sleeping sessions, withdraws the questions and looks again. Go on only after "CHECKED" and exit code 0. Otherwise it

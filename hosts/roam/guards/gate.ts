@@ -429,51 +429,70 @@ export function gateExtension(options: GateOptions): Extension {
           if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
           const { arguments: checked, location, folders = [], place, basis, session: lasting } = permit;
           const changed = () => no(`${basis?.name} changed after the question. Make the call again, which asks a new one.`);
-          // First what may take long, together, so that neither is older than the other when the call starts.
-          const [refused, basisNow, places] = await Promise.all([
-            refusalNow(limits.runMs, context),
-            basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
-            lasting === undefined || place === undefined ? undefined : within(limits.runMs, context, place.protects, `${name} did not run: the last look at protected folders`),
-          ]);
-          if (refused !== undefined) throw new Error(refusedNow(name, refused));
-          if (basis !== undefined && basisNow !== basis.digest) throw changed();
-          // Then, as the last of the server's answers, whether the very yes that lets this call run was taken back.
-          const covered = lasting === undefined ? undefined
-            : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
-          if (lasting !== undefined && covered === undefined) {
-            throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
-          }
-          // Last what only this machine says: the folder and the file.
-          await within(limits.runMs, context, async (limited) => {
-            const now = await locationOf(api.conversationId, limited);
-            if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
-              throw no('this session moved to another folder or machine while the call was checked. Make it again.');
+          const start = async () => {
+            // First what may take long.
+            const [basisNow, places] = await Promise.all([
+              basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
+              lasting === undefined || place === undefined ? undefined : within(limits.runMs, context, place.protects, `${name} did not run: the last look at protected folders`),
+            ]);
+            if (basis !== undefined && basisNow !== basis.digest) throw changed();
+            // After that, so that it is no older than the code: a call that passes here counts as started.
+            const refused = await refusalNow(limits.runMs, context);
+            if (refused !== undefined) throw new Error(refusedNow(name, refused));
+            // Then, as the last of the server's answers, whether the very yes that lets this call run was taken back.
+            const covered = lasting === undefined ? undefined
+              : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
+            if (lasting !== undefined && covered === undefined) {
+              throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
             }
-            if (place !== undefined && isGuarded(name)) {
-              const { env, target, folder } = place;
-              if (covered?.folder !== undefined && (target === undefined || places === undefined || !(await mayCover(covered.folder, target, places, limited)))) {
-                throw no('its folder may not be allowed for a whole session any more. Make the call again, which asks a new question.');
+            // Last what only this machine says: the folder and the file.
+            await within(limits.runMs, context, async (limited) => {
+              const now = await locationOf(api.conversationId, limited);
+              if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
+                throw no('this session moved to another folder or machine while the call was checked. Make it again.');
               }
-              // The digest of a guarded call is that of the file it changes.
-              if (basis !== undefined && target !== undefined && digestOf(await contentOf(target)) !== basis.digest) throw changed();
-              if ((await asOpened(name, checked, env, limited)) !== checked || (await targetOf(name, checked, env, limited)) !== target) {
-                throw no('its path names another file than when it was checked. Make it again.');
+              if (place !== undefined && isGuarded(name)) {
+                const { env, target, folder } = place;
+                if (covered?.folder !== undefined && (target === undefined || places === undefined || !(await mayCover(covered.folder, target, places, limited)))) {
+                  throw no('its folder may not be allowed for a whole session any more. Make the call again, which asks a new question.');
+                }
+                // The digest of a guarded call is that of the file it changes.
+                if (basis !== undefined && target !== undefined && digestOf(await contentOf(target)) !== basis.digest) throw changed();
+                if ((await asOpened(name, checked, env, limited)) !== checked || (await targetOf(name, checked, env, limited)) !== target) {
+                  throw no('its path names another file than when it was checked. Make it again.');
+                }
+                if ((await folderOf(name, env, limited)) !== folder) throw no('the folder it works in leads elsewhere than when it was checked. Make it again.');
               }
-              if ((await folderOf(name, env, limited)) !== folder) throw no('the folder it works in leads elsewhere than when it was checked. Make it again.');
+            }, `${name} did not run: the last look at its place`);
+            // A person's Stop counts until the very start.
+            context.abortSignal?.throwIfAborted();
+            for (const folder of folders) allowedFolders.add(folder);
+            if (lasting?.given === 'earlier' && covered !== undefined) {
+              remark(open, [`${name} ran without a new question: ${covered.by || 'a person'} allowed it in this session on ${new Date(covered.at).toISOString()}.`]);
+              void options.logEarlier(name);
             }
-          }, `${name} did not run: the last look at its place`);
-          // A person's Stop counts until the very start.
-          context.abortSignal?.throwIfAborted();
-          for (const folder of folders) allowedFolders.add(folder);
-          if (lasting?.given === 'earlier' && covered !== undefined) {
-            remark(open, [`${name} ran without a new question: ${covered.by || 'a person'} allowed it in this session on ${new Date(covered.at).toISOString()}.`]);
-            void options.logEarlier(name);
-          }
-          return tool.execute(plain(checked), place === undefined ? api : { ...api, env: opensOnly(place) }, context);
+            return tool.execute(plain(checked), place === undefined ? api : { ...api, env: opensOnly(place) }, context);
+          };
+          // What was allowed for a file's content holds for that content alone: from the look at it until the end of the
+          // change, no other such change of the same file runs.
+          return basis === undefined || place?.target === undefined ? start() : inTurn(place.target, start);
         },
       }),
     })),
   });
+}
+
+/** For each real file, the end of the last change that was allowed for its content, over all conversations of this worker. */
+const changing = new Map<string, Promise<unknown>>();
+
+/** Runs `change` once every one before it for the same `file` has ended, however it ended. */
+function inTurn<T>(file: string, change: () => Promise<T>): Promise<T> {
+  const result = (changing.get(file) ?? Promise.resolve()).then(change);
+  const ended = result.catch(() => {}).then(() => {
+    if (changing.get(file) === ended) changing.delete(file);
+  });
+  changing.set(file, ended);
+  return result;
 }
 
 /** A block's text: the reason, then what the guards before it remarked. */

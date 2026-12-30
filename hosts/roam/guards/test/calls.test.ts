@@ -541,6 +541,51 @@ test('a yes that comes after a wait holds for the plugin code, or the pi.json, o
   assert.equal(calls.size, 0);
 });
 
+test('of two allowed changes of the same pi.json at once, the second does not run on content its approval did not see', async () => {
+  const data = join(folder, 'at-once');
+  const settings = join(data, 'pi.json');
+  await mkdir(data);
+  await symlink(data, join(folder, 'at-once-link'));
+  await writeFile(settings, '{ "port": 1 }');
+  const { run } = gate({ piFolders: [data], approvals: async () => ({ kind: 'run' }) });
+  const [entered, goOn, checked] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const first = run('edit', { path: settings, edits: [{ oldText: '"port": 1', newText: '"port": 2' }] }, { runs: async () => {
+    entered.resolve();
+    await goOn.promise;
+    await writeFile(settings, '{ "port": 2 }');
+    return { output: [] };
+  } });
+  await entered.promise;
+  // By another name of the same file.
+  const second = run('write', { path: join(folder, 'at-once-link/pi.json'), content: '{ "port": 3 }' }, { later: () => checked.resolve() });
+  await checked.promise;
+  // Time for a gate that does not wait to let it run; one that waits needs none.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  goOn.resolve();
+  assert.equal((await first).error, undefined);
+  const late = await second;
+  assert.equal(late.ran, undefined);
+  assert.match(late.error!, /changed after the question\. Make the call again/);
+  // One that failed keeps nobody waiting.
+  const fails = await run('write', { path: settings, content: '{ "port": 4 }' }, { runs: async () => { throw new Error('no space'); } });
+  assert.match(fails.error!, /no space/);
+  assert.equal((await run('write', { path: settings, content: '{ "port": 5 }' })).error, undefined);
+});
+
+test('calls that are switched off while the plugin code is looked at for the last time do not run', async () => {
+  const data = join(folder, 'switched-off');
+  await mkdir(join(data, 'plugins/acme'), { recursive: true });
+  let last = false;
+  let why: string | undefined;
+  const { run } = gate({
+    piFolders: [data], approvals: async () => ({ kind: 'run' }), refusal: async () => why,
+    plugins: async () => { if (last) why = 'the owner switched every call off'; return NO_PLUGINS; },
+  });
+  const { ran, error } = await run('pi__control__plugins__apply', {}, { later: () => { last = true; } });
+  assert.equal(ran, undefined);
+  assert.match(error!, /every call is refused at the moment/);
+});
+
 test('a pi.json does not change once a source from it waits to be installed, also when that comes after the yes', async () => {
   const data = join(folder, 'sources-wait');
   const settings = join(data, 'pi.json');
@@ -584,7 +629,7 @@ test('a yes for the session: right before the run its own request is asked for, 
   const command = { command: 'env A=1 touch x' };
   const late = { later: () => { seen.length = 0; } };
   assert.deepEqual((await run('bash', command, late)).ran, command);
-  assert.deepEqual(seen, ['refusal', 'plugins', 'covered request-1', 'place']);
+  assert.deepEqual(seen, ['plugins', 'refusal', 'covered request-1', 'place']);
   still = false;
   const ended = await run('bash', command, late);
   assert.equal(ended.ran, undefined);

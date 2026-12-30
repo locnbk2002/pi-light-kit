@@ -80,23 +80,30 @@ const pause = (ms: number, { abortSignal }: Context): Promise<void> => new Promi
  * Sends the calls whose questions are settled the signal of that once more; one that had it takes no second one. It only
  * wakes them: what the answer was, each looks up itself.
  */
-async function wakeSettled(session: SessionId, { durable }: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
+export async function wakeSettled(session: SessionId, { durable }: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
   const requests = await ctx.get(SessionRequests, { session });
-  for (const { request, task } of await (await ctx.get(Answers, { session })).waiting({}, ctx)) {
+  await forEach(await (await ctx.get(Answers, { session })).waiting({}, ctx), async ({ request, task }) => {
     const { status } = await requests.read({ request }, ctx);
     if (status !== 'open') await durable.signal(Number(task) as TaskId, RequestSettled, request, { status }, ctx);
-  }
+  });
+}
+
+/** `each` for all `items` in turn, also when it fails for one; the first failure is thrown at the end. */
+async function forEach<T>(items: readonly T[], each: (item: T) => Promise<void>): Promise<void> {
+  const failures: unknown[] = [];
+  for (const item of items) await each(item).catch((error) => failures.push(error));
+  if (failures.length > 0) throw failures[0];
 }
 
 type Waiting = { readonly request: RequestId; readonly task: string };
 
-/** Settles the questions of calls that ended; answers those whose calls still wait. */
+/** Settles the questions of calls that ended; answers those whose calls still wait, and those that could not be settled. */
 export async function settleEnded(session: SessionId, open: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<readonly Waiting[]> {
   const known = await (await ctx.get(Answers, { session })).waiting({}, ctx);
   const still: Waiting[] = [];
   for (const each of known) {
     if (await isLive(open, Number(each.task) as TaskId, ctx)) still.push(each);
-    else await settle(session, each.request, ctx);
+    else await settle(session, each.request, ctx).catch(() => still.push(each));
   }
   return still;
 }
@@ -120,7 +127,7 @@ export async function withdrawUnrecorded(session: SessionId, open: Pick<OpenHarn
   }
   if (asked.length === 0 || (await isAsking(open, ended, ctx))) return;
   const known = new Set((await (await ctx.get(Answers, { session })).waiting({}, ctx)).map(({ request }) => request));
-  for (const request of asked) if (!known.has(request)) await withdraw(session, request, ctx);
+  await forEach(asked.filter((request) => !known.has(request)), (request) => withdraw(session, request, ctx));
 }
 
 /** Whether a call of the session, other than `ended`, is between its question and the server's record of it. */
