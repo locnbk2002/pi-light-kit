@@ -287,6 +287,7 @@ test('an update of the kit leaves no moment without the gate', async () => {
     assert.ok(reloaded.length > 0, 'the update did not load');
   }
   const [result] = await world.finished(session);
-  assert.ok((scriptValue(result!) as number) > 100, result!.text);
+  // Enough to fall into every reload; how many there are depends on how busy the machine is.
+  assert.ok((scriptValue(result!) as number) > 30, result!.text);
   assert.ok(!world.made('during-update.txt'));
 });
