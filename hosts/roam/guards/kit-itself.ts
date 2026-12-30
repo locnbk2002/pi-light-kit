@@ -41,9 +41,9 @@ export const commandRunsPlugins = (words: readonly string[]): boolean =>
 const RUNS_PLUGIN: ReadonlySet<string> = new Set(['install', 'new', 'update', 'retry', 'on']);
 const RUNS_ALL: ReadonlySet<string> = new Set(['apply', 'restart', 'start', 'server']);
 
-/** Whether they would switch off, remove or replace the kit. */
+/** Whether they would switch off, remove or replace the kit, or may, because the shell puts in the verb. */
 export const commandChangesKit = (words: readonly string[], { folder, requires }: Pick<Kit, 'folder' | 'requires'>): boolean =>
-  words.some((word) => VERBS.has(word)) && words.some((word) => namesKit(word, folder) || (requires.includes(word) && words.includes('off')));
+  words.some((word) => VERBS.has(word) || /[$\uFFFF]/.test(word)) && words.some((word) => namesKit(word, folder) || (requires.includes(word) && words.includes('off')));
 
 /** The name in the manifest of a plugin that is a folder of this machine; `undefined` for any other source. */
 async function nameOfPluginIn(source: string): Promise<unknown> {

@@ -10,6 +10,8 @@ export type Word = {
   readonly text: string;
   /** Some of it stood in quotes or after a backslash. */
   readonly quoted: boolean;
+  /** The names of the variables in it whose values only the shell knows. */
+  readonly uses?: readonly string[];
 };
 
 /** Stands for a part of a word that is known only when the command runs. */
@@ -220,6 +222,8 @@ class Reader {
   #at = 0;
   /** How many round brackets stand open here. */
   #brackets = 0;
+  /** The variables of the word that is being read. */
+  #uses: string[] = [];
   #heredocs: Heredoc[] = [];
 
   // A plain field for each: this file runs with its types stripped only.
@@ -360,7 +364,7 @@ class Reader {
       if (word.text === '[[') return this.#test(open);
     }
     if (word.quoted || !/[{]/.test(word.text)) open.words.push(word);
-    else open.words.push(...expandBraces(word.text).map((text) => ({ text, quoted: false })));
+    else open.words.push(...expandBraces(word.text).map((text) => ({ ...word, text })));
   }
 
   #array(open: Open): void {
@@ -467,6 +471,7 @@ class Reader {
     let text = '';
     let quoted = false;
     const start = this.#at;
+    this.#uses = [];
     for (;;) {
       const next = this.#text[this.#at];
       if (next === undefined) break;
@@ -507,7 +512,7 @@ class Reader {
     }
     // `~` after `=` or `:` in an assignment stands for the home folder too.
     if (!quoted && this.#home !== undefined) text = text.replace(/^([A-Za-z_][A-Za-z0-9_]*=)~(?=\/|$)/, (_all, name: string) => name + this.#home);
-    return { text, quoted };
+    return { text, quoted, ...(this.#uses.length === 0 ? {} : { uses: this.#uses }) };
   }
 
   #doubleQuoted(open: Open): string {
@@ -566,7 +571,9 @@ class Reader {
   }
 
   #variable(name: string): string {
-    return name === 'HOME' ? (this.#home ?? COMPUTED) : COMPUTED;
+    if (name === 'HOME' && this.#home !== undefined) return this.#home;
+    this.#uses.push(name);
+    return COMPUTED;
   }
 
   /** `${…}`, with the substitutions in it. */
@@ -588,7 +595,10 @@ class Reader {
         if (depth === 0) break;
       }
     }
-    return this.#text.slice(start, this.#at - 1) === 'HOME' ? this.#variable('HOME') : COMPUTED;
+    const inner = this.#text.slice(start, this.#at - 1);
+    if (inner === 'HOME') return this.#variable(inner);
+    this.#uses.push(...(/^[A-Za-z_]\w*/.exec(inner) ?? []));
+    return COMPUTED;
   }
 
   #substitution(open: Open): string {

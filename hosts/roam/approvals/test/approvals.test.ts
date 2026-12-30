@@ -45,8 +45,8 @@ after(async () => {
 
 /** A command that asks people who may change the session, and only makes a file. */
 const ordinary = (file: string) => callAnswer('bash', { command: `env A=1 touch ${file}` });
-/** One that asks the owner, for its comment. */
-const highRisk = (file: string) => callAnswer('bash', { command: `touch ${file} # pi-roam` });
+/** One that asks the owner, for the program it names. */
+const highRisk = (file: string) => callAnswer('bash', { command: `touch ${file} && : pi-roam` });
 
 /** A session whose agent makes these calls and then says "Done."; it has already started. */
 async function started(...answers: readonly string[]): Promise<SessionId> {

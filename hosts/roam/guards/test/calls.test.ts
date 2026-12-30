@@ -2,7 +2,7 @@
 // hangs, answers something unknown, changes what it was given or belongs to another machine, and what stays behind.
 import assert from 'node:assert/strict';
 import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from '@earendil-works/pi-roam/v1';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
@@ -149,7 +149,7 @@ test('the approvals get the place and copies they cannot change', async () => {
     return { kind: 'run' };
   };
   const { run } = gate({ approvals: meddles });
-  assert.deepEqual((await run('bash', { command: 'sleep 0 # pi-roam' })).ran, { command: 'sleep 0 # pi-roam' });
+  assert.deepEqual((await run('bash', { command: 'sleep 0 && : pi-roam' })).ran, { command: 'sleep 0 && : pi-roam' });
   assert.deepEqual((await run('some_tool', { a: 1 })).ran, { a: 1 });
   for (const { location } of seen) assert.deepEqual(location, { machine: HERE, folder });
   assert.equal(seen.length, 2);
@@ -166,7 +166,7 @@ test('only a whole decision the gate knows counts, and any other blocks', async 
     ].map((sleep) => ({ kind: 'sleep', sleep })),
   ]) {
     const { run, calls } = gate({ approvals: async () => decision as unknown as Decision });
-    for (const [tool, args] of [['bash', { command: 'sleep 0 # pi-roam' }], ['some_tool', {}]] as const) {
+    for (const [tool, args] of [['bash', { command: 'sleep 0 && : pi-roam' }], ['some_tool', {}]] as const) {
       const { answer, ran } = await run(tool, args);
       assert.match(answer?.block ?? '', /needs a person's approval because .* the answer was not understood/, JSON.stringify(decision));
       assert.equal(ran, undefined);
@@ -187,7 +187,7 @@ test('an answer that fails, or that waits for the person in the hook itself, blo
     [() => { throw new Error('the store is broken'); }, /the store is broken/],
   ] as const) {
     const { run, calls } = gate({ approvals: approvals as Approvals, limits });
-    for (const [tool, args] of [['bash', { command: 'sleep 0 # pi-roam' }], ['some_tool', {}]] as const) {
+    for (const [tool, args] of [['bash', { command: 'sleep 0 && : pi-roam' }], ['some_tool', {}]] as const) {
       const begun = performance.now();
       const { answer, ran } = await run(tool, args);
       assert.ok(performance.now() - begun < 2_000);
@@ -241,6 +241,18 @@ test('a link turned to another file between the check and the run is not followe
       assert.equal(ran, undefined);
     }
   }
+});
+
+test('nobody is asked about a write into the guards, however the command gets to their folder', async () => {
+  // No command runs here: the tool behind the gate is a stand-in.
+  const [above, name] = [dirname(KIT), basename(KIT)];
+  const { run, asked } = gate({ approvals: async (question) => { asked.push(question); return { kind: 'run' }; } });
+  for (const command of [`env -C ${above} touch ${name}/worker.ts`, `make -C ${above} ${name}/worker.ts`, `(cd ${above} && rm -rf ${name})`, `find ${KIT} -execdir touch x \\;`, `env -C ${KIT} touch x`]) {
+    const { answer, ran } = await run('bash', { command });
+    assert.match(answer!.block!, /Nobody can allow an agent to do that/, command);
+    assert.equal(ran, undefined);
+  }
+  assert.equal(asked.length, 0);
 });
 
 test('on another machine nothing runs, not even a guard', async () => {
@@ -564,7 +576,7 @@ test('nothing stays behind after many calls, however they end', async () => {
     const ran = await run('bash', { command: 'true' });
     assert.equal(ran.result?.diagnostics?.length, 1);
     await run('bash', { command: 'true' }, { later: (call) => Object.assign(call.arguments, { command: 'x' }) });
-    await run('bash', { command: 'sleep 0 # pi-roam' });
+    await run('bash', { command: 'sleep 0 && : pi-roam' });
     await run('some_tool', {});
     await run('codemode', { code: '' });
     // From a script that has ended already.
@@ -577,7 +589,7 @@ test('nothing stays behind after many calls, however they end', async () => {
 
   const asleep = gate({ approvals: async () => ({ kind: 'sleep', sleep: { until: 1 } }) as unknown as Decision });
   for (let round = 0; round < 100; round++) {
-    const { answer } = await asleep.run('bash', { command: 'sleep 0 # pi-roam' });
+    const { answer } = await asleep.run('bash', { command: 'sleep 0 && : pi-roam' });
     assert.ok(answer !== undefined && 'sleep' in answer);
   }
   assert.equal(asleep.calls.size, 0);
