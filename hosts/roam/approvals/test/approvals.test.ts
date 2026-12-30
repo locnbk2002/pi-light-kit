@@ -123,13 +123,21 @@ test('a dotenv file is read only after the owner said yes', async () => {
   assert.ok(yes!.includes('SECRET_VALUE'));
 });
 
+/**
+ * A yes to a question whose call is another one by now. Such a call may pass the gate again by itself before the yes
+ * comes, and ends then: its question is closed. Either way what the agent gets says how it went, and that is waited for.
+ */
+const yesOrGone = (request: RequestId) => who.answer(request, true).catch(async (error) => {
+  if ((await who.read(request)).outcome?.kind !== 'closed') throw error;
+});
+
 test('other arguments, another folder or other reasons after the question run nothing', async () => {
   // Another plugin in front of the gate changes the command while a person reads the first one.
   const changed = await started(ordinary('asked-for.txt'));
   const [question] = await who.asked(changed);
   await front.quiet();
   await front.rewrite('env A=1 touch something-else.txt');
-  await who.answer(question!.request, true);
+  await yesOrGone(question!.request);
   assert.match((await texts(changed))[0]!, /no longer what the person was asked about/);
   await front.rewrite(undefined);
 
@@ -138,7 +146,7 @@ test('other arguments, another folder or other reasons after the question run no
   const [untimed] = await who.asked(timed);
   await front.quiet();
   await front.rewrite('env A=1 touch timed.txt', 5);
-  await who.answer(untimed!.request, true);
+  await yesOrGone(untimed!.request);
   assert.match((await texts(timed))[0]!, /no longer what the person was asked about/);
   await front.rewrite(undefined);
 
@@ -147,7 +155,7 @@ test('other arguments, another folder or other reasons after the question run no
   const [here] = await who.asked(moved);
   await front.quiet();
   await world.move(moved, elsewhere);
-  await who.answer(here!.request, true);
+  await yesOrGone(here!.request);
   assert.match((await texts(moved))[0]!, /no longer what the person was asked about/);
 
   for (const file of ['asked-for.txt', 'something-else.txt', 'timed.txt', 'moved.txt']) assert.ok(!world.made(file), file);
@@ -627,8 +635,8 @@ test('a question nobody answers in time ends the call, and an answer after that 
   const short = await World.start({ questions: 'open', prepare: async ({ kit }) => {
     const contract = join(kit, 'hosts/roam/approvals/contract.ts');
     const text = readFileSync(contract, 'utf8');
-    assert.ok(text.includes('LASTS_MS = 7 * 86_400_000'));
-    await writeFile(contract, text.replace('LASTS_MS = 7 * 86_400_000', 'LASTS_MS = 4_000'));
+    assert.ok(text.includes('LASTS_MS = 86_400_000'));
+    await writeFile(contract, text.replace('LASTS_MS = 86_400_000', 'LASTS_MS = 4_000'));
     const store = join(kit, 'hosts/roam/approvals/store.ts');
     const kept = readFileSync(store, 'utf8');
     assert.ok(kept.includes('const KEPT_MS = 30 * 86_400_000;'));
@@ -640,7 +648,7 @@ test('a question nobody answers in time ends the call, and an answer after that 
     await short.send(session);
     const [asked] = await there.asked(session);
     const [result] = await short.finished(session);
-    assert.match(result!.text, /Nobody answered in time\. Do not try another way/);
+    assert.match(result!.text, /Nobody answered within a day\. Do not try another way/);
     await assert.rejects(there.answer(asked!.request, true));
     assert.ok(!short.made('expired.txt'));
 
@@ -659,28 +667,36 @@ test('a question nobody answers in time ends the call, and an answer after that 
 
 test('a server that never gives an answer ends the call when its question would expire, also after a restart, and nothing runs', async () => {
   const lasts = 16_000;
+  // Every pass of the gate writes down which worker it was and until when the question lasts.
+  const passes = join(world.folder, 'passes');
+  const kept = 'const deadline = await api.memo<number>(DEADLINE, api.now() + LASTS_MS, context);';
   const broken = await World.start({ questions: 'open', prepare: async ({ kit }) => {
     for (const [file, from, to] of [
       ['approvals/server-part.ts', 'const known = await questions.get({ request }, ctx);', "throw new Error('broken for the test');"],
+      ['guards/approvals.ts', kept, `${kept}\n    appendFileSync(${JSON.stringify(passes)}, \`\${process.pid} \${deadline}\\n\`);`],
+      ['guards/approvals.ts', "import { digestOf }", "import { appendFileSync } from 'node:fs';\nimport { digestOf }"],
       ['guards/approvals.ts', 'const RETRY_MS = 5_000;', 'const RETRY_MS = 50;'],
       ['guards/approvals.ts', 'const RETRY_MAX_MS = 60_000;', 'const RETRY_MAX_MS = 500;'],
-      ['approvals/contract.ts', 'LASTS_MS = 7 * 86_400_000', `LASTS_MS = ${lasts}`],
+      ['approvals/contract.ts', 'LASTS_MS = 86_400_000', `LASTS_MS = ${lasts}`],
     ] as const) {
       const path = join(kit, 'hosts/roam', file);
       const text = readFileSync(path, 'utf8');
       assert.ok(text.includes(from), from);
-      await writeFile(path, text.replace(from, to));
+      await writeFile(path, text.replace(from, () => to));
     }
   } });
   try {
     const session = await broken.session([ordinary('no-answer.txt'), 'Done.']);
     await broken.send(session);
-    const [asked] = await people(broken).asked(session);
-    await new Promise((resolve) => setTimeout(resolve, lasts - 6_000));
+    await people(broken).asked(session);
+    const seen = () => (existsSync(passes) ? readFileSync(passes, 'utf8').trim().split('\n').map((line) => line.split(' ')) : []);
+    await eventually('the call looked for its answer', () => seen().length > 1);
     await broken.restart();
     const [result] = await broken.finished(session);
-    // Counted anew after the restart, it would take the whole time again.
-    assert.ok(Date.now() - asked!.raisedAt < 2 * lasts - 6_000);
+    // The worker after the restart does not count anew.
+    const [workers, deadlines] = [new Set(seen().map(([worker]) => worker)), new Set(seen().map(([, deadline]) => deadline))];
+    assert.ok(workers.size > 1);
+    assert.equal(deadlines.size, 1);
     assert.match(result!.text, /The answer could not be looked up: /);
     assert.ok(!broken.made('no-answer.txt'));
   } finally {
@@ -726,8 +742,8 @@ test('an answer whose signal never arrives still counts: the session looks for i
 });
 
 test('a question that the server calls open for ever ends the call when its time is over, with or without a signal', async () => {
-  const open = ['approvals/server-part.ts', 'return answerOf(outcome,', "if (Date.now() > 0) return { kind: 'open' };\n        return answerOf(outcome,"] as const;
-  const short = ['approvals/contract.ts', 'LASTS_MS = 7 * 86_400_000', 'LASTS_MS = 6_000'] as const;
+  const open = ['approvals/server-part.ts', 'const said = answerOf(outcome,', "if (Date.now() > 0) return { kind: 'open' };\n        const said = answerOf(outcome,"] as const;
+  const short = ['approvals/contract.ts', 'LASTS_MS = 86_400_000', 'LASTS_MS = 6_000'] as const;
   for (const changes of [[open, short, NO_SIGNAL], [open, short]]) {
     const stuck = await changedKit(changes);
     try {
@@ -735,7 +751,7 @@ test('a question that the server calls open for ever ends the call when its time
       await stuck.send(session);
       const [asked] = await people(stuck).asked(session);
       const [result] = await stuck.finished(session);
-      assert.match(result!.text, /Nobody answered in time/);
+      assert.match(result!.text, /Nobody answered within a day/);
       assert.ok(Date.now() - asked!.raisedAt < 30_000);
       assert.ok(!stuck.made('for-ever.txt'));
     } finally {

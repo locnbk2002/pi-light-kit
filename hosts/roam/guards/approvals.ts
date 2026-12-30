@@ -188,7 +188,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     }
     switch (answer.kind) {
       case 'open': {
-        if (api.now() >= deadline) return refused(question, 'Nobody answered in time.');
+        if (api.now() >= deadline) return refused(question, 'Nobody answered within a day.');
         // A signal wakes a call only once. When it came although the question is still open, only looking again helps, at
         // most until the question expires. A timed sleep keeps the session's worker running, and takes no signal of its
         // key after its time: so nothing but the end of the question is a time to sleep until here.
@@ -197,7 +197,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
       }
       case 'allowed': return answer.session ? { kind: 'run', session: { given: 'now', request } } : { kind: 'run' };
       case 'refused': return refused(question, 'A person refused it.');
-      case 'expired': return refused(question, 'Nobody answered in time.');
+      case 'expired': return refused(question, 'Nobody answered within a day.');
       case 'closed': return refused(question, 'The question was withdrawn before anybody answered.');
       case 'void': return refused(question, `The answer counts for nothing, because ${answer.why}. If it is still needed, make the call again.`);
     }

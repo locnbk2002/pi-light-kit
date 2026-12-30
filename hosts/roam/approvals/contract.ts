@@ -87,8 +87,8 @@ export const ShownCall = obj({
 });
 export type ShownCall = Static<typeof ShownCall>;
 
-/** How long a question waits for its answer: Pi Roam's default, a week. The call is checked again before it runs, however late the answer is. */
-export const LASTS_MS = 7 * 86_400_000;
+/** How long a question waits for its answer: a day, because the session's worker keeps running for it. The call is checked again before it runs, however late the answer is. */
+export const LASTS_MS = 86_400_000;
 
 /** `card`: the `digest` of what the person was shown. `session`: a yes for all that the card's `cover` says. */
 export const Verdict = obj({ allow: bool(), card: str({ max: 100 }), session: opt(bool()) });

@@ -70,14 +70,14 @@ Roam cannot tell the kit from them. So review a plugin before you install it, an
 
 A call that needs approval waits, and a card with the exact call appears in the chat and in the Inbox. "Allow once"
 covers this one call: when anything about it, its folder, its machine, the file it reaches or the reasons has changed, it
-does not run. When somebody refuses, nobody answers within a week, or the agent is stopped, the call does not run and the
+does not run. When somebody refuses, nobody answers within a day, or the agent is stopped, the call does not run and the
 agent is told not to try another way. An answer that was not used before its session was archived counts for nothing
 after a restore, also when the kit was off meanwhile: Pi Roam keeps the time of its last archive, and an older answer
 counts no more. When something else is archived in the moment between an answer and the call, the agent asks once more.
 Both times come from the computer's clock, so an answer can count wrongly when somebody sets that clock back in between.
 
 An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
-For that, and to end the call when its week is over, Pi Roam keeps the session's worker process running while a call
+For that, and to end the call when its day is over, Pi Roam keeps the session's worker process running while a call
 waits.
 
 The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command,
