@@ -164,6 +164,16 @@ export const COMMAND_RULES: readonly CommandRule[] = [
   { run: 'pi', with: ['--auto-approve', '--unrestricted', '--no-extensions', '-ne'], why: 'starts the Pi CLI without its guards', risk: 'settings' },
 ];
 
+const SEARCHES = "starts the kit's web search with settings of its own, which is for people: agents use the tool locbt__kit__web_search";
+/** The kit's own scripts for people, by their names, however they are started. */
+export const KIT_SCRIPTS: Readonly<Record<string, { readonly why: string; readonly risk?: Risk }>> = {
+  'web-search.mjs': { why: SEARCHES },
+  'run-search.mjs': { why: SEARCHES },
+  'vet-codex.mjs': { why: 'runs a Codex version that nobody has checked yet', risk: 'unknown' },
+};
+/** Programs that run a script they are given. */
+export const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(['node', 'nodejs', 'bun', 'deno', 'tsx']);
+
 /** Hosts `curl` may reach without a question. */
 export const CURL_HOSTS = [
   'localhost', '127.0.0.1', '[::1]', 'api.github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'api.npmjs.org',

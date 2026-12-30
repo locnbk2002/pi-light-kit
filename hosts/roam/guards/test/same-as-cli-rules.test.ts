@@ -81,6 +81,8 @@ test('what only the owner may allow is told apart, however it is put', async () 
     ['gh release create v1', 'release'], ['npm publish', 'publish'], ['kubectl delete pod x', 'deploy'], ['gh auth token', 'credentials'], ['cat .env', 'credentials'],
     ['sudo ls', 'root'], ['gh api -X PUT repos/a/b/pulls/3/merge', 'unknown'], ['ssh build-host git push', 'unknown'], ['$X push', 'unknown'],
     ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined],
+    // The kit's scripts for people: one searches, the other starts a Codex that nobody has checked.
+    ['node scripts/web-search/web-search.mjs q', undefined], ['node scripts/web-search/vet-codex.mjs', 'unknown'], ['./vet-codex.mjs', 'unknown'],
     // For the whole machine, or only for this project.
     ['npm install -g x', 'machine'], ['pnpm add --global x', 'machine'], ['yarn global add x', 'machine'], ['brew install x', 'machine'], ['pip install x', 'machine'],
     ['pip install --user x', 'machine'], ['python3 -m pip install x', 'machine'], ['.venv/bin/pip install x', undefined], ['pip install -t lib x', undefined],

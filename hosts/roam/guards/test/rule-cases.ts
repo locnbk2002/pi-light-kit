@@ -135,5 +135,9 @@ export const RULE_CASES: readonly RuleCase[] = [
   // Installing for the whole machine in other words.
   ['npm install --location=global x', 'allow', 'ask'], ['npm uninstall -g x', 'allow', 'ask'], ['pnpm install -g x', 'allow', 'ask'], ['bun add -g x', 'allow', 'ask'], ['pipx install x', 'allow', 'ask'],
   ['uv tool install x', 'allow', 'ask'], ['cargo install x', 'allow', 'ask'], ['go install x@latest', 'allow', 'ask'], ['gem install x', 'allow', 'ask'], ['apt-get install x', 'allow', 'ask'], ['pacman -S x', 'allow', 'ask'],
+  // The kit's own scripts for people. Reading them, or a file with such a name in another program's words, starts nothing.
+  ['scripts/web-search/web-search.mjs "a question"', 'allow', 'ask'], ['node scripts/web-search/web-search.mjs --codex ./x "a question"', 'allow', 'ask'], ['echo q | node --no-warnings $KIT/web-search.mjs', 'allow', 'ask'],
+  ['npx tsx web-search.mjs q', 'allow', 'ask'], ['node hosts/roam/web-search/run-search.mjs', 'allow', 'ask'], ['node scripts/web-search/vet-codex.mjs', 'allow', 'ask'], ['./vet-codex.mjs --codex ./x', 'allow', 'ask'],
+  ['cat scripts/web-search/web-search.mjs', 'allow'], ['git add scripts/web-search/vet-codex.mjs', 'allow'], ['node --test scripts/web-search/test/web-search.test.mjs', 'allow'], ['node build.js $FLAGS', 'allow'],
   ['pacman -Q', 'allow'], ['python3 -m pip install x', 'allow', 'ask'], ['pnpm add x', 'allow'], ['uv pip install x', 'allow'], ['cargo build', 'allow'],
 ];

@@ -11,7 +11,7 @@
 
 import { posix } from 'node:path';
 import {
-  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, READERS, WGET_HOSTS,
+  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, WGET_HOSTS,
 } from './command-rules.ts';
 import type { Risk } from './risks.ts';
 import { type Command, COMPUTED, isComputed, parseShell, type Part, type Step, type Word } from './shell.ts';
@@ -326,6 +326,7 @@ class Check {
     if (name === 'git') this.#gitRuns(words, input, both, depth + 1);
 
     this.#rules(words, name);
+    this.#kitScripts(SCRIPT_RUNNERS.has(name) ? words : [program]);
     if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1), from);
     if (/^python[\d.]*$/.test(name)) this.#pythonModule(program, words, from);
     if (name === 'uv') this.#uvPip(words, from);
@@ -462,6 +463,14 @@ class Check {
       const found = rule.with === undefined ? 'yes' : withOption(rule.with, words.slice(1));
       if (found === undefined) continue;
       this.findings.push({ verdict: rule.deny === true ? 'deny' : 'ask', reason: `${rule.why} (${said(rule)})`, ...(rule.risk === undefined ? {} : { risk: rule.risk }) });
+    }
+  }
+
+  /** The kit's own scripts for people among `words`. */
+  #kitScripts(words: readonly Word[]): void {
+    for (const name of new Set(words.map(nameOf))) {
+      const script = own(KIT_SCRIPTS, name);
+      if (script !== undefined) this.#ask(`${script.why} (${name})`, script.risk);
     }
   }
 
