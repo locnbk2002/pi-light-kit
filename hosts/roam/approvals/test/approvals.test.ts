@@ -12,7 +12,7 @@ import {
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
 import { ServerRuntime } from '@earendil-works/pi-roam/v1/server';
 import { refused } from '@earendil-works/pi-roam/v1/testing';
-import { callAnswer, context, eventually, script, scriptValue, standIn, World } from '../../guards/test/world.ts';
+import { callAnswer, context, eventually, script, scriptValue, standIn, World, type WorldOptions } from '../../guards/test/world.ts';
 import { Answers, EditorApproval, type ShownCall, WaitingCalls } from '../contract.ts';
 import { cardDigest } from '../digest.ts';
 import { archivedSessions, lastArchive } from '../pi-roam-store.ts';
@@ -688,19 +688,77 @@ test('a server that never gives an answer ends the call when its question would 
   }
 });
 
+/** A world with a copy of the kit in which some texts are replaced: `[file, from, to]`. */
+const changedKit = (changes: readonly (readonly [file: string, from: string, to: string])[], options: WorldOptions = {}) =>
+  World.start({ questions: 'open', ...options, prepare: async ({ kit }) => {
+    for (const [file, from, to] of changes) {
+      const path = join(kit, 'hosts/roam', file);
+      const text = readFileSync(path, 'utf8');
+      assert.ok(text.includes(from), from);
+      await writeFile(path, text.replace(from, to));
+    }
+  } });
+/** Pi Roam's signal of an answer goes astray: the call listens to another key, which only `heard` below reaches. */
+const NO_SIGNAL = ['guards/approvals.ts', 'signals: [RequestSettled.key(request)]', 'signals: [RequestSettled.key(`again ${request}`)]'] as const;
+const heard = ['approvals/worker-part.ts', 'RequestSettled, request, { status', 'RequestSettled, `again ${request}`, { status'] as const;
+
+test('an answer whose signal never arrives still counts: the session looks for it', async () => {
+  const deaf = await changedKit([NO_SIGNAL, heard, ['approvals/worker-part.ts', 'const LOOK_MS = 60_000;', 'const LOOK_MS = 1_000;']]);
+  try {
+    const there = people(deaf);
+    const [yes, no] = [await deaf.session([ordinary('no-signal.txt'), 'Done.']), await deaf.session([ordinary('refused.txt'), 'Done.'])];
+    await deaf.send(yes);
+    await deaf.send(no);
+    const [[toAllow], [toRefuse]] = [await there.asked(yes), await there.asked(no)];
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    // Looking alone lets nothing run and asks nothing again.
+    assert.ok(!deaf.made('no-signal.txt'));
+    assert.deepEqual((await there.asked(yes)).map(({ request }) => request), [toAllow!.request]);
+    await there.answer(toAllow!.request, true);
+    await there.decline(toRefuse!.request);
+    await deaf.finished(yes);
+    assert.ok(deaf.made('no-signal.txt'));
+    assert.match((await deaf.finished(no))[0]!.text, /A person refused it/);
+    assert.ok(!deaf.made('refused.txt'));
+  } finally {
+    await deaf.close();
+  }
+});
+
+test('a question that the server calls open for ever ends the call when its time is over, with or without a signal', async () => {
+  const open = ['approvals/server-part.ts', 'return answerOf(outcome,', "if (Date.now() > 0) return { kind: 'open' };\n        return answerOf(outcome,"] as const;
+  const short = ['approvals/contract.ts', 'LASTS_MS = 7 * 86_400_000', 'LASTS_MS = 6_000'] as const;
+  for (const changes of [[open, short, NO_SIGNAL], [open, short]]) {
+    const stuck = await changedKit(changes);
+    try {
+      const session = await stuck.session([ordinary('for-ever.txt'), 'Done.']);
+      await stuck.send(session);
+      const [asked] = await people(stuck).asked(session);
+      const [result] = await stuck.finished(session);
+      assert.match(result!.text, /Nobody answered in time/);
+      assert.ok(Date.now() - asked!.raisedAt < 30_000);
+      assert.ok(!stuck.made('for-ever.txt'));
+    } finally {
+      await stuck.close();
+    }
+  }
+});
+
 // Another world takes the plugin after the gate away from the first one when it ends, so these come last.
-test('a yes for a session that sleeps still counts', async () => {
+test('a waiting call keeps the worker of its session up, so that it can look by itself, and a yes counts', async () => {
   const drowsy = await World.start({ questions: 'open', idleMs: 500 });
   try {
     const there = people(drowsy);
-    const asleep = await drowsy.session([ordinary('asleep.txt'), 'Done.']);
-    await drowsy.send(asleep);
-    const [asked] = await there.asked(asleep);
-    await eventually('the session sleeps', async () =>
-      Object.values(await drowsy.server.workers(context)).every((state) => !/running|starting/.test(JSON.stringify(state))));
+    const session = await drowsy.session([ordinary('late.txt'), 'Done.']);
+    await drowsy.send(session);
+    const [asked] = await there.asked(session);
+    const runs = async () => Object.values(await drowsy.server.workers(context)).some((state) => /running/.test(JSON.stringify(state)));
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    assert.ok(await runs());
     await there.answer(asked!.request, true);
-    await drowsy.finished(asleep);
-    assert.ok(drowsy.made('asleep.txt'));
+    await drowsy.finished(session);
+    assert.ok(drowsy.made('late.txt'));
+    await eventually('the worker stops once nothing waits', async () => !(await runs()));
   } finally {
     await drowsy.close();
   }

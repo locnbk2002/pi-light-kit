@@ -2,7 +2,8 @@
 //
 // The gate asks here for every call that is neither allowed nor blocked, on every pass: a parked call that wakes is
 // checked again from the start, and only then its answer is looked up. The gate waits a few seconds for that and blocks
-// then, so nothing here waits for a person: the call sleeps, and the answer wakes it.
+// then, so nothing here waits for a person: the call sleeps, and the answer wakes it. So does the end of its time: a
+// question without an answer by then is a no. When the signal of an answer got lost, ../approvals/worker-part.ts sends it.
 //
 // A call that needs a person is parked, and a request with the exact call goes to the people who may answer. The call is
 // bound by a digest of everything it would do: tool, final arguments, folder, machine, the file it reaches, reasons and
@@ -157,14 +158,16 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
       if (isRefusal(error)) throw error;
       // The server restarts, or loads a new version of the kit: the call keeps waiting, as long as its question may.
       if (api.now() >= deadline) return refused(question, `The answer could not be looked up: ${messageOf(error)}.`);
-      return { kind: 'sleep', sleep: { until: api.now() + again(api.taskId) } };
+      return { kind: 'sleep', sleep: { until: Math.min(deadline, api.now() + again(api.taskId)) } };
     }
     switch (answer.kind) {
       case 'open': {
+        if (api.now() >= deadline) return refused(question, 'Nobody answered in time.');
         // A signal wakes a call only once. When it came although the question is still open, only looking again helps, at
-        // most until the question expires.
+        // most until the question expires. A timed sleep keeps the session's worker running, and takes no signal of its
+        // key after its time: so nothing but the end of the question is a time to sleep until here.
         const used = await api.readSignal(RequestSettled, request, context);
-        return { kind: 'sleep', sleep: used === undefined ? { signals: [RequestSettled.key(request)] } : { until: api.now() + again(api.taskId) } };
+        return { kind: 'sleep', sleep: used === undefined ? { signals: [RequestSettled.key(request)], until: deadline } : { until: Math.min(deadline, api.now() + again(api.taskId)) } };
       }
       case 'allowed': return { kind: 'run' };
       case 'refused': return refused(question, 'A person refused it.');

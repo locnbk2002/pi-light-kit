@@ -78,9 +78,6 @@ async function toolOf(world: World, limit = 2) {
 
 const switchKit = (world: World, on: boolean) =>
   world.asOwner(async (ctx) => (await ctx.get(ControlPlugins, {})).switch!({ plugins: ['locbt.kit'], on }, ctx));
-/** Whether no session has a running worker. */
-const allAsleep = async (world: World) =>
-  Object.values(await world.server.workers(context)).every((state) => !/running|starting/.test(JSON.stringify(state)));
 
 test('switching the kit off while a call waits would run it: the hazard the steps are for', async () => {
   await inWorld({ kitFrom: 'plugin folder' }, async (world) => {
@@ -100,7 +97,6 @@ test('after refusing and withdrawing, nothing waits in any session, and switchin
     const spawning = await started(world, script(`await tools.pi__subagents__tools__spawn(${JSON.stringify({ name: 'helper', task: 'Go.', model: helper })})`));
     await who.asked(several, 4);
     await Promise.all([who.asked(single), who.asked(spawning)]);
-    await eventually('every session sleeps', () => allAsleep(world));
     // One that never ran has told nothing about itself yet.
     await world.session(['Done.']);
 
