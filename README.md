@@ -38,6 +38,8 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
   again. A command never changes a `pi.json`, and none that applies, restarts, installs or switches on with `pi-roam` runs.
   Of two allowed changes of the same `pi.json` in one session, the second waits for the first and is then refused, because
   the content is another one. Between two sessions only the look right before the change tells that.
+- A session without a project works in a folder that Pi Roam makes in its data folder (`scratch`). That one counts as an
+  ordinary working folder.
 - No yes lets an agent change the guards: switch off, remove or replace this plugin, or edit its folder, its settings or
   the device policy. A person does that.
 - Agents cannot use terminals. People still can.

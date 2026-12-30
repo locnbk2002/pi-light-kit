@@ -503,6 +503,21 @@ test('ordinary commands, reading settings and running skills do not ask', async 
   ]) assert.equal(await commandFinding(command), undefined, command);
 });
 
+test('the folder Pi Roam makes for a session without a project is a working folder like any other', async () => {
+  const scratch = `${home}/.local/share/pi/scratch`;
+  const own = `${scratch}/a-session`;
+  await mkdir(own, { recursive: true });
+  for (const command of ['touch x', 'npm install x', 'rm -rf build', 'ls | xargs touch', `touch ${own}/x`]) assert.equal(await commandFinding(command, own), undefined, command);
+  const file = async (path: string, text = '{}') => verdict((await settingsFile(
+    { tool: 'write', path, real: await realPlace(path, context), args: { path, content: text } }, { home, kit: KIT_FOLDER, requires: [], pi: [] }, context,
+  )).findings);
+  assert.equal(await file(`${own}/a/b.ts`), undefined);
+  // What lies above and beside it stays Pi Roam's.
+  for (const command of ['rm -rf ..', 'rm -rf ../../pis', `rm -rf ${scratch}`, `rm -rf ${scratch}/*`, `rm -rf ${own}/../../pis`, 'rm -rf ~/.local/share/pi/scratch/$X']) assert.equal(await commandFinding(command, own), 'asks', command);
+  assert.equal(await file(`${scratch}/../pis/x`), 'asks');
+  assert.equal(await file(`${own}/plugin.json`, '{ "name": "locbt.kit" }'), 'refused');
+});
+
 test('files are found by their real place', async () => {
   const kit = join(home, 'opt/kit');
   const work = join(home, 'work');

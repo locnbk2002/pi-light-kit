@@ -41,6 +41,11 @@ const SKILLS = '.config/pi/skills';
  */
 const PLUGIN_FILE = /^\/plugins\/[^/]+\/[^/]|^\/server\/[^/]+\/plugins\/[^/]+\/[^/]/;
 
+/** The folder Pi Roam makes in its data folder for a session without a project: an ordinary working folder. */
+const WORK_FOLDER = /^\/scratch\/[^/]+(?:\/(?!$)|$)/;
+/** Whether something in one of Pi Roam's folders, at `place` in it, is for agents to change. */
+const isForAgents = (place: string) => PLUGIN_FILE.test(place) || WORK_FOLDER.test(place);
+
 const PI_ROAM_OWN = "Pi Roam's settings, plugins or data";
 const GUARDS_OWN = 'the guards of pi-light-kit';
 
@@ -108,11 +113,11 @@ const protectedFolders = ({ home, kit, pi }: Places): readonly Protected[] => [
   ...pi.map((folder) => ({ folder, owner: PI_ROAM_OWN })),
 ];
 
-/** The protected folder that holds `path`, unless it is a plugin's file there. */
+/** The protected folder that holds `path`, unless it is for agents there. */
 function holding(path: string, folders: readonly Protected[]): Protected | undefined {
   const found = folders.filter(({ folder }) => isWithin(path, folder));
   return found.find(({ owner }) => owner === GUARDS_OWN)
-    ?? (found.some(({ folder }) => PLUGIN_FILE.test(path.slice(folder.length))) ? undefined : found[0]);
+    ?? (found.some(({ folder }) => isForAgents(path.slice(folder.length))) ? undefined : found[0]);
 }
 
 /** Whether `path` is a plugin's manifest and `text` would give it the kit's name, so that it takes the kit's place. */
@@ -139,7 +144,7 @@ async function piJsonFiles(places: Places, context: Context): Promise<readonly s
 /** Whether `path` is one of the `files`, or would be one in a folder of Pi Roam. */
 const isPiJson = (path: string, files: readonly string[], folders: readonly Protected[]) =>
   files.some((file) => fold(file) === fold(path))
-  || (fold(path).endsWith('/pi.json') && folders.some(({ folder }) => isWithin(path, folder) && !PLUGIN_FILE.test(path.slice(folder.length))));
+  || (fold(path).endsWith('/pi.json') && folders.some(({ folder }) => isWithin(path, folder) && !isForAgents(path.slice(folder.length))));
 
 /**
  * The folders the running Pi uses beyond the usual ones: `workerFolder` is this session's own, two levels below the
@@ -567,6 +572,7 @@ function textFinding(word: string): Named | undefined {
   if (/(?:^|\/)\.config\/pi\/skills\/./.test(text)) return IN_SKILLS;
   // The place on the disk decides.
   if (/(?:^|\/)\.config\/pi\/(?:server\/[^/]+\/)?plugins\/[^/]+\/[^/]/.test(text)) return undefined;
+  if (/(?:^|\/)\.local\/share\/pi\/scratch\/[^/*?[$\uFFFF]+(?:\/|$)/.test(text)) return undefined;
   if (NAMED.test(text) || NAMED_ABOVE.test(text)) return ofPi(word);
   if (/^\/(?:private\/)?etc\/pi(?:\/|$)/.test(text)) return ofGuards("Pi Roam's device policy");
   if (/(?:^|\/)pi-light-kit(?:\/\.pikit|\/state|\/?$)/.test(text) && text.includes('.pi/agent')) return ofGuards("the guards' settings");
