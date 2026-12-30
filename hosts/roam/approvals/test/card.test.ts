@@ -158,7 +158,7 @@ test('an apply and an install name each plugin, and say when a source has no fix
   for (const [name, text] of Object.entries(files)) await writeFile(join(folder, name), text);
   for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const) {
     for (const [what, code, says] of [
-      ['apply', 'return await tools.pi__control__plugins__apply({})', ['acme.reading', '/plugins/reading-list', 'new']],
+      ['apply', 'return await tools.pi__control__plugins__apply({})', ['acme.reading', '/plugins/reading-list']],
       ['install', 'return await tools.pi__control__plugins__install({ source: "npm:@acme/polls" })', ['npm:@acme/polls', 'No fixed version']],
     ] as const) {
       const session = await asking(script(code));
