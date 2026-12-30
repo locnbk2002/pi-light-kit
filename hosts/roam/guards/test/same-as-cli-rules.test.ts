@@ -238,6 +238,20 @@ test('Python programs are installed for this project only where the command itse
   }
 });
 
+test('writing the files of a plugin in a plugin folder asks nothing, making or removing a whole one does', async () => {
+  const [data, extra] = ['/srv/pi/plugins', '/srv/allowed'];
+  const env = new NodeExecutionEnv({ cwd: work });
+  const judge = (tool: 'bash' | 'write', text: string) => checkRules({
+    tool, arguments: tool === 'bash' ? { command: text } : { path: text }, path: tool === 'bash' ? undefined : text, env, home, pluginsIn: [data], allowed: [extra],
+  }, context);
+  for (const [tool, text] of [['write', `${data}/mine/server.ts`], ['bash', `cp a.ts ${data}/mine/src/a.ts`], ['bash', `cd ${data}/mine && touch b.ts`], ['write', `${extra}/x`]] as const) {
+    assert.equal((await judge(tool, text)).verdict, 'allow', text);
+  }
+  for (const [tool, text] of [['bash', `rm -r ${data}/mine`], ['write', `${data}/loose.ts`], ['write', '/srv/pi/other/mine/x.ts'], ['write', `${data}/mine/../../x`]] as const) {
+    assert.equal((await judge(tool, text)).verdict, 'ask', text);
+  }
+});
+
 test('an option that names a folder counts like a change to it', () => {
   const cases: readonly (readonly [command: string, path: string])[] = [
     ['git -C sub -C ../.. checkout -- a/f', '/work/a/f'], ['git -C /srv/repo checkout -- a/f', '/srv/repo/a/f'], ['make -C /srv a/f', '/srv/a/f'], ['make --directory=/srv a/f', '/srv/a/f'], ['make -C/srv a/f', '/srv/a/f'],

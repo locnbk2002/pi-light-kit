@@ -301,6 +301,40 @@ test('what a person allowed runs once, with exactly those arguments, for every t
   assert.ok(FENCED_TOOLS.length > 90);
 });
 
+test('every locked tool looks once more whether calls are switched off and where the session works, right before it runs', async () => {
+  const run = async (tool: string, change: 'nothing' | 'refused' | 'unknown' | 'moved') => {
+    let later = false;
+    const env = new NodeExecutionEnv({ cwd: folder });
+    const { run: once } = gate({
+      approvals: async () => ({ kind: 'run' }),
+      identify: async () => ({ id: 'x', kind: 'pi.canvas.board', name: 'Board' }),
+      refusal: async () => {
+        if (later && change === 'unknown') throw new Error('the server is gone');
+        return later && change === 'refused' ? 'the owner said so' : undefined;
+      },
+      harness: () => ({ env: async () => env, location: async () => ({ machine: HERE, folder: later && change === 'moved' ? '/elsewhere' : folder }) as unknown as Location }),
+    });
+    const args = tool === 'bash' ? { command: 'true' } : ['read', 'write', 'edit'].includes(tool) ? { path: 'a', content: '', edits: [] } : { name: 'x', folder: join(folder, 'new') };
+    return once(tool, args, { later: () => { later = true; } });
+  };
+  for (const tool of FENCED_TOOLS) {
+    assert.notEqual((await run(tool, 'nothing')).ran, undefined, tool);
+    for (const [change, says] of [['refused', /every call is refused at the moment, because the owner said so/], ['unknown', /the server is gone/], ['moved', /moved to another folder or machine/]] as const) {
+      const { ran, error } = await run(tool, change);
+      assert.equal(ran, undefined, `${tool} ${change}`);
+      assert.match(error!, says, tool);
+    }
+  }
+});
+
+test('while calls are switched off nothing is checked and nobody is asked', async () => {
+  const { run, asked, started } = gate({ refusal: async () => 'the owner said so' });
+  for (const [tool, args] of [['bash', { command: 'git push' }], ['read', { path: 'a' }], ['codemode', {}], ['some_tool', {}], ['bash', { command: PROBE }]] as const) {
+    assert.match((await run(tool, args)).answer!.block!, /every call is refused at the moment, because the owner said so/);
+  }
+  assert.deepEqual([asked.length, started()], [0, 0]);
+});
+
 test('a restart that Pi Roam repeats only says how it went, and never starts one', async () => {
   let start = 100;
   let restarts = 0;

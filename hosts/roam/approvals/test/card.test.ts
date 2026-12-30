@@ -147,6 +147,35 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
   });
 }
 
+test('an apply and an install name each plugin, and say when a source has no fixed version', { skip: BROWSER_SKIP }, async () => {
+  const folder = join(world.server.dataDir, 'plugins/reading-list');
+  await mkdir(folder, { recursive: true });
+  const files = {
+    'plugin.json': JSON.stringify({ name: 'acme.reading', version: '1.0.0', title: 'Reading list', description: 'What to read.' }),
+    'plugin.ts': "import { plugin } from '@earendil-works/pi-roam/v1';\nexport const reading = plugin('acme.reading');\n",
+    'server.ts': "import { defineFacet } from '@earendil-works/pi-roam/v1';\nexport default defineFacet(() => {});\n",
+  };
+  for (const [name, text] of Object.entries(files)) await writeFile(join(folder, name), text);
+  for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const) {
+    for (const [what, code, says] of [
+      ['apply', 'return await tools.pi__control__plugins__apply({})', ['acme.reading', '/plugins/reading-list', 'new']],
+      ['install', 'return await tools.pi__control__plugins__install({ source: "npm:@acme/polls" })', ['npm:@acme/polls', 'No fixed version']],
+    ] as const) {
+      const session = await asking(script(code));
+      const [asked] = await who.asked(session);
+      const browser = await page(at(session), viewport);
+      await browser.wait(`document.querySelector('${CARD} ul') !== null`);
+      const text = await browser.text(CARD);
+      for (const each of says) assert.ok(text.includes(each), text);
+      assert.match(text, /Only the owner may answer: changes which code runs in Pi Roam/);
+      assert.equal(await fits(browser), true);
+      await shot(browser, `plugins-${what}-${name}`);
+      await who.decline(asked!.request);
+      await world.finished(session);
+    }
+  }
+});
+
 test('phone: the questions of one script stand below each other, in the chat and in the Inbox', { skip: BROWSER_SKIP }, async () => {
   const session = await asking(script(`return await Promise.all(Array.from({ length: 10 }, async (_, index) => {
     try { await tools.bash({ command: "env N=" + index + " touch ten-" + index + ".txt" }); return "ran"; } catch (error) { return "refused"; }

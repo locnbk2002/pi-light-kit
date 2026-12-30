@@ -30,6 +30,23 @@ test('a file shows where its path leads, when that is another place', () => {
   assert.equal(shown('write', { path: 'x', content: '' }, { path: '/work/x', target: '/work/x' }).target, undefined);
 });
 
+test('plugins and the names behind ids are shown whole, or nobody is asked', () => {
+  const plugins = [
+    { name: 'acme.a', where: '/plugins/a\u202E', says: 'changed: server.ts', unfixed: false },
+    { name: 'npm:@acme/b', where: '@acme/b', says: 'its revision is not fixed', unfixed: true },
+  ];
+  const things = [{ id: 'id-1', kind: 'pi.canvas.board', name: 'Plan\nB' }];
+  const call = shownCall({ ...base, tool: 'some_tool', arguments: {}, plugins, things });
+  assert.ok(!('tooLong' in call));
+  assert.deepEqual(call.plugins, [{ ...plugins[0], where: '/plugins/a\\u{202e}' }, plugins[1]]);
+  assert.deepEqual(call.things, [{ ...things[0], name: 'Plan\\u{a}B' }]);
+  const other = shownCall({ ...base, tool: 'some_tool', arguments: {}, plugins: [plugins[1]!], things });
+  assert.notEqual(call.digest, 'tooLong' in other ? '' : other.digest);
+  const many = (count: number, says = '') => shownCall({ ...base, tool: 'some_tool', arguments: {}, plugins: Array.from({ length: count }, () => ({ ...plugins[0]!, says })) });
+  assert.match((many(101) as { tooLong: string }).tooLong, /the code of 101 plugins/);
+  assert.match((many(2, 'x'.repeat(TEXT_MAX)) as { tooLong: string }).tooLong, /characters long/);
+});
+
 test('characters that hide or turn text are written out, everywhere', () => {
   const hidden = ['\u202E', '\u200B', '\u0007', '\r', '\u{E0041}', '\u2066', '\uFEFF', '\u2028'];
   for (const character of hidden) {
