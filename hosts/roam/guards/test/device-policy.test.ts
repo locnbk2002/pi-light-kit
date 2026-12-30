@@ -18,7 +18,7 @@ const run = promisify(execFile);
 const POLICY = JSON.parse(/```json\n([\s\S]*?)```/.exec(readFileSync(join(KIT, 'README.md'), 'utf8'))![1]!);
 const BLOCKED = /needs a person's approval because it names the pi-roam command/;
 /** A call only the gate stops: harmless when it runs all the same. */
-const gated = (file: string) => callAnswer('bash', { command: `touch ${file} # pi-roam` });
+const gated = (file: string) => callAnswer('bash', { command: `touch ${file} && : pi-roam` });
 
 let world: World;
 before(async () => {

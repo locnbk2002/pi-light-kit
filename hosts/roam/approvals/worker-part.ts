@@ -1,7 +1,8 @@
 // The questions of one session, from its worker: withdraws those whose calls ended without the gate noticing (its
-// worker was killed, the kit was switched off meanwhile), and all of them when the server asks.
+// worker was killed, the kit was switched off meanwhile), and all of them when the server asks. And it wakes a call whose
+// question is settled although the signal of that never came.
 import { allow, constant, type Context, contribute, type Ctx, deny, type FacetHost, type PiRoamPrincipal, type RequestId, type SessionId, SessionRequests, until } from '@earendil-works/pi-roam/v1';
-import { chord, type Cursor, type TaskId, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
+import { chord, type Cursor, RequestSettled, type TaskId, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { type OpenHarness, SessionHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { kitPlugin } from '../../../plugin.ts';
 import { isUnrecorded, settle, withdraw } from '../guards/approvals.ts';
@@ -9,6 +10,8 @@ import { Answers, QUESTIONS, WaitingCalls } from './contract.ts';
 
 /** How long the server waits for the calls to end once their questions are gone. */
 const WITHDRAW_MS = 30_000;
+/** How often a worker looks for answers whose signal got lost. */
+const LOOK_MS = 60_000;
 
 /** Why every call is refused now, if so. Asked anew for each call, so it counts at once; no answer from the server blocks. */
 export async function refusal(session: SessionId, context: Context): Promise<string | undefined> {
@@ -25,6 +28,16 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
       await open.ready(ctx);
       await settleEnded(runtime.value.session, open, ctx);
       await withdrawUnrecorded(runtime.value.session, open, ctx);
+    });
+    self.onLive(async (ctx) => {
+      const open = (await until(harness, (value) => value !== undefined, ctx))!;
+      await open.ready(ctx);
+      for (;;) {
+        await pause(LOOK_MS, ctx);
+        if (ctx.abortSignal?.aborted === true) return;
+        // Without the server there is no answer to find: the next look is soon enough.
+        await wakeSettled(runtime.value.session, open, ctx).catch(() => {});
+      }
     });
   });
 
@@ -49,6 +62,30 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
       },
     };
   }, { admit: (_params, principal) => constant(principal.kind === 'server' ? allow({}) : deny('locbt.kit: only the server asks this')) });
+}
+
+/** Waits `ms`, or until `context` is stopped. */
+const pause = (ms: number, { abortSignal }: Context): Promise<void> => new Promise((resolve) => {
+  const done = () => {
+    clearTimeout(timer);
+    abortSignal?.removeEventListener('abort', done);
+    resolve();
+  };
+  const timer = setTimeout(done, ms);
+  abortSignal?.addEventListener('abort', done, { once: true });
+  if (abortSignal?.aborted === true) done();
+});
+
+/**
+ * Sends the calls whose questions are settled the signal of that once more; one that had it takes no second one. It only
+ * wakes them: what the answer was, each looks up itself.
+ */
+async function wakeSettled(session: SessionId, { durable }: Pick<OpenHarness, 'durable'>, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
+  const requests = await ctx.get(SessionRequests, { session });
+  for (const { request, task } of await (await ctx.get(Answers, { session })).waiting({}, ctx)) {
+    const { status } = await requests.read({ request }, ctx);
+    if (status !== 'open') await durable.signal(Number(task) as TaskId, RequestSettled, request, { status }, ctx);
+  }
 }
 
 type Waiting = { readonly request: RequestId; readonly task: string };

@@ -222,6 +222,8 @@ test('an apply and an install name each plugin, and say when a source has no fix
       await browser.wait(`document.querySelector('${CARD} ul') !== null`);
       const text = await browser.text(CARD);
       for (const each of says) assert.ok(text.includes(each), text);
+      // Of code that is not here yet nobody can say that.
+      assert.equal(text.includes('Your answer holds for all code of these plugins as it is now'), what === 'apply', text);
       assert.match(text, /Only the owner may answer: changes which code runs in Pi Roam/);
       assert.equal(await fits(browser), true);
       await shot(browser, `plugins-${what}-${name}`);

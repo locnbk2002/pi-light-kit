@@ -166,7 +166,7 @@ test('a command that may write to one place asks again when it would write to an
 });
 
 test('a risk is never allowed for a session, and one that comes to an allowed command asks the owner', async () => {
-  const risky = await started(callAnswer('bash', { command: 'touch risky.txt # pi-roam' }));
+  const risky = await started(callAnswer('bash', { command: 'touch risky.txt && : pi-roam' }));
   const [high] = await who.asked(risky);
   assert.equal(high!.input.cover, undefined);
   await refused(forSession(high!), 'invalid');

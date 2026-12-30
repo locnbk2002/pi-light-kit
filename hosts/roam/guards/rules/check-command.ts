@@ -48,7 +48,34 @@ export type Local = {
   readonly environment: boolean;
 };
 
-export type Checked = { readonly findings: readonly Finding[]; readonly touches: readonly Touch[]; readonly locals: readonly Local[] };
+/**
+ * One program the command runs, or a text that may be one. What stands behind another program is here by itself too:
+ * `env -C x touch y` is `env …`, and in the folder `x` it is `touch y`.
+ */
+export type Run = {
+  /** Its name alone; empty for what only sets variables or opens files. */
+  readonly program: string;
+  readonly words: readonly string[];
+  /** `NAME=value` in front of it. */
+  readonly variables: readonly string[];
+  /** The names of the variables in its words, whose values only the shell knows. */
+  readonly uses: readonly string[];
+  /** The files its output goes to. */
+  readonly targets: readonly string[];
+  /** The text it reads, where that stands in the command. */
+  readonly input: string;
+  /** The folders it may run in, with their `..`, as in `Touch`. */
+  readonly folders: readonly string[];
+  /** It may also run in folders nobody can know. */
+  readonly lost: boolean;
+};
+
+export type Checked = {
+  readonly findings: readonly Finding[];
+  readonly touches: readonly Touch[];
+  readonly locals: readonly Local[];
+  readonly runs: readonly Run[];
+};
 
 /**
  * `real` is where `cwd` leads with links followed. A shell may take either for the folder it starts in, and `cd ..` leads
@@ -57,7 +84,7 @@ export type Checked = { readonly findings: readonly Finding[]; readonly touches:
 export function checkCommand(command: string, cwd: string, home: string, real = cwd): Checked {
   const check = new Check(home, [...new Set([cwd, real].map((folder) => posix.normalize(folder)))]);
   check.text(command, new Set(check.work), 0);
-  return { findings: check.findings, touches: check.touches, locals: check.locals };
+  return { findings: check.findings, touches: check.touches, locals: check.locals, runs: [...check.runs.values()] };
 }
 
 /**
@@ -73,6 +100,7 @@ const MORE = '\0';
 type After = { readonly ok: Places; readonly failed: Places };
 /** What a program gets besides its words. */
 type Input = Pick<Command, 'assignments' | 'input'>;
+const NO_INPUT: Input = { assignments: [] };
 
 /** Run what stands behind them as it is: decided as that command. The options that take a word, and how many words come before the command. */
 const MODIFIERS: Readonly<Record<string, { readonly valued: readonly string[]; readonly skip?: number }>> = {
@@ -117,7 +145,7 @@ const FOLDER_OPTIONS: Readonly<Record<string, readonly string[]>> = {
 /** Variables that name a program, a library or a script that something else then runs. */
 const RUNS_ANOTHER = /^(?:GIT_(?:SSH|SSH_COMMAND|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|CONFIG\w*)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|SHELLOPTS|PS4|EDITOR|VISUAL|PAGER|MANPAGER|GH_PAGER|SSH_ASKPASS|SUDO_ASKPASS|BROWSER|PYTHONSTARTUP|PERL5OPT|RUBYOPT|JAVA_TOOL_OPTIONS|npm_config_script_shell)$/i;
 /** Variables that make a package manager install for the whole machine, or elsewhere than its options say. */
-const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|break_system_packages))$/i;
+const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location|local_prefix|userconfig|globalconfig)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|config_file|break_system_packages))$/i;
 /** Values of those that run nothing of their own. */
 const RUNS_NOTHING = /^(?:|true|false|:|cat|none)$/;
 
@@ -131,6 +159,8 @@ class Check {
   readonly findings: Finding[] = [];
   readonly touches: Touch[] = [];
   readonly locals: Local[] = [];
+  /** By all they say: a loop runs the same again. */
+  readonly runs = new Map<string, Run>();
   /** The working folder, as it is named and as it really is. */
   readonly work: readonly string[];
   readonly #home: string;
@@ -140,6 +170,8 @@ class Check {
   /** The folders before and after every change so far, which `cd -` and `popd` may lead back to. */
   readonly #visited = new Set<string>();
   #commands = 0;
+  /** Every value the text gives a variable, by its name. */
+  readonly #given = new Map<string, readonly string[]>();
   /** The text sets HOME, so `cd` alone goes elsewhere. */
   #homeMoved = false;
 
@@ -179,7 +211,10 @@ class Check {
     const search = new Check(this.#home, this.work);
     for (const piece of new Set(text.replace(/["'\\]/g, ' ').split(/[;&|\n(){}`]+/))) {
       const words = piece.split(/\s+/).filter((word) => word !== '')
-        .map((word) => ({ text: word.replace(/^(?:~|\$HOME)(?=\/|$)/, this.#home).replaceAll('$', COMPUTED), quoted: false }));
+        .map((word) => ({
+          text: word.replace(/^(?:~|\$HOME)(?=\/|$)/, this.#home).replaceAll('$', COMPUTED), quoted: false, uses: [...word.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name!),
+        }));
+      if (words.length > 0) search.#run(words, NO_INPUT, from);
       search.#files('cat', [{ text: 'cat', quoted: false }, ...words], from);
       words.forEach((word, index) => {
         const name = nameOf(word);
@@ -190,10 +225,23 @@ class Check {
     // The text asks the owner already: only a refusal and the files, which may hold one, are news.
     this.findings.push(...search.findings.filter(({ verdict }) => verdict === 'deny'));
     this.touches.push(...search.touches);
+    for (const [key, run] of search.runs) this.runs.set(key, run);
+  }
+
+  /** Notes a program with its words. `works`: where its options make it work, if it is not `from`. */
+  #run(words: readonly Word[], { assignments, input = '' }: Input, from: Places, { works = from, targets = [] }: { readonly works?: Places; readonly targets?: readonly Word[] } = {}): void {
+    const texts = (all: readonly Word[]) => all.map(({ text }) => text);
+    const run: Run = {
+      program: words[0] === undefined ? '' : nameOf(words[0]), words: texts(words), variables: texts(assignments), targets: texts(targets), input,
+      uses: [...words, ...assignments, ...targets].flatMap(({ uses = [] }) => uses),
+      folders: [...union(from, works)].filter((folder) => folder !== MORE).map(bare),
+      lost: [from, works].some((places) => places.size === 0 || places.has(MORE)),
+    };
+    this.runs.set(JSON.stringify(run), run);
   }
 
   /** A text that is run as a command: it is read as well, and its words already say who may answer. */
-  #given(reason: string, text: string): void {
+  #asText(reason: string, text: string): void {
     const risks = risksIn(text);
     if (risks.length === 0) this.#ask(reason);
     for (const risk of risks) this.#ask(reason, risk);
@@ -263,6 +311,9 @@ class Check {
     for (const steps of command.inside) this.#steps(steps, from, depth);
     for (const { operator, target } of command.redirects) this.#touch(target.text, from, { writes: !/^<&?$/.test(operator), sure: true, contents: true });
     this.#variables(command.assignments);
+    const targets = command.redirects.filter(({ operator }) => !/^<&?$/.test(operator)).map(({ target }) => target);
+    const assignments = command.words.length === 0 ? command.assignments : [];
+    if (targets.length + assignments.length > 0) this.#run([], { assignments }, from, { targets });
     return this.#words(command.words, command, from, depth);
   }
 
@@ -271,6 +322,7 @@ class Check {
     for (const { text } of words) {
       const [, name, value = ''] = /^([A-Za-z_]\w*)\+?=([\s\S]*)$/.exec(text) ?? [];
       if (name === undefined) continue;
+      this.#given.set(name, [...(this.#given.get(name) ?? []), value]);
       const runs = RUNS_ANOTHER.test(name) ? !RUNS_NOTHING.test(value)
         : name === 'NODE_OPTIONS' && (value.includes(COMPUTED) || /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(value));
       if (runs) this.#ask(`sets ${name}, which can run another program`, 'unknown');
@@ -289,6 +341,7 @@ class Check {
       this.#tooDeep(words.map(({ text }) => text).join(' '), from);
       return stays;
     }
+    this.#run(words, input, from);
     if (isComputed(program)) {
       this.#ask('runs a program that is known only when it runs', 'unknown');
       return stays;
@@ -300,7 +353,7 @@ class Check {
     if (name === 'eval') {
       const text = words.slice(1).map((word) => word.text).join(' ');
       if (text.includes(COMPUTED)) this.#ask('runs a text that is known only when it runs', 'unknown');
-      else this.#given('runs a text as a command', text);
+      else this.#asText('runs a text as a command', text);
       return this.text(text.replaceAll(COMPUTED, '$x'), from, depth + 1);
     }
     if (name === 'trap' && words.length > 2 && !words[1]!.text.startsWith('-')) this.text(words[1]!.text.replaceAll(COMPUTED, '$x'), from, depth + 1);
@@ -326,6 +379,7 @@ class Check {
     const works = this.#optionFolders(name, words, from);
     // What its options name is meant from where it starts, the other words may be meant from where it works.
     const both = union(from, works);
+    if (works !== from) this.#run(words, input, from, { works });
     const wrapper = own(WRAPPERS, name);
     if (wrapper !== undefined) this.#wrapped(name, words, wrapper, input, works, depth);
     if (name === 'find' || name === 'fd') this.#searchRuns(name, words, input, from, depth);
@@ -334,7 +388,7 @@ class Check {
     this.#rules(words, name);
     if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1), from);
     if (/^python[\d.]*$/.test(name)) this.#pythonModule(program, words, from);
-    if (name === 'uv') this.#uvPip(words, from);
+    if (name === 'uv') this.#uv(words, input, works);
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
@@ -397,7 +451,7 @@ class Check {
     if (flags >= 0) {
       const text = args.slice(flags + 1).find((word) => !word.text.startsWith('-'));
       if (text === undefined || isComputed(text)) this.#ask(`gives ${name} a text that is known only when it runs`, 'unknown');
-      else this.#given(`runs a text as a command (${name} -c)`, text.text);
+      else this.#asText(`runs a text as a command (${name} -c)`, text.text);
       if (text !== undefined) this.text(text.text.replaceAll(COMPUTED, '$x'), from, depth + 1);
       return;
     }
@@ -562,7 +616,7 @@ class Check {
       const rest = words.slice(index + 1);
       if (module.text === 'pip') return this.#pip(program, rest, from);
       this.#rules([module, ...rest], module.text);
-      if (module.text === 'uv') this.#uvPip([module, ...rest], from);
+      if (module.text === 'uv') this.#uv([module, ...rest], NO_INPUT, from);
       return;
     }
   }
@@ -582,16 +636,41 @@ class Check {
     this.locals.push(...(locals ?? []));
   }
 
-  /** `uv pip` by itself uses only a virtual environment. Its options can lead it elsewhere. */
-  #uvPip(words: readonly Word[], from: Places): void {
-    const at = follow(words, 1, ['pip'], ['--directory', '--project', '--config-file', '--cache-dir', '--color']);
-    if (typeof at !== 'number') return;
-    const { folders, elsewhere, python } = installFolders(words.slice(at));
-    const environment = python?.replace(/\/(?:bin|Scripts)\/python[\d.]*$/, '');
+  /**
+   * `uv add` and `uv sync` install into the environment of the project they stand in, unless a variable or an option
+   * names another. `works`: the folder `uv` works in.
+   */
+  #uv(words: readonly Word[], { assignments }: Input, works: Places): void {
+    const says = (command: string) => follow(words, 1, [command], ['--directory', '--project', '--config-file', '--cache-dir', '--color']);
+    const pip = says('pip');
+    if (typeof pip === 'number') return this.#uvPip(words.slice(pip), assignments, works);
+    const installs = ['add', 'remove', 'sync'].some((command) => typeof says(command) === 'number');
+    if (!installs && typeof says('run') !== 'number') return;
+    const environments = [...(this.#given.get('UV_PROJECT_ENVIRONMENT') ?? [])];
+    if (words.some(({ text }) => text === '--active')) environments.push(valueOf('VIRTUAL_ENV', assignments) ?? '');
+    const projects = installs ? ['.', ...words.flatMap(({ text }, index) => (text === '--project' ? [words[index + 1]?.text ?? ''] : /^--project=/.test(text) ? [text.slice(10)] : []))] : [];
+    const places = [this.#locals(environments, true, works), this.#locals(projects, false, works)];
+    if (places.includes(undefined)) this.#ask('installs programs outside this project (uv)', 'machine');
+    this.locals.push(...places.flatMap((each) => each ?? []));
+  }
+
+  /**
+   * `uv pip` uses the environment that is switched on, wherever that is, before one in the working folder. So only what
+   * the command itself names shows that it stays in this project: `--python`, `--target`, or `VIRTUAL_ENV` before it.
+   */
+  #uvPip(words: readonly Word[], assignments: readonly Word[], from: Places): void {
+    const { folders, elsewhere, python } = installFolders(words);
+    const switchedOn = valueOf('VIRTUAL_ENV', assignments);
+    const environment = python === undefined ? switchedOn : /^\.|\//.test(python) ? python.replace(/\/(?:bin|Scripts)\/python[\d.]*$/, '') : undefined;
+    const changes = words.some(({ text }) => /^(?:install|sync|uninstall)$/.test(text));
     // A version or a name alone is searched for on the whole machine.
-    const used = environment === undefined ? [] : /^\.|\//.test(python!) ? this.#locals([environment], true, from) : undefined;
+    const used = environment !== undefined ? this.#locals([environment], true, from) : python !== undefined || (changes && folders.length === 0) ? undefined : [];
     const into = this.#locals(folders, false, from);
-    if (elsewhere || used === undefined || into === undefined) this.#ask('installs programs outside this project (uv pip)', 'machine');
+    if (elsewhere || used === undefined || into === undefined) {
+      this.#ask(environment === undefined && python === undefined && !elsewhere && into !== undefined
+        ? 'installs programs where nobody can tell, because it names no environment of this project, such as `--python .venv/bin/python` (uv pip)'
+        : 'installs programs outside this project (uv pip)', 'machine');
+    }
     this.locals.push(...(used ?? []), ...(into ?? []));
   }
 
@@ -674,6 +753,10 @@ function inFull(text: string, from: Places): readonly string[] {
   if (posix.isAbsolute(text)) return [text];
   return [...from].filter((folder) => folder !== MORE).map((folder) => joined(folder, text));
 }
+
+/** What the last of `assignments` gives the variable `name`. */
+const valueOf = (name: string, assignments: readonly Word[]): string | undefined =>
+  assignments.findLast(({ text }) => text.startsWith(`${name}=`))?.text.slice(name.length + 1);
 
 type Installs = { readonly folders: readonly string[]; readonly elsewhere: boolean; readonly python: string | undefined };
 /** Where the options of `pip` say that it installs; `elsewhere`: also, or perhaps, for the whole machine or its user. */

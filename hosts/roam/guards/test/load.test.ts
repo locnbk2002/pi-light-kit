@@ -26,7 +26,7 @@ test('both manifests of the kit say the same, and the peer is the tested Pi Roam
 test('the kit passes the check, and loads in the server and in a session', async () => {
   const world = await World.start({ prepare: async ({ kit }) => void (await check(kit)) });
   try {
-    const [result] = await world.run([callAnswer('bash', { command: 'touch loaded.txt # pi-roam' })]);
+    const [result] = await world.run([callAnswer('bash', { command: 'touch loaded.txt && : pi-roam' })]);
     assert.match(result!.text, /needs a person's approval/);
     assert.deepEqual(world.server.errors, []);
   } finally {

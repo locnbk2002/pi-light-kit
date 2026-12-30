@@ -2,9 +2,10 @@
 // themselves, or what a question could not say, are told apart: they never run. All of a command is read before anything
 // is decided, so one that asks never hides one that is refused.
 //
-// Files (`write`, `edit`) and the paths a command names are compared by their real place, links followed. Otherwise a
-// command is only read as text, and in doubt it asks: a rule for accidents, not a sandbox. A command that puts such a
-// path together while it runs is not found.
+// Files (`write`, `edit`) and the paths a command names are compared by their real place, links followed. Which programs
+// a command runs, with which words and in which folders, says rules/check-command.ts, for this check and for the kit's
+// other rules alike. A text in the words of a program that does more than read may be a command or a script, so each name
+// in it counts too. It is a rule for accidents, not a sandbox: a path that a program puts together is not found.
 
 import { readdir, readFile, readlink } from 'node:fs/promises';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
@@ -12,6 +13,8 @@ import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { commandChangesKit, commandRunsPlugins, namesKit, ONLY_A_PERSON, textsIn } from './kit-itself.ts';
 import { piJsonChange, textAfter } from './pi-json.ts';
 import { readsWhileRunning } from './plugin-code.ts';
+import { checkCommand, type Run } from './rules/check-command.ts';
+import { COMPUTED } from './rules/shell.ts';
 
 /**
  * Pi Roam's folders below the home folder, on Linux and macOS alike. `parents`: whether what removes or moves the folder
@@ -292,7 +295,7 @@ const READERS: Readonly<Record<string, RegExp | null>> = {
   file: /^-[^-]*C|^--c/,
   find: /^-(?:exec|ok|delete|fprint|fls)/,
   grep: null, head: null, jq: null, ls: null, md5sum: null, nl: null, printf: null, pwd: null, readlink: null, realpath: null,
-  rg: /^--(?:pre$|hostname-bin)/,
+  rg: /^--(?:pre(?:=|$)|hostname-bin)/,
   sha256sum: null,
   sort: /^-[^-]*[oT]|^--(?:o|co|te)/,
   stat: null, tail: null, test: null, '[': null, tr: null, true: null, wc: null,
@@ -308,17 +311,9 @@ const RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'tsx'
 const EXECUTORS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'eval', 'source', '.', 'xargs', 'parallel', 'tee',
   'node', 'python', 'python3', 'perl', 'ruby']);
 
-/** One part of a command: its program, all its words, the files its output goes to, and the variables set for it. */
-type Part = {
-  readonly program: string;
-  readonly words: readonly string[];
-  readonly targets: readonly string[];
-  readonly variables: readonly string[];
-};
-
-/** Whether `part` only reads, whatever it names. A program by an unusual path or with changed variables may be another. */
-function onlyReads({ program, words, variables }: Part, keepers = false): boolean {
-  if (/\//.test(words[0]?.replace(/^(?:\/usr)?\/bin\//, '') ?? '')) return false;
+/** Whether `run` only reads, whatever it names. A program by an unusual path or with changed variables may be another. */
+function onlyReads({ program, words, variables }: Run, keepers = false): boolean {
+  if (isByPath(words)) return false;
   if (variables.some((variable) => !/^(?:LC_\w+|LANG|TZ)=/.test(variable))) return false;
   if (program === 'git') {
     const command = words[1] ?? '';
@@ -329,56 +324,90 @@ function onlyReads({ program, words, variables }: Part, keepers = false): boolea
   return options === null || options === undefined || !words.some((word) => options.test(word));
 }
 
-/** Whether `part` changes to a folder that only the shell knows. */
-const isLost = ({ program, words }: Part) => program === 'cd' && words.some((word) => word.replace(HOME, '').includes('$'));
+/** Whether a program is started by a path of its own, such as a script. */
+const isByPath = (words: readonly string[]) => /\//.test(words[0]?.replace(/^(?:\/usr)?\/bin\//, '') ?? '');
+
+/** A part of a text that only the shell knows. */
+const UNKNOWN = /[$\uFFFF]/;
+
+/** Whether `run` changes to a folder that only the shell knows. */
+const isLost = ({ program, words }: Run) => program === 'cd' && words.some((word) => UNKNOWN.test(word.replace(HOME, '')));
+
+/** The names a word may hold: a name may have any of these signs, and any of them may stand before one. */
+const namesOfWord = (word: string): readonly string[] =>
+  [...new Set([word, word.slice(word.indexOf('=') + 1), ...word.split(/[=,:]/), /^-[A-Za-z](\/.*)$/s.exec(word)?.[1] ?? ''])].filter(Boolean);
+
+/** The commands that `text` may hold, each with its names. */
+function sentencesOf(text: string, spaced: readonly string[]): readonly (readonly string[])[] {
+  if (!/[\s;&|(){}`<>"'\\]/.test(text)) return [];
+  const plain = text.replace(/application support/gi, (name) => name.replace(' ', '_')).replaceAll('\\', '');
+  const words = plain.split(/[;&|\n\r(){}`]+/).map((sentence) => sentence.split(/[\s<>"']+/).filter(Boolean).flatMap(namesOfWord));
+  // A quote next to other text joins it: `~/.config/"pi"`.
+  const joined = plain.replace(/["']/g, '').split(/[;&|\n\r(){}`]+/).map((sentence) => sentence.split(/[\s<>]+/).filter(Boolean).flatMap(namesOfWord));
+  // A folder with a space in its name falls apart above.
+  return [...words, ...joined, spaced.filter((folder) => fold(text).includes(fold(folder)))].filter((sentence) => sentence.length > 0);
+}
 
 /** Everything running `command` in the folder of `env` would change. */
 export async function settingsCommand(env: ExecutionEnv, command: string, places: Places, context: Context): Promise<readonly Finding[]> {
-  const { parts, unquoted } = partsOf(command, places);
-  const lookup = await placeLookup(env, await foldersOf(env.cwd, parts, places, context), command, places, context);
+  const cwd = withoutDots(env.cwd);
+  const { runs } = checkCommand(command, cwd, places.home, await placeSeen(cwd, context));
+  const lookup = await placeLookup(env, command, places, context);
+  /** Where a program may run of which nobody knows that: in any folder the command comes to. */
+  const everywhere = [...new Set([cwd, ...runs.flatMap(({ folders }) => folders)])];
+  const spaced = protectedFolders(places).map(({ folder }) => folder).filter((folder) => /\s/.test(folder));
   const findings: Finding[] = [];
   const plugins = new Set<string>();
   /** Notes that the command would do `what` to the thing `named`. */
   const note = (what: (name: string) => string, { name, refused, plugin }: Named) => {
     if (plugin !== undefined) plugins.add(plugin);
-    else findings.push({ what: what(name), ...(refused === undefined ? {} : { refused }) });
+    else findings.push({ what: what(name).replaceAll(COMPUTED, '…'), ...(refused === undefined ? {} : { refused }) });
   };
-  const namesOf = async (word: string, removes = false): Promise<readonly Named[]> => {
+  const namesOf = async (word: string, folders: readonly string[], removes = false): Promise<readonly Named[]> => {
     const byText = textFinding(word);
-    const onDisk = await lookup.find(word, removes);
+    const onDisk = await lookup.find(word, folders, removes);
     // The text says it in the command's own words; the disk may know more, or the same by its full name.
     return byText === undefined || (byText.refused !== undefined && onDisk.some(({ refused }) => refused === byText.refused)) ? onDisk : [byText, ...onDisk.filter((one) => one !== byText && (one.refused !== undefined || one.plugin !== undefined || one.hasPiJson === true))];
   };
-  const writes = unquoted.filter((part) => part.program !== '' && !onlyReads(part));
-  if (writes.length > 0) {
-    for (const named of lookup.inside) note((name) => `runs ${writes[0]!.program} inside ${name}, which belongs to ${named.refused === undefined ? PI_ROAM_OWN : GUARDS_OWN}`, named);
-  }
-  const reads = unquoted.every((part) => part.words.length === 0 || (onlyReads(part, true) && !isLost(part)));
-  for (const word of (reads ? unquoted : parts).flatMap(({ targets }) => targets)) {
-    for (const named of await namesOf(word)) note((name) => `writes to ${name}`, named);
-  }
-  const executes = parts.some(({ program }) => EXECUTORS.has(program));
+  const executes = runs.some(({ program }) => EXECUTORS.has(program));
+  /** Whether a text that a reading program gets may run after it. */
+  const runsTexts = executes || runs.some(({ words }) => isByPath(words));
   /** Whether a word names a file `pi.json`, wherever it is: into which folder it goes another word says. */
   let copies = false;
-  let intoPi = lookup.inside.some(({ hasPiJson }) => hasPiJson === true);
-  for (const part of reads ? [] : parts) {
-    const { program, words } = part;
-    if (!executes && !isLost(part) && onlyReads(part, true)) continue;
-    // What a runner runs: its first word that is no option.
-    const script = RUNNERS.has(program) ? words.findIndex((word, index) => index > 0 && !word.startsWith('-')) : -1;
-    copies ||= words.some((word) => /(?:^|\/)pi\.json$/.test(fold(word)));
-    for (const [index, word] of words.entries()) {
-      if (isPiRoam(word)) {
-        const refused = commandChangesKit(words, { folder: places.kit, requires: places.requires }) ? ONLY_A_PERSON : commandRunsPlugins(words) ? USE_TOOLS : undefined;
-        findings.push({ what: 'names the pi-roam command, which can change plugins, settings and who may sign in', ...(refused === undefined ? {} : { refused }) });
-        continue;
-      }
-      for (const named of await namesOf(word, program === 'rm' || program === 'rmdir' || (program === 'mv' && index < words.length - 1))) {
-        intoPi ||= named.hasPiJson === true;
-        if (named === IN_SKILLS && (index === script || onlyReads(part))) continue;
-        note((name) => `names ${name} in a command that may change it`, named);
-      }
+  let intoPi = false;
+  for (const run of runs) {
+    const { program, words, variables, uses, targets, input } = run;
+    const folders = run.lost ? everywhere : run.folders;
+    for (const named of program === '' ? [] : (await Promise.all(folders.map(lookup.inside))).flat()) {
+      intoPi ||= named.hasPiJson === true;
+      if (!onlyReads(run)) note((name) => `runs ${program} inside ${name}, which belongs to ${named.refused === undefined ? PI_ROAM_OWN : GUARDS_OWN}`, named);
     }
+    for (const target of targets) for (const named of await namesOf(target, folders)) note((name) => `writes to ${name}`, named);
+    const harmless = !isLost(run) && onlyReads(run, true);
+    /** Looks at names that stand together. `script`: the one that the program runs. */
+    const look = async (names: readonly string[], script?: string, last?: string): Promise<void> => {
+      copies ||= names.some((name) => /(?:^|\/)pi\.json$/.test(fold(name)));
+      for (const name of names) {
+        if (isPiRoam(name)) {
+          const refused = commandChangesKit(names, { folder: places.kit, requires: places.requires }) ? ONLY_A_PERSON : commandRunsPlugins(names) ? USE_TOOLS : undefined;
+          findings.push({ what: 'names the pi-roam command, which can change plugins, settings and who may sign in', ...(refused === undefined ? {} : { refused }) });
+          continue;
+        }
+        for (const named of await namesOf(name, folders, program === 'rm' || program === 'rmdir' || (program === 'mv' && name !== last))) {
+          intoPi ||= named.hasPiJson === true;
+          if (named === IN_SKILLS && (name === script || onlyReads(run))) continue;
+          note((what) => `names ${what} in a command that may change it`, named);
+        }
+      }
+    };
+    if (!harmless || executes) {
+      // What a runner runs: its first word that is no option.
+      const script = RUNNERS.has(program) ? words.slice(1).find((word) => !word.startsWith('-')) : undefined;
+      const shell = uses.map((name) => `$${name}`).filter((name) => textFinding(name) !== undefined);
+      await look([...[...words, ...variables].flatMap(namesOfWord), ...shell], script, words.at(-1));
+      for (const sentence of [...words, ...variables].flatMap((word) => sentencesOf(word, spaced))) await look(sentence);
+    }
+    if (!harmless || runsTexts) for (const sentence of sentencesOf(input, spaced)) await look(sentence);
   }
   if (copies && intoPi) findings.push({ what: "names a pi.json and a folder where Pi Roam reads one", refused: USE_EDIT });
   const refused = findings.filter((one) => one.refused !== undefined);
@@ -390,31 +419,13 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
 
 const distinct = (findings: readonly Finding[]) => [...new Map(findings.map((one) => [one.what, one])).values()];
 
-/** The folders the parts of a command may run in: the call's own, and each one a `cd` names. */
-async function foldersOf(cwd: string, parts: readonly Part[], places: Places, context: Context): Promise<readonly string[]> {
-  const folders = [cwd];
-  for (const { program, words } of parts) {
-    if (program !== 'cd' && program !== 'pushd') continue;
-    const named = words.slice(1).find((word) => !word.startsWith('-')) ?? '~';
-    for (const from of [...folders]) {
-      const folder = literalPath(named, from, places.home);
-      if (folder === undefined) continue;
-      // `cd link/..` goes back to where the link stands, but with `-P` to the folder above the one it leads to.
-      for (const one of folder.includes('/..') ? [withoutDots(folder), await placeSeen(folder, context)] : [folder]) {
-        if (!folders.includes(one) && folders.length < 16) folders.push(one);
-      }
-    }
-  }
-  return folders;
-}
-
 /** The ways a command names the home folder. */
 const HOME = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
 
 /** `word` as a full path, its dots kept, or `undefined` when only the shell knows it. */
 function literalPath(word: string, folder: string, home: string): string | undefined {
   const text = word.replace(HOME, () => home);
-  if (text === '' || text.startsWith('~') || /[$\0]/.test(text)) return undefined;
+  if (text === '' || text.startsWith('~') || text.includes('\0') || UNKNOWN.test(text)) return undefined;
   return text.startsWith('/') ? text : `${folder}/${text}`;
 }
 
@@ -428,17 +439,14 @@ function withoutDots(path: string): string {
   return `/${names.join('/')}`;
 }
 
-/** Looks up which protected place a word of `command` names, seen from any of `folders`. */
-async function placeLookup(env: ExecutionEnv, folders: readonly string[], command: string, places: Places, context: Context) {
+/** Looks up which protected place a word of `command` names, seen from any of the folders it may be meant in. */
+async function placeLookup(env: ExecutionEnv, command: string, places: Places, context: Context) {
   const all = await realFolders(places, context);
   /** What stands in each folder, so that only words that name something there are looked up on the disk. */
-  const listings = new Map<string, Promise<ReadonlySet<string>>>();
-  const namesIn = (folder: string) => {
-    const known = listings.get(folder) ?? env.listDir(folder, context)
-      .then((list) => new Set(list.ok ? list.value.map(({ name }) => fold(name)) : []));
-    listings.set(folder, known);
-    return known;
-  };
+  const namesIn = once(async (folder: string) => {
+    const list = await env.listDir(folder, context);
+    return new Set(list.ok ? list.value.map(({ name }) => fold(name)) : []);
+  });
   const files = await piJsonFiles(places, context);
   const running = await Promise.all((places.running ?? []).map(async ({ folder }) => ({ folder, real: await placeSeen(folder, context) })));
   const skills = `${places.home}/${SKILLS}`;
@@ -456,21 +464,24 @@ async function placeLookup(env: ExecutionEnv, folders: readonly string[], comman
       ...(guards !== undefined ? [ofGuards(guards.folder)] : []),
       ...(all.some(({ folder }) => isWithin(at, folder)) && takesKitsName(at, command, places) ? [ofGuards(at)] : []),
       ...(isPiJson(at, files, all) || (removes && files.some((file) => existing.has(file) && isWithin(file, at))) ? [ofPiJson(at)] : []),
-      ...(isSkill ? [IN_SKILLS] : pi !== undefined ? [{ ...ofPi(pi.folder), hasPiJson: files.some((file) => fold(file).replace(/\/[^/]*$/, '') === fold(at)) }] : []),
+      ...(isSkill ? [IN_SKILLS] : pi !== undefined ? [{ ...ofPi(pi.folder), hasPiJson: holdsPiJson(at) }] : []),
       ...(plugin === undefined ? [] : [{ name: plugin.folder, plugin: plugin.folder }]),
     ];
   };
   const existing = new Set((await Promise.all(files.map(async (file) => ((await linkAt(file).catch(() => null)) === null ? [] : [file])))).flat());
   const judge = async (path: string, removes: boolean): Promise<readonly Named[]> =>
     [...new Set([withoutDots(path), await placeSeen(path, context)])].flatMap((at) => ownersOf(at, removes));
-  // Inside a plugin's folder its files are meant.
-  const inside = (await Promise.all(folders.map(async (folder) =>
-    [...new Set([folder, await placeSeen(folder, context)])].flatMap((at) =>
-      ownersOf(`${at}/.`, false).filter((one) => one !== IN_SKILLS).map((one) => ({ ...one, name: folder, hasPiJson: files.some((file) => fold(file).replace(/\/[^/]*$/, '') === fold(at)) })))))).flat();
-  const find = async (named: string, removes: boolean): Promise<readonly Named[]> => {
-    const isFull = named.startsWith('/') || HOME.test(named);
+  /** Whether Pi Roam reads a `pi.json` in the folder `at`. */
+  const holdsPiJson = (at: string) => files.some((file) => fold(file).replace(/\/[^/]*$/, '') === fold(at));
+  /** What a program that works in `folder` may change. Inside a plugin's folder its files are meant. */
+  const inside = once(async (folder: string): Promise<readonly Named[]> =>
+    [...new Set([withoutDots(folder), await placeSeen(folder, context)])].flatMap((at) =>
+      ownersOf(`${at}/.`, false).filter((one) => one !== IN_SKILLS).map((one) => ({ ...one, name: withoutDots(folder), hasPiJson: holdsPiJson(at) }))));
+  const find = async (named: string, folders: readonly string[], removes: boolean): Promise<readonly Named[]> => {
+    if (UNKNOWN.test(named.replace(HOME, ''))) return partlyKnown(named, folders);
+    const isFull = isFullPath(named);
     const found: Named[] = [];
-    for (const folder of isFull ? folders.slice(0, 1) : folders) {
+    for (const folder of isFull ? ['/'] : folders) {
       const path = literalPath(named, folder, places.home);
       if (path === undefined) break;
       if (!isFull) {
@@ -484,16 +495,21 @@ async function placeLookup(env: ExecutionEnv, folders: readonly string[], comman
     }
     return found;
   };
-  /** What each word names: a long command says the same again and again. */
-  const known = new Map<string, Promise<readonly Named[]>>();
-  const findOnce = (word: string, removes: boolean) => {
-    const key = `${removes} ${word}`;
-    const answer = known.get(key) ?? find(word, removes);
-    known.set(key, answer);
-    return answer;
+  /** What a name whose end only the shell knows can change for sure or by its last part: something that never runs. */
+  const partlyKnown = async (named: string, folders: readonly string[]): Promise<readonly Named[]> => {
+    const start = named.lastIndexOf('/', named.replace(HOME, (home) => '~'.repeat(home.length)).search(UNKNOWN)) + 1;
+    const rest = new RegExp(`^${literally(fold(named.slice(start)).replace(/\$\w*/g, COMPUTED)).split(COMPUTED).join('.*')}$`, 's');
+    return (await Promise.all((start === 0 ? [] : isFullPath(named) ? ['/'] : folders).map(async (folder) => {
+      const path = literalPath(named.slice(0, start), folder, places.home);
+      if (path === undefined) return [];
+      const inFolder = (await judge(path, false)).filter(({ refused }) => refused !== undefined);
+      return [...inFolder, ...((await inside(path)).some(({ hasPiJson }) => hasPiJson === true) && rest.test('pi.json') ? [ofPiJson(named)] : [])];
+    }))).flat();
   };
+  /** What each word names: a long command says the same again and again. */
+  const findOnce = once((key: string) => find(...(JSON.parse(key) as Parameters<typeof find>)));
   /** The guards' folders and `pi.json` files that a pattern removes together with what holds them. */
-  const matched = async (word: string, cut: number): Promise<readonly Named[]> => {
+  const matched = async (word: string, folders: readonly string[], cut: number): Promise<readonly Named[]> => {
     const start = word.lastIndexOf('/', cut) + 1;
     const [part = ''] = word.slice(start).split('/');
     const pattern = new RegExp(`^${literally(fold(part)).replaceAll('\\*', '.*').replaceAll('\\?', '.').replace(/\\\[.*?\\\]/g, '.')}$`);
@@ -507,12 +523,26 @@ async function placeLookup(env: ExecutionEnv, folders: readonly string[], comman
   };
   return {
     inside,
-    find: async (word: string, removes = false): Promise<readonly Named[]> => {
+    find: async (word: string, folders: readonly string[], removes = false): Promise<readonly Named[]> => {
+      const named = (text: string, gone: boolean) => findOnce(JSON.stringify([text, isFullPath(text) ? [] : folders, gone]));
       // A pattern counts as the folder it stands in; in quotes it is a name like any other.
       const cut = word.search(/[*?[]/);
-      if (cut < 0) return findOnce(word, removes);
-      return [...(await findOnce(word.slice(0, word.lastIndexOf('/', cut) + 1) || '.', false)), ...(await findOnce(word, removes)), ...(removes ? await matched(word, cut) : [])];
+      if (cut < 0) return named(word, removes);
+      return [...(await named(word.slice(0, word.lastIndexOf('/', cut) + 1) || '.', false)), ...(await named(word, removes)), ...(removes ? await matched(word, folders, cut) : [])];
     },
+  };
+}
+
+/** Whether a name means the same in every folder. */
+const isFullPath = (named: string) => named.startsWith('/') || HOME.test(named);
+
+/** `work` that is done once for each name. */
+function once<T>(work: (name: string) => Promise<T>): (name: string) => Promise<T> {
+  const known = new Map<string, Promise<T>>();
+  return (name) => {
+    const answer = known.get(name) ?? work(name);
+    known.set(name, answer);
+    return answer;
   };
 }
 
@@ -533,7 +563,7 @@ function textFinding(word: string): Named | undefined {
   if (/(?:^|\/)mcp\.json$/.test(text)) return ofPi('mcp.json');
   if (/(?:^|\/)\.config\/pi\/(?:server\/[^/]+\/)?pi\.json$/.test(text)) return ofPiJson(word);
   if (/xdg_(?:config|data|state|cache)_home/.test(text)) return ofPi("a folder of Pi Roam's settings or data");
-  if (/^~|\$/.test(word.replace(HOME, '')) && text.includes('/..') && /\.config|\.local|\.pi\//.test(text)) return ofPi('a path that leaves the folder it names');
+  if (/^~|[$\uFFFF]/.test(word.replace(HOME, '')) && text.includes('/..') && /\.config|\.local|\.pi\//.test(text)) return ofPi('a path that leaves the folder it names');
   if (/(?:^|\/)\.config\/pi\/skills\/./.test(text)) return IN_SKILLS;
   // The place on the disk decides.
   if (/(?:^|\/)\.config\/pi\/(?:server\/[^/]+\/)?plugins\/[^/]+\/[^/]/.test(text)) return undefined;
@@ -546,76 +576,3 @@ function textFinding(word: string): Named | undefined {
 
 /** Whether `word` names the `pi-roam` program or package. */
 const isPiRoam = (word: string) => /(?:^|[/@])pi-roam(?:\.(?:js|cmd|exe|ps1))?(?:@[^/]*)?$/.test(fold(word));
-
-/**
- * Signs in quotes are characters of a name, not the shell's. They pass through the splitting as characters of Unicode's
- * private area, and come back in the finished words.
- */
-const hide = (text: string) => text.replace(/[\s;&|(){}`<>=,:#"'\\]/g, (sign) => String.fromCharCode(0xe000 + sign.charCodeAt(0)));
-const shown = (text: string) => text.replace(/[\ue000-\ue07f]/g, (sign) => String.fromCharCode(sign.charCodeAt(0) - 0xe000));
-
-/** `text` as the shell reads it, without comments and with what is quoted hidden; `undefined` when a quote stays open. */
-function unquote(text: string): string | undefined {
-  // Pieces, because looking at the end of a long text again and again is slow.
-  const out: string[] = [];
-  for (let at = 0; at < text.length; at++) {
-    const sign = text[at]!;
-    if (sign === '\\') out.push(hide(text[++at] ?? ''));
-    else if (sign === '#' && /^$|[\s;&|(]$/.test(out.at(-1) ?? '')) at = nextOr(text.indexOf('\n', at), text.length) - 1;
-    else if (sign !== "'" && sign !== '"') out.push(sign);
-    else {
-      const quoted = sign === "'" ? /[^']*'/y : /[^"\\]*(?:\\[\s\S][^"\\]*)*"/y;
-      quoted.lastIndex = at + 1;
-      const inner = quoted.exec(text)?.[0].slice(0, -1);
-      if (inner === undefined) return undefined;
-      at = quoted.lastIndex - 1;
-      // `$'…'` and `$"…"` are quotes too.
-      if (out.at(-1) === '$') out.pop();
-      // Between double quotes a command still runs.
-      const plain = sign === "'" ? inner : inner.replace(/\\([$`"\\])/g, '$1');
-      out.push(sign === '"' && /\$\(|`/.test(inner) ? plain : hide(plain));
-    }
-  }
-  return out.join('');
-}
-
-const nextOr = (index: number, end: number) => (index < 0 ? end : index);
-
-/**
- * The parts of a command between `;`, `&`, `|`, line ends and brackets. `unquoted`: as the shell reads it. `parts`: also
- * those inside quotes, because text in quotes may be another shell's command, and a part too many only asks once more.
- */
-function partsOf(command: string, places: Places): { readonly parts: readonly Part[]; readonly unquoted: readonly Part[] } {
-  const joined = command.replace(/\\\r?\n/g, '');
-  // The text of a here-document may have quotes that never close: then each line counts by itself, and nothing is sure.
-  const whole = joined.includes('<<') ? undefined : unquote(joined);
-  const lines = whole === undefined ? joined.split('\n').map((line) => ({ line, read: unquote(line) })) : [];
-  const read = whole ?? lines.map((one) => one.read ?? one.line.replace(/["']/g, '')).join('\n');
-  // A quote next to other text joins it (`~/.config/"pi"`); two readings, as one word and as separate ones.
-  const text = [...protectedFolders(places).map(({ folder }) => folder), 'application support']
-    .filter((name) => hide(name) !== name)
-    .reduce((all, name) => all.replace(new RegExp(literally(name), 'gi'), hide), joined.replace(/\\(.)/g, '$1'));
-  const unquoted = split(read);
-  const parts = [...unquoted, ...[...new Set([text.replace(/["']/g, ''), text.replace(/["']/g, ' ')])].filter((one) => one !== read).flatMap(split)];
-  return { parts, unquoted: lines.some((one) => one.read === undefined) ? parts : unquoted };
-}
-
-function split(text: string): Part[] {
-  // `2>&1` names no file.
-  return text.replace(/\d*[<>]&\d+-?/g, ' ').split(/[;&|\n\r(){}`]+/).map((piece) => {
-    const all = piece.replace(/[<>]+\|?/g, (sign) => ` ${sign[0]} `).split(/\s+/).filter((word) => word !== '' && word !== '$');
-    const afterSign = (index: number) => all[index - 1] === '>' || all[index - 1] === '<';
-    const targets = all.filter((_, index) => all[index - 1] === '>').map(shown);
-    const plain = all.filter((word, index) => word !== '>' && word !== '<' && !afterSign(index));
-    // `NAME=value` before the program sets a variable for it.
-    const start = plain.findIndex((word) => !/^\w+=/.test(word));
-    const variables = start < 0 ? plain : plain.slice(0, start);
-    // A name may hold any of these signs, and any of them may stand before one.
-    const words = [...plain.slice(variables.length), ...variables]
-      .flatMap((word) => [...new Set([word, word.slice(word.indexOf('=') + 1), ...word.split(/[=,:]/)])]).filter(Boolean).map(shown);
-    return { program: start < 0 ? '' : programOf(words), words, targets, variables: variables.map(shown) };
-  });
-}
-
-/** The program a part runs: its first word, by its name alone. */
-const programOf = (words: readonly string[]) => (words[0] ?? '').replace(/^.*\//, '');

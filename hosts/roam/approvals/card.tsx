@@ -122,6 +122,7 @@ function Plugins({ plugins }: { readonly plugins: ShownCall['plugins'] }) {
           </li>
         ))}
       </ul>
+      {plugins.some(({ unfixed }) => !unfixed) && <Text className={styles.hint}>{t('wholePlugins')}</Text>}
     </section>
   );
 }

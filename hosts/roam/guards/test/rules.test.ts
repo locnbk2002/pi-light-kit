@@ -170,6 +170,52 @@ test('a refused change is found wherever it stands in a command, and whatever el
   for (const command of ['cat pi.json', 'cp pi.json /tmp/x/pi.json', 'rm -rf ~/kits/*.log', 'echo x > ~/work/pi.json']) assert.equal(await commandFinding(command, join(root, 'work'), at), undefined, command);
 });
 
+test('a refused place is found from every folder a command may work in, however it gets there', async () => {
+  const root = await mkdtemp(join(home, 'folders-'));
+  const kit = join(root, 'kits/pi-light-kit');
+  const config = join(root, '.config/pi/server/main');
+  await Promise.all([join(kit, 'hosts'), config, join(root, 'work/sub'), join(root, '.pi/agent/pi-light-kit')].map((folder) => mkdir(folder, { recursive: true })));
+  await writeFile(join(config, 'pi.json'), '{}');
+  await writeFile(join(kit, 'worker.ts'), '');
+  await symlink(join(root, 'kits'), join(root, 'work/linked'));
+  const at = { home: root, kit };
+  const work = join(root, 'work');
+  const changes = (file: string) => [`touch ${file}`, `rm -f ${file}`, `echo x > ${file}`, `cp a ${file}`, `sed -i s/a/b/ ${file}`];
+  // Each file is named from the folder above it only, which the command enters in another way.
+  for (const [above, file] of [[join(root, 'kits'), 'pi-light-kit/worker.ts'], [join(root, '.pi/agent'), 'pi-light-kit/.pikit.json'], [join(root, '.config/pi/server'), 'main/pi.json'], [join(work, 'linked'), 'pi-light-kit/worker.ts']] as const) {
+    for (const change of changes(file)) {
+      const quoted = change.replaceAll('"', '');
+      for (const command of [
+        `cd ${above} && ${change}`, `(cd ${above} && ${change})`, `{ cd ${above}; ${change}; }`, `env -C ${above} sh -c "${quoted}"`, `env --chdir=${above} sh -c "${quoted}"`, `sudo -D ${above} sh -c "${quoted}"`,
+        `f() { ${change}; }; cd ${above} && f`, `cd sub && cd ${above} && ${change}`, `for i in 1 2; do cd ${above}; ${change}; done`, `sh -c "cd ${above} && ${quoted}"`, `cd ${above} && timeout 5 sh -c "${quoted}"`,
+        `cd ${above} && cd $X; ${change}`, `echo "$(cd ${above} && ${change})"`,
+      ]) assert.equal(await commandFinding(command, work, at), 'refused', command);
+    }
+  }
+  for (const command of [
+    'env -C ../kits touch pi-light-kit/worker.ts', 'env -C ../kits rm -rf pi-light-kit', 'env -C .. rm -rf kits', 'git -C ../kits checkout -- pi-light-kit/worker.ts', 'make -C ../kits pi-light-kit/worker.ts',
+    'make --directory=../kits pi-light-kit/worker.ts', 'tar -C ../kits -xf a.tar pi-light-kit/worker.ts', 'npm --prefix ../kits run x -- pi-light-kit/worker.ts', 'pnpm --dir ../kits x pi-light-kit/worker.ts',
+    'find ../kits/pi-light-kit -execdir touch x \\;', 'find ../kits/pi-light-kit -delete', 'cd ../kits/pi-light-kit && find . -execdir touch x \\;', 'env -C ../kits/pi-light-kit find . -execdir touch x \\;',
+    'env -C ../kits/pi-light-kit touch x', 'env -C ../kits/pi-light-kit npm install', 'cd ../kits/pi-light-kit && $X', 'cd ../kits/pi-light-kit && cd $X && touch y', 'sudo rm -rf ../kits', 'env A=1 rm -rf ../kits',
+    // Only the shell knows the whole name, and what is known of it leads there.
+    'rm ../kits/pi-light-kit/$X', 'echo x > "../kits/pi-light-kit/$X"', 'cp a ../kits/pi-light-kit/hosts/$X.ts', 'echo {} > ~/.config/pi/server/main/$X', 'echo {} > ~/.config/pi/server/main/$X.json', 'pi-roam plugin $X locbt.kit',
+  ]) assert.equal(await commandFinding(command, work, at), 'refused', command);
+  // The files of a plugin that is switched on, in the same ways.
+  const live = join(root, 'plugins/live');
+  await mkdir(live, { recursive: true });
+  await writeFile(join(live, 'plugin.json'), JSON.stringify({ name: 'acme.live', worker: 'worker.ts' }));
+  await writeFile(join(live, 'worker.ts'), "import { pluginFile } from '@earendil-works/pi-roam/v1/worker';\npluginFile('x');\n");
+  for (const command of ['env -C ../plugins touch live/x', 'make -C ../plugins live/x', '(cd ../plugins && touch live/x)', 'env -C ../plugins/live touch x']) {
+    const found = await commandFindings(command, work, { ...at, running: [{ name: 'acme.live', folder: live }] });
+    assert.deepEqual(found.map(({ folder }) => folder), [live], command);
+  }
+  // Elsewhere, only reading, or never there.
+  for (const command of [
+    'env -C sub touch worker.ts', 'make -C sub worker.ts', '(cd ../kits && ls); touch pi-light-kit', 'cd ../kits || touch pi-light-kit/x', 'touch a && cd ../kits/pi-light-kit && ls', 'cd ../kits/pi-light-kit && if [ -f a ]; then cat a; fi',
+    'git -C sub commit -m "Move pi-light-kit/worker.ts"', 'rm "$X"', 'cp a "$DIR/worker.ts"', 'find . -name "*.log" -delete', 'find sub -execdir touch x \\;', 'cat <<EOF > notes.md\nrm ~/kits/pi-light-kit/worker.ts\nEOF',
+  ]) assert.equal(await commandFinding(command, work, at), undefined, command);
+});
+
 test('a pi.json is read as Pi Roam reads it, and an edit gives the text the tool gives', async () => {
   const { parseConfigText } = await import(join(KIT, 'node_modules/@earendil-works/pi-roam/dist/src/config/formats.js')) as { parseConfigText: (format: 'jsonc', bytes: Uint8Array) => { ok: boolean; value?: unknown } };
   for (const text of [
@@ -360,7 +406,8 @@ test('reading in a protected folder does not ask, except by a program that can w
     'git diff --output=x', 'git grep -O./x y', 'git -c core.pager=./x log', 'file -C -m x', 'cat "$(touch x)"', 'cat a; touch x', "cat it\\'s; touch x; cat it\\'s",
   ]) {
     assert.ok(await commandFinding(command, inside), command);
-    if (!command.includes(';')) assert.ok(await commandFinding(`${command} ~/.config/pi/pi.json`), `${command} by name`);
+    // What is substituted into the words of `cat` works beside it, not on the file it prints.
+    if (!/;|\$\(/.test(command)) assert.ok(await commandFinding(`${command} ~/.config/pi/pi.json`), `${command} by name`);
   }
 });
 
@@ -425,11 +472,11 @@ test('a path is followed as the file system follows it: a link first, then the d
   assert.equal(await realPlace(`${work}/new/./deep//x`, context), join(work, 'new/deep/x'));
   assert.equal(await realPlace('/../..', context), '/');
   await assert.rejects(realPlace(join(work, 'round/x'), context), /too many links/);
-  for (const command of ['touch link/../pi.json', 'echo x > link/../pi.json', 'cd link/.. && touch x', 'cd -P link/.. && touch pi.json', 'cd link && touch ../pi.json', 'touch later', 'touch deep/../link/../x']) {
+  for (const command of ['touch link/../pi.json', 'echo x > link/../pi.json', 'cd -P link/.. && touch pi.json', 'cd link && touch ../pi.json', 'touch later', 'touch deep/../link/../x']) {
     assert.ok(await commandFinding(command, work, at), command);
   }
-  // Nothing of this stays below `link`, although the text alone would say so.
-  for (const command of ['touch away/../x', 'touch deep/er/../x', 'cd away/.. && touch x', 'touch harmless-later', `touch ${root}/.config/tool/../other`]) {
+  // Nothing of this stays below `link`, although the text alone would say so; and a shell's own `cd link/..` never leaves.
+  for (const command of ['cd link/.. && touch x', 'touch away/../x', 'touch deep/er/../x', 'cd away/.. && touch x', 'touch harmless-later', `touch ${root}/.config/tool/../other`]) {
     assert.equal(await commandFinding(command, work, at), undefined, command);
   }
   assert.ok(await commandFinding('touch ../pi.json', join(work, 'link'), at), 'in a folder behind a link');
@@ -450,7 +497,8 @@ test('ordinary commands, reading settings and running skills do not ask', async 
     'node ~/.config/pi/skills/kit/scout/scripts/run.cjs --json src', 'bash ~/.config/pi/skills/kit/git/scripts/x.sh',
     `python3 ${KIT_FOLDER}/skills/debug/scripts/x.py`, `cat ${KIT_FOLDER}/agents/debugger.md`,
     'cd ~/code/pi-light-roam && npm test', 'mkdir -p ~/.config/other', 'export PATH=~/.local/bin:$PATH', 'echo {} > config.json',
-    'pip install pipeline', 'cat .vscode/mcp.json',
+    'pip install pipeline', 'cat .vscode/mcp.json', 'npm test # as in pi-roam', 'git commit -F - <<END\nfix: pi-roam apply\n\nrm ~/.config/pi/pi.json\nEND',
+    'cd ~/.config/pi && ls; cd ~/code && npm test',
     'cat <<END > notes.md\nSee the settings and the share folder: it is a list.\nEND', 'curl https://example.com/pi/x', 'grep -rn x ~ --include=*.ts',
   ]) assert.equal(await commandFinding(command), undefined, command);
 });
