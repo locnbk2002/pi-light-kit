@@ -28,7 +28,7 @@ const TEXTS: Readonly<Record<Failure | 'unchecked' | 'setup' | 'no_model' | 'cho
   unchecked: 'The check for secrets did not run, so nothing was sent. Do not try again. Tell the person.',
   setup: 'Pi Roam did not say which models there are. Nothing was sent. Try once more at most, then tell the person.',
   no_model: `No OpenAI model that can search is there for this session. Do not try again. Tell the person: this session's agents need an OpenAI provider, and a model of it as the session's model or in the place's model list. "Chat Latest" does not count.`,
-  chosen_model: `The model chosen for searches (role \`${ROLE}\` in the place's model list, or the first one there that fits) cannot search: it has to be a model of an OpenAI provider that this session's agents may use, and not "Chat Latest". Do not try again. Tell the person.`,
+  chosen_model: `The model chosen for searches (role \`${ROLE}\` in the place's model list) cannot search: it has to be a model of an OpenAI provider that this session's agents may use, and not "Chat Latest". Do not try again. Tell the person.`,
   own_settings: "The OpenAI provider has settings of its own, such as another address, and then searches only for sessions that run on one of its models. Do not try again. Tell the person.",
   model_refused: "OpenAI refused the model for this sign-in. Do not try again. Tell the person to choose another model: for searches the role `web-search` in the place's model list, else the session's model.",
   not_connected: "OpenAI did not accept the sign-in. Do not try again before a person has signed in again, in the model provider's settings in Pi Roam. Tell the person.",
@@ -81,8 +81,16 @@ export function webSearchExtension({ name, checkQuestion, access, limitMs = LIMI
 }
 
 async function wayFor(access: SearchAccess, api: Parameters<SearchAccess['offer']>[0], context: Context) {
-  const chosen = chooseModel(await access.offer(api, context));
-  return typeof chosen === 'string' ? chosen : access.reach(chosen, api, context);
+  let offer = await access.offer(api, context);
+  const named = offer.list !== undefined && Object.hasOwn(offer.list.roles, ROLE);
+  for (;;) {
+    const chosen = chooseModel(offer);
+    if (typeof chosen === 'string') return chosen;
+    const way = await access.reach(chosen, api, context);
+    if (way !== 'chosen_model' || named) return way;
+    // Nobody chose this one for searches, and it is reached in a way without OpenAI's web search: the next one, then.
+    offer = { ...offer, rows: offer.rows.map((row) => (row.provider === chosen.provider ? { ...row, models: row.models.filter(({ model }) => model !== chosen.model) } : row)) };
+  }
 }
 
 /** Why the question is not sent. A check that does not run sends nothing. */

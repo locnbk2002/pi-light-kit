@@ -97,6 +97,8 @@ export function searchAccess(self: StoreSelf<PiRoamPrincipal>): SearchAccess {
       if (authorize === undefined || requests === undefined) return 'chosen_model';
       const defined = (await sessionModels(context, (models, ctx) => models.definition({ provider: provider as ProviderId, model: id as ModelId }, ctx))) as Model<Api>;
       if (!canSearch(defined)) return 'chosen_model';
+      // Loaded before the sign-in is asked for: nothing slow stands between that and the request.
+      const requester = await requests.load();
       let sign;
       try {
         sign = await authorize({}, context);
@@ -106,17 +108,19 @@ export function searchAccess(self: StoreSelf<PiRoamPrincipal>): SearchAccess {
         throw error;
       }
       const { auth, env } = sign;
-      const requester = await requests.load();
       const { headers, ...rest } = defined;
       const model = { ...rest, baseUrl: auth.baseUrl ?? defined.baseUrl, provider: requester.id } as SearchModel;
       return {
         model,
-        send: (messages, options) => requester.stream(model, normalizeContext(messages), {
-          ...options,
-          ...(env === undefined ? {} : { env }),
-          ...(auth.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
-          headers: mergeHeaders(headers, auth.headers),
-        }).result(),
+        send: async (messages, options) => {
+          if (!providers.some((one) => one.thing === provider && one.granted.has('use'))) throw new Error('no api key: the provider was taken away');
+          return requester.stream(model, normalizeContext(messages), {
+            ...options,
+            ...(env === undefined ? {} : { env }),
+            ...(auth.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
+            headers: mergeHeaders(headers, auth.headers),
+          }).result();
+        },
       };
     },
   };

@@ -1,6 +1,8 @@
 // A model provider that says it is OpenAI's, with Pi's own request code for OpenAI. Its requests go to the address it was
 // made with.
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { bool, editor, obj, opt, str } from '@earendil-works/pi-roam/v1';
 import { type ModelId, ModelProvider, type ProviderTypeId } from '@earendil-works/pi-roam/v1/providers';
 import { openaiPlugin } from './plugin.ts';
@@ -20,6 +22,9 @@ export const OpenaiKind = openaiPlugin.thing('openai', {
   ticks: {},
   input: Input,
 });
+
+/** While this file is there, the request code is not loaded. */
+export const HOLD = join(tmpdir(), 'locbt-kit-test-openai-hold');
 
 export const OPENAI = 'openai' as ProviderTypeId;
 export const OTHER = 'elsewhere' as ProviderTypeId;

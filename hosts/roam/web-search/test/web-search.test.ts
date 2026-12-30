@@ -1,19 +1,19 @@
 // The tool in sessions of a real Pi Roam server, with a stand-in for OpenAI behind Pi's own request code: what is sent
 // and to whom, with which model, what the agent reads, and how a search ends.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
-import { until, type WorkspaceId, withAbortSignal, withTicks } from '@earendil-works/pi-roam/v1';
+import { until, Workspace, type WorkspaceId, withAbortSignal, withTicks } from '@earendil-works/pi-roam/v1';
 import { Project } from '@earendil-works/pi-roam/v1/coding';
 import { makeThing, makeWorkspace, ServerCommands, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionSpend } from '@earendil-works/pi-roam/v1/sessions';
 import { ids } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, KIT, script, scriptValue, World } from '../../guards/test/world.ts';
 import { ModelListKind } from './model-list/contract.ts';
-import { OpenaiKind, TOKEN } from './openai/contract.ts';
+import { HOLD, OpenaiKind, TOKEN } from './openai/contract.ts';
 import { opened, page, PARIS, type Reply, says, searched, type StandIn, standIn } from './stand-in.ts';
 
 const TOOL = 'locbt__kit__web_search';
@@ -216,6 +216,22 @@ test('no OpenAI model is made up, and a chosen one that cannot search is told', 
       assert.match((await answered()).text, /The model chosen for searches .* cannot search/, wrong.model);
     }
 
+    await moveTo('With a provider that is taken away');
+    const taken = await makeOpenai('Taken');
+    await makeList(world.project, { models: [{ provider: 'Taken', model: 'gpt-one' }], roles: {} });
+    writeFileSync(HOLD, '');
+    try {
+      const session = await world.session([ASK, 'Done.']);
+      await world.send(session);
+      await eventually('the search is being set up', () => existsSync(`${HOLD}-reached`));
+      await world.asOwner(async (ctx) => (await ctx.get(Workspace, { workspace: world.project })).removeThing!({ thing: taken as never }, ctx));
+      rmSync(HOLD);
+      assert.equal((await world.finished(session))[0]!.isError, true);
+    } finally {
+      rmSync(HOLD, { force: true });
+      rmSync(`${HOLD}-reached`, { force: true });
+    }
+
     await moveTo('With settings of its own', { configured: true });
     await makeList(world.project, { models: [{ provider: 'OpenAI', model: 'gpt-one' }], roles: {} });
     assert.match((await answered()).text, /The OpenAI provider has settings of its own/);
@@ -223,6 +239,15 @@ test('no OpenAI model is made up, and a chosen one that cannot search is told', 
     world.project = project;
   }
   assert.equal(openai.searches.length, earlier);
+});
+
+test('a model of the list that is reached without web search is passed over when nobody chose it for searches', async () => {
+  const session = await world.session([ASK, 'Done.']);
+  await makeList(session, { models: [{ provider: 'OpenAI', model: 'gpt-old' }, { provider: 'OpenAI', model: 'gpt-one' }], roles: {} });
+  await world.send(session);
+  const [result] = await world.finished(session);
+  assert.equal(result!.isError, false, result!.text);
+  assert.equal(openai.searches.at(-1)!.body.model, 'gpt-one');
 });
 
 test('the role `web-search` of the nearest list chooses the model', async () => {
