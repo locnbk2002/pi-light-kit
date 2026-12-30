@@ -11,6 +11,9 @@ try { require('./lib/grok-compat-duplicate-guard.cjs').exitIfGrokClaudeCompatDup
  *   root, branch, HEAD, dirty count, active plan) into session state so the
  *   post-compaction SessionStart:compact reminder can present concrete anchors.
  *
+ * It also refreshes the active plan's progress section before the context that
+ * knows that progress is summarised away.
+ *
  * Why a side-effect capture and not a printed reminder: PreCompact stdout is
  * NOT injected into the model's post-compaction context (unlike
  * SessionStart:compact, which is). The agent also does not get a turn between
@@ -44,6 +47,7 @@ try {
   const {
     describeSessionStateContext,
     updateSessionState,
+    readSessionState,
     isHookEnabled
   } = require('./lib/kit-config-utils.cjs');
   const { createHookTimer } = require('./lib/hook-logger.cjs');
@@ -184,12 +188,25 @@ try {
     process.exit(0);
   }
 
-  timer.end({
-    status: 'ok',
-    note: compactRecovery.anchorsUnavailable ? 'anchors-unavailable' : 'captured',
-    target: trigger
-  });
-  process.exit(0);
+  const finish = () => {
+    timer.end({
+      status: 'ok',
+      note: compactRecovery.anchorsUnavailable ? 'anchors-unavailable' : 'captured',
+      target: trigger
+    });
+    process.exit(0);
+  };
+
+  const recordPlanProgress = async () => {
+    if (!isHookEnabled('plan-progress')) return;
+    const { refreshStatuslineSnapshot } = require('./lib/session-state-manager.cjs');
+    const { writeProgressSnapshot } = require('./lib/plan-progress-snapshot.cjs');
+    await refreshStatuslineSnapshot(context, data);
+    writeProgressSnapshot(context, readSessionState(context) || {}, { event: 'PreCompact' });
+  };
+
+  // The anchors are already saved, so a failed snapshot changes nothing else.
+  recordPlanProgress().then(finish, finish);
 } catch (error) {
   try {
     const { logHookCrash } = require('./lib/hook-logger.cjs');

@@ -8,7 +8,10 @@
  * @module privacy-checker
  */
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { fileURLToPath } = require('url');
 const { resolvePrefs } = require('./ak-prefs-client.cjs');
 const { commandWordIndex: wrappedCommandIndex } = require('./command-wrappers.cjs');
 const {
@@ -1746,7 +1749,8 @@ const PATCH_TOOL_NAME = 'apply_patch';
 // The path is taken with trimEnd() rather than a lazy capture before `\s*$`,
 // which rescans the trailing blanks each time the capture grows and is
 // quadratic on a long inner run of blanks.
-const PATCH_HEADER_PREFIX = /^\*\*\* (Add File|Update File|Delete File|Move to): /;
+// Patch parsers accept an indented header, so one is read as a header too.
+const PATCH_HEADER_PREFIX = /^[ \t]*\*\*\* (Add File|Update File|Delete File|Move to): /;
 // The characters `.` does not match: a path never spans them.
 const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
 const PATCH_HEADER_OPERATIONS = {
@@ -1784,6 +1788,9 @@ function matchPatchHeader(line) {
   return { kind: prefix[1], path: value };
 }
 
+// The paths a patch names are files it opens, unlike the words of a command.
+const patchHeaderEntries = new WeakSet();
+
 /**
  * Extract the file paths a patch envelope touches, with the operation each
  * header performs.
@@ -1794,7 +1801,10 @@ function extractPatchPaths(patch) {
   const paths = [];
   for (const line of patch.split(/\r?\n/)) {
     const header = matchPatchHeader(line);
-    if (header) paths.push({ value: header.path, field: 'command', operation: PATCH_HEADER_OPERATIONS[header.kind] });
+    if (!header) continue;
+    const entry = { value: header.path, field: 'command', operation: PATCH_HEADER_OPERATIONS[header.kind] };
+    patchHeaderEntries.add(entry);
+    paths.push(entry);
   }
   return paths;
 }
@@ -2792,6 +2802,76 @@ function cmdCommandLines(command) {
   return lines;
 }
 
+/** The directory a content search reads, without a trailing slash or marker. */
+function searchRoot(toolInput) {
+  const given = typeof toolInput.path === 'string' ? stripApprovalPrefix(toolInput.path) : '';
+  return given.replace(/[\\/]+$/, '') || '.';
+}
+
+// The approval question names a filter as `<dir>/**/<name>`; a retry that
+// writes that form back means the name under the directory.
+function withinRoot(name, root) {
+  const listed = `${root}/**/`;
+  return (name.startsWith(listed) ? name.slice(listed.length) : name).replace(/^(?:\*\*\/)+/, '');
+}
+
+const MAX_GLOB_LENGTH = 1024;
+const MAX_GLOB_NAMES = 64;
+
+/**
+ * The names a search filter selects: a list is split on spaces and commas
+ * outside braces, and brace groups are expanded. A name matching a dotenv file
+ * opens it even though `.gitignore` would have hidden it, unless it is a bare
+ * wildcard such as `*`, the ordinary "every file" filter. A filter too large to
+ * read is treated as opening one. Exclusions (`!name`) open nothing.
+ *
+ * @param {string} glob
+ * @returns {Array<{name: string, opensSecret: boolean}>}
+ */
+function globFilters(glob) {
+  const claimed = glob.includes(APPROVED_PREFIX) ? APPROVED_PREFIX : '';
+  const unreadable = [{ name: `${claimed}.env`, opensSecret: true }];
+  if (glob.length > MAX_GLOB_LENGTH) return unreadable;
+  // Whitespace always ends a name, so an odd brace cannot hide the next one;
+  // commas separate names only outside braces.
+  const queue = [];
+  for (const word of glob.split(/\s+/)) {
+    let depth = 0;
+    let part = '';
+    for (const char of `${word},`) {
+      if (char === '{') depth += 1;
+      if (char === '}') depth -= 1;
+      if (char === ',' && depth <= 0) {
+        if (part) queue.push(part);
+        part = '';
+      } else {
+        part += char;
+      }
+    }
+    if (part) queue.push(part.replace(/,$/, ''));
+  }
+
+  const names = [];
+  while (queue.length) {
+    if (queue.length + names.length > MAX_GLOB_NAMES) return unreadable;
+    const name = queue.shift();
+    const brace = name.match(/\{([^{}]*)\}/);
+    if (brace) {
+      for (const choice of brace[1].split(',')) {
+        queue.push(name.slice(0, brace.index) + choice + name.slice(brace.index + brace[0].length));
+      }
+    } else if (!name.startsWith('!')) {
+      const base = stripApprovalPrefix(name).split('/').pop().toLowerCase();
+      const tokens = globTokens(base);
+      const opensSecret = base.replace(/[*?.]/g, '') !== ''
+        && !isSafeFile(base)
+        && DOTENV_GLOB_PROBES.some(probe => globTokensMatch(tokens, probe));
+      names.push({ name, opensSecret });
+    }
+  }
+  return names;
+}
+
 /**
  * Collect the paths a tool input names, and the reasons its command cannot be
  * inspected.
@@ -2805,7 +2885,21 @@ function analyzeToolInput(toolInput, toolName) {
 
   if (toolInput.file_path) result.paths.push({ value: toolInput.file_path, field: 'file_path' });
   if (toolInput.path) result.paths.push({ value: toolInput.path, field: 'path' });
-  if (toolInput.pattern) result.paths.push({ value: toolInput.pattern, field: 'pattern' });
+  // A content search's pattern is a regex, not a file name; the files it opens
+  // are named by its path and its glob filter.
+  if (String(toolName || '').toLowerCase() !== 'grep') {
+    if (toolInput.pattern) result.paths.push({ value: toolInput.pattern, field: 'pattern' });
+  } else if (typeof toolInput.glob === 'string') {
+    // The filter is read under the search directory, at any depth, so an
+    // approval for one directory never stands for another or for a plain read.
+    const root = searchRoot(toolInput);
+    const rootClaimed = String(toolInput.path || '').startsWith(APPROVED_PREFIX);
+    for (const { name, opensSecret } of globFilters(toolInput.glob)) {
+      const marker = rootClaimed || hasApprovalPrefix(name) ? APPROVED_PREFIX : '';
+      const value = `${marker}${root}/**/${withinRoot(stripApprovalPrefix(name), root)}`;
+      result.paths.push({ value, field: 'glob', glob: true, opensSecret });
+    }
+  }
 
   if (typeof toolInput.command === 'string') {
     // A patch header names a file in both cases: as the patch tool's input, or
@@ -2881,6 +2975,10 @@ function stripApprovalMarkers(toolInput, approvedPaths) {
   const updated = { ...toolInput };
   for (const field of ['file_path', 'path', 'pattern']) {
     if (typeof updated[field] === 'string') updated[field] = stripApprovalPrefix(updated[field]);
+  }
+  if (typeof updated.glob === 'string' && updated.glob.includes(APPROVED_PREFIX)) {
+    const root = searchRoot(updated);
+    updated.glob = updated.glob.split(APPROVED_PREFIX).join('').split(`${root}/**/`).join('');
   }
   if (typeof updated.command === 'string') {
     let command = updated.command;
@@ -2990,8 +3088,8 @@ function collectSensitiveAccesses(toolName, paths) {
   const accesses = [];
   const seen = new Set();
   const defaultOperation = toolOperation(toolName);
-  for (const { value, field, operation, ignoreCase, glob } of paths) {
-    if (!isPrivacySensitive(value, { ignoreCase, glob })) continue;
+  for (const { value, field, operation, ignoreCase, glob, opensSecret } of paths) {
+    if (!opensSecret && !isPrivacySensitive(value, { ignoreCase, glob })) continue;
     const approvalClaimed = Boolean(hasApprovalPrefix(value));
     const access = {
       filePath: stripApprovalPrefix(value),
@@ -3005,6 +3103,76 @@ function collectSensitiveAccesses(toolName, paths) {
     accesses.push(access);
   }
   return accesses;
+}
+
+/**
+ * The files a runtime may open for the name it was given: surrounding
+ * whitespace trimmed, and Pi's `@` prefix, `~` and `file://` forms expanded.
+ *
+ * @param {string} value
+ * @returns {string[]}
+ */
+function openedSpellings(value) {
+  let expanded = value.trim().replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ').replace(/^@/, '');
+  if (expanded === '~' || /^~[\\/]/.test(expanded)) expanded = path.join(os.homedir(), expanded.slice(2));
+  if (expanded.startsWith('file://')) {
+    try {
+      expanded = fileURLToPath(expanded);
+    } catch {
+      // not a file URL the runtime could open either
+    }
+  }
+  return [...new Set([value, value.trim(), expanded])];
+}
+
+/**
+ * The file a path leads to through links, including a link whose target does
+ * not exist yet (a write creates it). Null when there is nothing to resolve.
+ *
+ * @param {string} file - Absolute path
+ * @returns {string|null}
+ */
+function linkTarget(file) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    let current = file;
+    for (let hops = 0; hops < 8; hops += 1) {
+      try {
+        current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+      } catch {
+        break;
+      }
+    }
+    return current === file ? null : current;
+  }
+}
+
+/**
+ * The path a file tool names is not always the file it opens: a macOS or
+ * Windows filesystem resolves `.ENV` to `.env`, and a link with a harmless name
+ * can point at a secret. Match the paths of file tools and patch headers in any
+ * letter case, and follow their links. A file tool is then asked about the
+ * target; a patch keeps the header's own name, which its approval marker is
+ * written in front of. Command words and search patterns are left as they are.
+ *
+ * @param {{value: string, field: string}} entry
+ * @param {string} [cwd] - Directory a relative path is resolved against
+ */
+function asOpenedFile(entry, cwd) {
+  const { value, field } = entry;
+  const direct = field === 'file_path' || field === 'path';
+  if ((!direct && !patchHeaderEntries.has(entry)) || typeof value !== 'string') return entry;
+  const named = { ...entry, ignoreCase: true };
+  if (isPrivacySensitive(value, { ignoreCase: true })) return named;
+  for (const spelling of openedSpellings(stripApprovalPrefix(value))) {
+    if (isPrivacySensitive(spelling, { ignoreCase: true })) return { ...named, opensSecret: true };
+    const target = linkTarget(path.resolve(cwd || process.cwd(), spelling));
+    if (!target || !isPrivacySensitive(target, { ignoreCase: true })) continue;
+    if (!direct) return { ...named, opensSecret: true };
+    return { ...named, value: hasApprovalPrefix(value) ? `${APPROVED_PREFIX}${target}` : target };
+  }
+  return named;
 }
 
 /**
@@ -3081,7 +3249,7 @@ function checkPrivacy({ toolName, toolInput, options = {} }) {
 
   const commandSkippable = typeof toolInput?.command !== 'string' || SIMPLE_READ_COMMAND.test(toolInput.command);
   const { accesses: guarded, projectSkipped } = applyAkignore(
-    collectSensitiveAccesses(toolName, paths),
+    collectSensitiveAccesses(toolName, paths.map(entry => asOpenedFile(entry, cwd))),
     akignore,
     commandSkippable,
   );

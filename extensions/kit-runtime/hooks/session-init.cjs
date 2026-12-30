@@ -30,6 +30,7 @@ try {
   const { loadProjectCheckpoint, refreshStatuslineSnapshot } = require('./lib/session-state-manager.cjs');
   const { createEmptyActivitySnapshot } = require('./lib/statusline-session-cache.cjs');
   const { renderSessionState, safeDisplayValue } = require('./lib/session-state-renderer.cjs');
+  const { captureBaseline, currentPlanPointer, renderResumeNotice } = require('./lib/plan-progress-snapshot.cjs');
 
   // Early exit if hook disabled in config
   if (!isHookEnabled('session-init')) {
@@ -152,6 +153,12 @@ async function main() {
       framework: detectFramework(config.project?.framework, baseDir)
     };
 
+    const planProgressEnabled = sessionStateEnabled && config.hooks?.['plan-progress'] !== false;
+    // What the tree looked like before this session did anything.
+    const progressBaseline = planProgressEnabled && sessionContext && !existingSession?.progressBaseline
+      ? captureBaseline(sessionContext.canonicalProjectRoot)
+      : null;
+
     // Resolve plan - now returns { path, resolvedBy }
     let resolved = resolvePlanPath(sessionContext, config);
 
@@ -162,7 +169,8 @@ async function main() {
         suggestedPlan: resolved.resolvedBy === 'branch' ? resolved.path : null,
         timestamp: Date.now(),
         source,
-        statusline: prev.statusline || createEmptyActivitySnapshot()
+        statusline: prev.statusline || createEmptyActivitySnapshot(),
+        ...(progressBaseline ? { progressBaseline } : {})
       }));
       resolved = resolvePlanPath(sessionContext, config);
     }
@@ -220,6 +228,15 @@ async function main() {
           ? 'Context was compacted. Re-read the active plan and todo list before continuing.'
           : 'Review the previous-session status data, then continue or start fresh.');
       }
+    }
+
+    // Where the active plan stands, so this session continues it.
+    if (planProgressEnabled && sessionContext) {
+      const planDir = readSessionState(sessionContext)?.activePlan ||
+        currentPlanPointer(sessionContext) ||
+        loadProjectCheckpoint(sessionContext)?.activePlan;
+      const notice = renderResumeNotice(sessionContext, planDir);
+      if (notice) console.log(`\n${notice}\n`);
     }
 
     // Show the git root when running from a supported subdirectory.

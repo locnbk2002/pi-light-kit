@@ -7,17 +7,23 @@ try {
   const fs = require('fs');
   const {
     createSessionStateContext,
-    isHookEnabled
+    isHookEnabled,
+    readSessionState
   } = require('./lib/kit-config-utils.cjs');
   const {
     persistProjectCheckpoint,
     refreshStatuslineSnapshot
   } = require('./lib/session-state-manager.cjs');
   const { takePlanReminder } = require('./lib/plan-reminder-delivery.cjs');
+  const { recordTaskEvent, writeProgressSnapshot } = require('./lib/plan-progress-snapshot.cjs');
 
   if (!isHookEnabled('session-state')) process.exit(0);
 
   const TRACKED_POST_TOOL_EVENTS = new Set(['Agent', 'Task', 'TaskCreate', 'TaskUpdate', 'TodoWrite']);
+
+  // An interrupt or a killed process gets no Stop, so a change of task status is
+  // the one mid-turn moment that writes the plan.
+  const PROGRESS_POST_TOOL_EVENTS = new Set(['TaskUpdate', 'TodoWrite']);
 
   async function main() {
     const stdin = fs.readFileSync(0, 'utf8').trim();
@@ -30,12 +36,25 @@ try {
     });
     if (!context) process.exit(0);
 
+    // Keeps the progress section of the active plan current, so a run that is
+    // interrupted later can be resumed from the file.
+    const recordPlanProgress = () => {
+      if (!isHookEnabled('plan-progress')) return;
+      writeProgressSnapshot(context, readSessionState(context) || {}, { event: eventType });
+    };
+
     if (eventType === 'PostToolUse' && TRACKED_POST_TOOL_EVENTS.has(data.tool_name || '')) {
       await refreshStatuslineSnapshot(context, data);
+      if (isHookEnabled('plan-progress')) recordTaskEvent(context, data);
+      if (PROGRESS_POST_TOOL_EVENTS.has(data.tool_name)) recordPlanProgress();
     } else if (eventType === 'SubagentStop') {
       await refreshStatuslineSnapshot(context, data);
+    } else if (eventType === 'SessionEnd') {
+      await refreshStatuslineSnapshot(context, data);
+      recordPlanProgress();
     } else if (eventType === 'Stop') {
       await persistProjectCheckpoint(context, data);
+      recordPlanProgress();
       const planReminder = takePlanReminder(context);
       if (planReminder) process.stdout.write(JSON.stringify({ continue: true, systemMessage: planReminder }));
     }
