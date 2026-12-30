@@ -30,7 +30,7 @@ import {
 } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import type { CoveredCall } from '../approvals/contract.ts';
-import type { Approvals, HookAnswer, Question } from './approvals.ts';
+import type { Approvals, HookAnswer, Lasting, Question } from './approvals.ts';
 import { within } from './deadline.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
@@ -39,11 +39,11 @@ import { type Installation, onThisMachine } from './installation.ts';
 import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
 import { fullPath, openedPath } from './opened-path.ts';
 import { codeToRun, type ReadPluginList } from './plugin-code.ts';
-import { contentOf, isWithin, type Places, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
+import { contentOf, isWithin, type Places, placeSeen, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
 import { checkRules } from './rules/check.ts';
 import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
-import { sessionCover } from './session-cover.ts';
+import { mayCover, sessionCover } from './session-cover.ts';
 import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
 
 export type GateOptions = {
@@ -91,7 +91,7 @@ type Permit = {
   /** Where the conversation worked when it was checked, whatever the tool is. */
   readonly location: Location | undefined;
   /** For a call that runs because of a yes for the whole session: what that yes has to cover. */
-  readonly session?: { readonly call: CoveredCall; readonly given: 'now' | 'earlier' };
+  readonly session?: Lasting & { readonly call: CoveredCall };
   /** Plugin folders for which one yes holds until the session ends, once the call runs. */
   readonly folders?: readonly string[];
   /** For a guarded tool. */
@@ -99,19 +99,23 @@ type Permit = {
     readonly env: ExecutionEnv;
     /** Where the path of a file tool leads, links followed; `undefined` for `bash`. */
     readonly target: string | undefined;
+    /** Where the folder of a `bash` leads, links followed; `undefined` for the others, whose `target` says it all. */
+    readonly folder: string | undefined;
+    /** What the kit protects, from Pi Roam's server. */
+    readonly protects: (context: Context) => Promise<Places>;
   };
 };
 
 /** A call from its check until its result, with the remarks its result will carry. */
 export type OpenCall = {
   permit?: Permit;
-  /** Whether a person allowed it: this call alone, or for the whole session, with its own question now or earlier. */
-  approved?: 'once' | 'now' | 'earlier';
+  /** Whether a person allowed it: this call alone, or by a yes for the whole session. */
+  approved?: 'once' | Lasting;
   readonly remarks: Set<string>;
 };
 
 /** What a question says about a call, besides the call itself. */
-type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'code' | 'cover'>;
+type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'folder' | 'code' | 'cover'>;
 
 /** What the check of a guarded call found: it may not run, or it may, once a person allowed it if there are `reasons`. */
 type Checked =
@@ -181,7 +185,8 @@ export function gateExtension(options: GateOptions): Extension {
       // Only a whole decision that this gate knows lets a call run or wait.
       if (answer !== 'run') return answer ?? no('the answer was not understood');
       const { session: lasting } = fieldsOf(decision);
-      open.approved = lasting === 'now' || lasting === 'earlier' ? lasting : 'once';
+      if (lasting !== undefined && (!isLasting(lasting) || about.cover === undefined)) return no('the answer was not understood');
+      open.approved = lasting ?? 'once';
       return undefined;
     } catch (error) {
       context.abortSignal?.throwIfAborted();
@@ -243,7 +248,9 @@ export function gateExtension(options: GateOptions): Extension {
         if (outcome.verdict === 'block') return { block: withRemarks(outcome) };
         const args = frozenCopy(outcome.arguments ?? given);
         const target = await targetOf(tool, args, env, limited);
-        const placesNow = () => placesOf(at, limited);
+        const folder = await folderOf(tool, env, limited);
+        const protects = (soon: Context) => placesOf(at, soon);
+        const placesNow = () => protects(limited);
         const { findings, content } = await settingsFindings(tool, args, target, env, placesNow, limited);
         const path = tool === 'bash' ? undefined : await fullPath(env, String(args.path), limited);
         const pluginsIn = pluginFolders({ home: at.home, pi: piFolders });
@@ -261,9 +268,9 @@ export function gateExtension(options: GateOptions): Extension {
         // Only a question of the rules alone, without any risk: what the guards or Pi Roam's settings ask is asked each time.
         const ordinary = ruled.verdict === 'ask' && ruled.risks.length === 0 && outcome.verdict === 'allow' && findings.length === 0 && basis === undefined;
         const cover = !ordinary || ruled.kinds === undefined ? undefined
-          : await sessionCover({ tool, arguments: args, cwd: env.cwd, location, target, kinds: ruled.kinds }, placesNow, limited);
+          : await sessionCover({ tool, arguments: args, folder: folder ?? env.cwd, location, target, kinds: ruled.kinds }, placesNow, limited);
         return {
-          permit: { arguments: args, location, folders: asks.flatMap(({ folder }) => folder ?? []), place: { env, target }, ...(basis === undefined ? {} : { basis }) },
+          permit: { arguments: args, location, folders: asks.flatMap(({ folder }) => folder ?? []), place: { env, target, folder, protects }, ...(basis === undefined ? {} : { basis }) },
           changed: !isDeepStrictEqual(args, called),
           about: {
             // The privacy guard's own question names the file already.
@@ -276,6 +283,7 @@ export function gateExtension(options: GateOptions): Extension {
             ])],
             ...(path === undefined ? {} : { path }),
             ...(target === undefined ? {} : { target }),
+            ...(folder === undefined ? {} : { folder }),
             ...(cover === undefined ? {} : { cover }),
           },
           remarks: outcome.warnings,
@@ -297,7 +305,7 @@ export function gateExtension(options: GateOptions): Extension {
     }
     remark(open, remarks);
     const given = open.approved;
-    open.permit = about.cover !== undefined && (given === 'now' || given === 'earlier') ? { ...permit, session: { call: about.cover.call, given } } : permit;
+    open.permit = about.cover !== undefined && typeof given === 'object' ? { ...permit, session: { ...given, call: about.cover.call } } : permit;
     return changed ? { arguments: plain(permit.arguments) } : undefined;
   };
 
@@ -422,29 +430,36 @@ export function gateExtension(options: GateOptions): Extension {
           const { arguments: checked, location, folders = [], place, basis, session: lasting } = permit;
           const changed = () => no(`${basis?.name} changed after the question. Make the call again, which asks a new one.`);
           // First what may take long, together, so that neither is older than the other when the call starts.
-          const [refused, basisNow, covered] = await Promise.all([
+          const [refused, basisNow, places] = await Promise.all([
             refusalNow(limits.runMs, context),
             basis === undefined ? undefined : within(limits.runMs, context, basis.now, `${name} did not run: the last look at ${basis.name}`),
-            lasting === undefined ? undefined
-              : within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, limited), `${name} did not run: the last look at what is allowed in this session`),
+            lasting === undefined || place === undefined ? undefined : within(limits.runMs, context, place.protects, `${name} did not run: the last look at protected folders`),
           ]);
           if (refused !== undefined) throw new Error(refusedNow(name, refused));
           if (basis !== undefined && basisNow !== basis.digest) throw changed();
+          // Then, as the last of the server's answers, whether the very yes that lets this call run was taken back.
+          const covered = lasting === undefined ? undefined
+            : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
           if (lasting !== undefined && covered === undefined) {
             throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
           }
+          // Last what only this machine says: the folder and the file.
           await within(limits.runMs, context, async (limited) => {
             const now = await locationOf(api.conversationId, limited);
             if (now?.machine !== location?.machine || now?.folder !== location?.folder || (place !== undefined && api.env === undefined)) {
               throw no('this session moved to another folder or machine while the call was checked. Make it again.');
             }
             if (place !== undefined && isGuarded(name)) {
-              const { env, target } = place;
+              const { env, target, folder } = place;
+              if (covered?.folder !== undefined && (target === undefined || places === undefined || !(await mayCover(covered.folder, target, places, limited)))) {
+                throw no('its folder may not be allowed for a whole session any more. Make the call again, which asks a new question.');
+              }
               // The digest of a guarded call is that of the file it changes.
               if (basis !== undefined && target !== undefined && digestOf(await contentOf(target)) !== basis.digest) throw changed();
               if ((await asOpened(name, checked, env, limited)) !== checked || (await targetOf(name, checked, env, limited)) !== target) {
                 throw no('its path names another file than when it was checked. Make it again.');
               }
+              if ((await folderOf(name, env, limited)) !== folder) throw no('the folder it works in leads elsewhere than when it was checked. Make it again.');
             }
           }, `${name} did not run: the last look at its place`);
           // A person's Stop counts until the very start.
@@ -506,6 +521,9 @@ async function settingsFindings(
 const targetOf = async (tool: GuardedTool, args: JsonObject, env: ExecutionEnv, context: Context) =>
   tool === 'bash' ? undefined : realPlace(await fullPath(env, String(args.path), context), context);
 
+/** Where the folder of a command leads, links followed; `undefined` for the other tools. */
+const folderOf = async (tool: GuardedTool, env: ExecutionEnv, context: Context) => (tool === 'bash' ? placeSeen(env.cwd, context) : undefined);
+
 /** What `decision` answers Pi Roam, or `undefined` when it is not a whole one. */
 function understood(decision: unknown): 'run' | { readonly block: string } | { readonly sleep: GateSleep } | undefined {
   const { kind, reason, sleep } = fieldsOf(decision);
@@ -520,6 +538,11 @@ function isSleep(value: unknown): value is GateSleep {
   if (until !== undefined && !(typeof until === 'number' && Number.isFinite(until) && until >= 0)) return false;
   if (signals === undefined) return until !== undefined;
   return Array.isArray(signals) && signals.length > 0 && signals.map(fieldsOf).every(({ signal, key }) => isText(signal) && isText(key));
+}
+
+function isLasting(value: unknown): value is Lasting {
+  const { given, request } = fieldsOf(value);
+  return (given === 'now' || given === 'earlier') && isText(request);
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';

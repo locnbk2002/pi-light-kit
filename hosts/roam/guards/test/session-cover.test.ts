@@ -8,9 +8,9 @@ import type { JsonObject } from '@earendil-works/pi-roam/v1';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { covers } from '../../approvals/contract.ts';
-import type { Places } from '../roam-settings.ts';
+import { type Places, realPlace } from '../roam-settings.ts';
 import { checkRules } from '../rules/check.ts';
-import { sessionCover } from '../session-cover.ts';
+import { mayCover, sessionCover } from '../session-cover.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { context, newFolder } from './world.ts';
 
@@ -26,7 +26,7 @@ const places = async (): Promise<Places> => ({ home, kit: join(home, 'kit'), req
 const at = (folder: string, machine = 'here') => ({ folder, machine }) as unknown as Location;
 const KINDS = ['writes outside the working folder'];
 const coverOf = (tool: GuardedTool, args: JsonObject, target?: string, { cwd = work, machine = 'here', kinds = KINDS } = {}) =>
-  sessionCover({ tool, arguments: args, cwd, location: at(cwd, machine), target, kinds }, places, context);
+  realPlace(cwd, context).then((folder) => sessionCover({ tool, arguments: args, folder, location: at(cwd, machine), target, kinds }, places, context));
 const offeredFor = async (target: string, tool: GuardedTool = 'write') => (await coverOf(tool, { path: target }, target)).offered?.files;
 
 test('a folder that is too much to give at once is not offered', async () => {
@@ -61,6 +61,29 @@ test('files: writing and editing are one group, reading another, and each holds 
   assert.ok(!(await covered('write', { path: '/srv/a/x' }, '/srv/a/x', { machine: 'other' })));
   assert.ok(!(await covered('write', { path: '/srv/a/x' }, '/srv/a/x', { kinds: [...KINDS, 'something new'] })));
   assert.ok(!(await covered('bash', { command: 'touch /srv/a/x' })));
+});
+
+test('a folder counts for a file only while no folder between them, and none of the two, is too much to give', async () => {
+  const folder = join(work, 'given');
+  await mkdir(join(folder, 'a/b'), { recursive: true });
+  const { offered } = await coverOf('write', { path: 'x' }, join(folder, 'x'));
+  const file = join(folder, 'a/b/x');
+  const both = async () => {
+    const counts = await mayCover(folder, file, await places(), context);
+    assert.equal(covers(offered!, (await coverOf('write', { path: 'x' }, file)).call), counts);
+    return counts;
+  };
+  assert.ok(await both());
+  for (const place of ['', 'a', 'a/b']) {
+    const settings = join(folder, place, '.pikitignore');
+    await writeFile(settings, '');
+    assert.equal(await both(), false, place);
+    await rm(settings);
+  }
+  // Above the folder it says nothing about this yes.
+  await writeFile(join(work, '.pikitignore'), '');
+  assert.ok(await both());
+  await rm(join(work, '.pikitignore'));
 });
 
 test('a command: its text, options, folder and machine, and where a link to the folder leads', async () => {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from '@earendil-works/pi-roam/v1';
+import { BACKGROUND_CONTEXT, type Context, type RequestId, withAbortSignal } from '@earendil-works/pi-roam/v1';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import { createCodingTools, type ExecutionEnv, type Extension, NodeExecutionEnv, type TaskId, type ToolHookCall } from '@earendil-works/pi-roam/v1/worker';
 import type { Approvals as AllApprovals, Decision, Question } from '../approvals.ts';
@@ -40,7 +40,7 @@ type Approvals = AllApprovals['decide'];
 const NO_PLUGINS: PluginList = { plugins: [], base: [], own: '/nowhere', since: 0, sources: [], roots: [], owed: [], asked: null };
 
 /** A gate whose guards allow everything at once, with what the test changes. */
-function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly approvals?: Approvals } = {}) {
+function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly approvals?: Approvals; readonly covered?: AllApprovals['covered'] } = {}) {
   const calls = new Map<TaskId, OpenCall>();
   const env = new NodeExecutionEnv({ cwd: folder });
   const asked: Question[] = [];
@@ -53,7 +53,7 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
     asked.push(question);
     return { kind: 'block', reason: 'nobody is there' };
   };
-  const { startProcess = allows, approvals = refuses, ...rest } = changes;
+  const { startProcess = allows, approvals = refuses, covered = async () => undefined, ...rest } = changes;
   const extension: Extension = gateExtension({
     name: 'test.gate',
     session: 'session',
@@ -69,7 +69,7 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
     plugins: async () => NO_PLUGINS,
     serverStart: async () => 1,
     refusal: async () => undefined,
-    approvals: { decide: approvals, covered: async () => undefined, unasked: async () => undefined, ended: async () => {} },
+    approvals: { decide: approvals, covered, unasked: async () => undefined, ended: async () => {} },
     logEarlier: async () => {},
     calls,
     ...rest,
@@ -555,6 +555,52 @@ test('a pi.json does not change once a source from it waits to be installed, als
     assert.equal(late.ran, undefined, tool);
     assert.match(late.error!, /Make the call again/);
     assert.match((await run(tool, args)).answer!.block!, /try again to install @acme\/a/);
+  }
+});
+
+test('a yes for the session: right before the run its own request is asked for, after all other questions and before the folder', async () => {
+  const [real, other, link] = [join(folder, 'real'), join(folder, 'other'), join(folder, 'linked')];
+  await Promise.all([mkdir(real), mkdir(other)]);
+  await symlink(real, link);
+  const env = new NodeExecutionEnv({ cwd: link });
+  const seen: string[] = [];
+  const request = 'request-1' as RequestId;
+  let still = true;
+  let turns = false;
+  const { run } = gate({
+    harness: () => ({ location: async () => { seen.push('place'); return { machine: HERE, folder: link } as unknown as Location; }, env: async () => env }),
+    refusal: async () => { seen.push('refusal'); return undefined; },
+    plugins: async () => { seen.push('plugins'); return NO_PLUGINS; },
+    approvals: async () => ({ kind: 'run', session: { given: 'now', request } }),
+    covered: async (_call, asked) => {
+      seen.push(`covered ${asked}`);
+      if (turns) {
+        await rm(link);
+        await symlink(other, link);
+      }
+      return still ? { request, by: 'x', at: 1 } : undefined;
+    },
+  });
+  const command = { command: 'env A=1 touch x' };
+  const late = { later: () => { seen.length = 0; } };
+  assert.deepEqual((await run('bash', command, late)).ran, command);
+  assert.deepEqual(seen, ['refusal', 'plugins', 'covered request-1', 'place']);
+  still = false;
+  const ended = await run('bash', command, late);
+  assert.equal(ended.ran, undefined);
+  assert.match(ended.error!, /what a person allowed in this session has ended/);
+  [still, turns] = [true, true];
+  const turned = await run('bash', command, late);
+  assert.equal(turned.ran, undefined);
+  assert.match(turned.error!, /the folder it works in leads elsewhere/);
+});
+
+test('a yes for the session that names no request, or that the call could not get, runs nothing', async () => {
+  const request = 'request-1' as RequestId;
+  for (const [session, command] of [['now', 'env A=1 touch x'], [{ given: 'now' }, 'env A=1 touch x'], [{ given: 'once', request }, 'env A=1 touch x'], [{ given: 'now', request }, ': pi-roam']] as const) {
+    const { answer, ran } = await gate({ approvals: async () => ({ kind: 'run', session }) as unknown as Decision }).run('bash', { command });
+    assert.match(answer!.block!, /the answer was not understood/, JSON.stringify(session));
+    assert.equal(ran, undefined);
   }
 });
 

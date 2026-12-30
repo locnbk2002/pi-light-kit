@@ -93,17 +93,22 @@ The card says what it covers before anybody presses it:
 - A command: exactly the same text and options, in the same folder on the same machine.
 - `write` and `edit`: every file in the folder the file really is in, and below it, on the same machine. Links are
   followed at every call. It is not offered for `/`, the home folder and those above it, folders of the system, of Pi or
-  of Pi Roam, and folders with secrets or with settings of the guards.
+  of Pi Roam, and folders with secrets or with settings of the guards. The same is looked at for every later file, in its
+  own folder and in each one up to the allowed one: while one of them holds such a file, the call asks again.
 
 It holds for the session's subagents too, and for no other session. Every check still runs on every call. A reason of a
 kind that was not in the question asks again, and so does another place outside the working folder that a command would
-write to; a risk asks the owner; what never runs is refused. Whether it still holds is looked up once more directly before the
-call runs. A call that runs this way says so in one line of its result and of the guards' log
+write to; a risk asks the owner; what never runs is refused. A call runs only by the one answer that allowed it: when that
+is taken back, another that says the same does not save it. This is the last thing the server is asked before the call
+runs; after it only the folder and the file are looked at. A command does not run either when its folder leads elsewhere
+by then, also after "Allow once". A call that runs this way says so in one line of its result and of the guards' log
 (`~/.pi/agent/pi-light-kit/logs/hook-log.jsonl`).
 
 The answered card then says "Allowed in this session" and has "Take back". The whole list is a view of the session: "+"
 beside its tabs, then "Allowed in this session". Everybody in the session can see it; its Editors and above can take back
-each entry, also what others allowed. That counts for the very next call, and for one that is just about to run.
+each entry, also what others allowed. That counts for the very next call, and for one that is just about to run. A session
+holds at most 100 of them; after that the card offers only "Allow once", until one is taken back. The list looks again
+when it opens, when you come back to the page and when an entry ends.
 
 It ends by itself, for good, when the person who gave it may no longer answer such questions there, when the session is
 archived or removed, when every call is refused (`waiting-calls.mjs refuse`), and when the kit was off during a plugin

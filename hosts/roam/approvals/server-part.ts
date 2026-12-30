@@ -14,10 +14,10 @@ import {
 import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveRequestTypes, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
 import { kitPlugin } from '../../../plugin.ts';
-import { type Answer, Answers, approvalRequests, EditorApproval, OwnerApproval, QUESTIONS, type ShownCall, Verdict } from './contract.ts';
+import { ALLOWED_MAX, type Answer, Answers, approvalRequests, EditorApproval, OwnerApproval, QUESTIONS, type ShownCall, Verdict } from './contract.ts';
 import { cardDigest } from './digest.ts';
 import { lastArchive } from './pi-roam-store.ts';
-import { serveAllowances } from './session-allowances.ts';
+import { coverOf, serveAllowances } from './session-allowances.ts';
 import { QuestionStore, serveQuestions } from './store.ts';
 import { serveLiveSessions, WAITING_COMMAND, waitingCommand } from './waiting-command.ts';
 
@@ -39,7 +39,7 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
     const questions = own.get(QuestionStore, {});
     const things = own.get(Things, {});
     const runtime = own.registry(ServerRuntime);
-    const { holding, covering } = allowances({ questions, runtime });
+    const { give, covering } = allowances({ questions, runtime });
     return {
       owner: async (_args, ctx) => ({ person: await things.owner({}, ctx) }),
       record: async ({ request, shown, ...about }, ctx) => {
@@ -54,7 +54,7 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         await questions.add({ request, session, type, ...about, ...(cover === undefined ? {} : { cover }) }, ctx);
         return null;
       },
-      answer: async ({ request, ...about }, ctx) => {
+      answer: async ({ request, mayLast: stillOffered, ...about }, ctx) => {
         const known = await questions.get({ request }, ctx);
         const same = (['conversation', 'call', 'task', 'action', 'card'] as const).every((name) => known?.[name] === about[name]);
         if (known === null || known.session !== session || !same) {
@@ -71,14 +71,22 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
         const said = answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
         if (said.kind !== 'allowed' || !said.session) return said;
+        if (stillOffered !== true) {
+          await questions.endAllowance({ request, session }, ctx);
+          return { kind: 'void', why: 'its folder may not be allowed for a whole session any more' };
+        }
         const { by: { person, name = '' }, at } = said;
-        await questions.give({ request, person, by: name, at }, ctx);
+        const now = await give({ session, request, person, by: name, at }, ctx);
+        if (now === 'given') return said;
         // Taken back before this call ran, it does not cover this call either.
-        return (await holding(session, ctx)).some((one) => one.request === request) ? said : { kind: 'void', why: 'what was allowed in this session has ended' };
+        return { kind: 'void', why: now === 'ended' ? 'what was allowed in this session has ended'
+          : `${ALLOWED_MAX} things are allowed in this session already, and there can be no more; a person can take some of them back, or allow this call once` };
       },
-      covered: async (call, ctx) => {
-        const found = await covering(session, call, ctx);
-        return found === undefined ? null : { by: found.by, at: found.at };
+      covered: async ({ call, request }, ctx) => {
+        const found = await covering(session, call, request, ctx);
+        if (found === undefined) return null;
+        const { files } = coverOf(found.cover);
+        return { request: found.request, by: found.by, at: found.at, ...(files === undefined ? {} : { folder: files.folder }) };
       },
       ended: async ({ request }, ctx) => {
         await questions.ended({ request, session }, ctx);

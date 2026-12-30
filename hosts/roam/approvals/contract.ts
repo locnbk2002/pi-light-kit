@@ -20,6 +20,8 @@ export const TEXT_MAX = 20_000;
 export const REASON_MAX = 1_000;
 export const REASONS_MAX = 20;
 export const PLUGINS_MAX = 100;
+/** How much may be allowed in one session at the same time: so many the list, the card and every check can see whole. */
+export const ALLOWED_MAX = 100;
 
 const Covering = {
   key: str({ min: 1, max: 100 }),
@@ -39,13 +41,17 @@ export const Cover = obj({
 });
 export type Cover = Static<typeof Cover>;
 
-/** A call that asks an ordinary question, for the comparison with that; `file`: where the path of a file tool leads. */
-export const CoveredCall = obj({ ...Covering, file: opt(str({ max: TEXT_MAX })) });
+/**
+ * A call that asks an ordinary question, for the comparison with that; `file`: where the path of a file tool leads, and
+ * `top`: the highest folder above it that may be allowed now. Without a `top` nothing covers the file.
+ */
+export const CoveredCall = obj({ ...Covering, file: opt(str({ max: TEXT_MAX })), top: opt(str({ max: TEXT_MAX })) });
 export type CoveredCall = Static<typeof CoveredCall>;
 
 export const covers = ({ key, kinds, files }: Cover, call: CoveredCall): boolean =>
   key === call.key && call.kinds.length > 0 && call.kinds.every((kind) => kinds.includes(kind))
-  && (files === undefined ? call.file === undefined : call.file?.startsWith(`${files.folder}/`) === true);
+  && (files === undefined ? call.file === undefined
+    : call.file?.startsWith(`${files.folder}/`) === true && call.top !== undefined && `${files.folder}/`.startsWith(`${call.top}/`));
 
 /**
  * The whole call as a person reads it. Its texts come from the agent: they are shown as text, never as markup, and with
@@ -197,13 +203,19 @@ export const Answers = kitPlugin.remote('answers', {
       /** The card itself, when it offers to allow something for the whole session. */
       shown: opt(ShownCall),
     })),
-    /** Refused once the call ended, and while every call is refused. */
-    answer: method(obj(CallIds), Answer),
     /**
-     * Who allowed what covers this call for the whole session, as it is now; `null` when nobody did. This only reads:
-     * such a yes comes from a person's answer alone.
+     * Refused once the call ended, and while every call is refused. `mayLast`: what the card offered for the whole session
+     * may still be allowed; without it a yes for the session counts for nothing.
      */
-    covered: method(CoveredCall, union([obj({ by: str(), at: EpochMs }), nul()])),
+    answer: method(obj({ ...CallIds, mayLast: opt(bool()) }), Answer),
+    /**
+     * Who allowed what covers this call for the whole session, as it is now, with the request they answered; `null` when
+     * nobody did. With `request` only that very yes counts. This only reads: such a yes comes from a person's answer alone.
+     */
+    covered: method(
+      obj({ call: CoveredCall, request: opt(RequestIdText) }),
+      union([obj({ request: RequestIdText, by: str(), at: EpochMs, folder: opt(str()) }), nul()]),
+    ),
     /** The call ended, or never waited: nothing waits for this request any more. */
     ended: method(obj({ request: RequestIdText })),
     refusing: method(obj({}), Refusing),
@@ -226,7 +238,11 @@ export const SessionAllowances = kitPlugin.remote('session-allowances', {
   hostAddress: () => Server(),
   admission: obj({}),
   state: { allowed: arr(Allowance) },
-  methods: { takeBack: method(obj({ request: RequestIdText })) },
+  methods: {
+    takeBack: method(obj({ request: RequestIdText })),
+    /** Ends what no longer holds: nothing tells the server of an archive. For everybody who sees the list. */
+    look: method(obj({})),
+  },
   ticks: { answer: { gives: ['takeBack'] } },
 });
 

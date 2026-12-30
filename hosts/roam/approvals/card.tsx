@@ -9,9 +9,9 @@ import { type RequestFormProps, useMessages, useTargetNames } from '@earendil-wo
 import type { ThingId } from '@earendil-works/pi-roam/v1';
 import { type ReactNode, useMemo, useState } from 'react';
 import styles from './card.module.css';
-import type { ShownCall, Verdict } from './contract.ts';
+import { ALLOWED_MAX, type ShownCall, type Verdict } from './contract.ts';
 import { messages } from './messages.ts';
-import { TakeBack, useAllowances, useCoverText } from './session-list.tsx';
+import { TakeBack, useAllowances, useCoverText, useOfferText } from './session-list.tsx';
 
 type Props = RequestFormProps<ShownCall, Verdict>;
 
@@ -23,16 +23,19 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
   const { t } = useMessages(messages);
   const { path, target, options, folder, risks, digest, things, plugins, cover } = input;
   const coverText = useCoverText();
+  const offerText = useOfferText();
   const allowances = useAllowances(cover === undefined ? undefined : session);
   // Who may take it back may give it, and nobody else.
-  const forSession = cover !== undefined && allowances.kind === 'ready' && allowances.held.can.answer !== undefined ? cover : undefined;
+  const offered = cover !== undefined && allowances.kind === 'ready' && allowances.held.can.answer !== undefined ? cover : undefined;
+  const full = offered !== undefined && allowances.kind === 'ready' && allowances.held.data.allowed.length >= ALLOWED_MAX;
+  const forSession = full ? undefined : offered;
   const given = allowances.kind === 'ready' ? allowances.held.data.allowed.find((one) => one.request === request) : undefined;
   const long = input.lines > FOLDED_LINES || input.text.length > FOLDED_CHARACTERS;
   const [opened, setOpened] = useState(false);
   const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value]),
     ...things.map(({ name }) => name), ...plugins.flatMap(({ name, where, says }) => [name, where, says])].some((text) => text?.includes('\\u{'));
   return (
-    <Stack align="stretch" gap="small" data-kit-approval="">
+    <Stack align="stretch" gap="small" className={styles.question} data-kit-approval="">
       <dl className={styles.facts}>
         {input.kind === 'tool' && <Fact name={t('tool')}>{input.tool}</Fact>}
         {path !== undefined && <Fact name={t('file')}>{path}</Fact>}
@@ -69,12 +72,19 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
       {canAnswer && (
         <div className={styles.actions}>
           <div className={styles.hints}>
-            <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>
+            {(forSession === undefined || (long && !opened)) && <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>}
+            {full && <Text className={styles.hint} data-kit-full="">{t('sessionFull', ALLOWED_MAX)}</Text>}
             {forSession !== undefined && (
-              <Text className={styles.hint} data-kit-cover="">{`${t('sessionCovers', coverText(forSession))} ${t('sessionLasts')}`}</Text>
+              <div data-kit-cover="">
+                <Text className={styles.hint}>{`${offerText(forSession).offers} ${t('offerEnds')}`}</Text>
+                <details className={styles.more}>
+                  <summary>{t('more')}</summary>
+                  {offerText(forSession).more}
+                </details>
+              </div>
             )}
           </div>
-          <Stack align="center" direction="row" gap="small" wrap="wrap">
+          <div className={styles.buttons}>
             <Button type="button" hierarchy="secondary" disabled={pending} onClick={() => void answer({ allow: false, card: digest })}>
               {t('refuse')}
             </Button>
@@ -89,7 +99,7 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
             <Button type="button" hierarchy="primary" disabled={pending || (long && !opened)} onClick={() => void answer({ allow: true, card: digest })}>
               {t('allow')}
             </Button>
-          </Stack>
+          </div>
         </div>
       )}
     </Stack>

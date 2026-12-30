@@ -6,7 +6,7 @@
 // question without an answer by then is a no. When the signal of an answer got lost, ../approvals/worker-part.ts sends it.
 //
 // A call that needs a person is parked, and a request with the exact call goes to the people who may answer. The call is
-// bound by a digest of everything it would do: tool, final arguments, folder, machine, the file it reaches, reasons and
+// bound by a digest of everything it would do: tool, final arguments, folder and where it leads, machine, the file it reaches, reasons and
 // who may answer. The digest is kept with the call before anybody is asked, so every later pass of the gate compares
 // against what the person read, and a call that was asked about once never runs without its answer. An answer counts only
 // as the server's own record has it, asked for this session, conversation, call, digest and card: the signal that wakes
@@ -47,6 +47,8 @@ export type Question = {
   readonly path?: string;
   /** Where that leads, links followed. */
   readonly target?: string;
+  /** Where the folder of a `bash` leads, links followed. */
+  readonly folder?: string;
   /** Why it needs a person, one reason or more, in words that follow "because". */
   readonly reasons: readonly string[];
   /** The plugin code it would run, one by one, and the reason without it, for a card that lists it. */
@@ -64,24 +66,26 @@ export type Question = {
   readonly cover?: SessionCover | undefined;
 };
 
-/** Who allowed something in this session before, and when. */
-export type Earlier = { readonly by: string; readonly at: number };
+/** What a person allowed in this session: the request they answered, who, when, and for files the folder. */
+export type Allowed = { readonly request: RequestId; readonly by: string; readonly at: number; readonly folder?: string | undefined };
+
+/** The very yes for a whole session that lets a call run: given `now`, with the answer to its own question, or `earlier`. */
+export type Lasting = { readonly given: 'now' | 'earlier'; readonly request: RequestId };
 
 /**
- * `run`: a person allowed exactly this. With `session` it runs only as long as what they allowed for the whole session
- * covers the call: `now` with the answer to its own question, `earlier` before, so that nobody was asked. `sleep`: nobody
+ * `run`: a person allowed exactly this. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
  * answered yet; it needs a time, signals or both. The gate blocks on anything else, also on a `block` without a reason.
  */
 export type Decision =
-  | { readonly kind: 'run'; readonly session?: 'now' | 'earlier' }
+  | { readonly kind: 'run'; readonly session?: Lasting }
   | { readonly kind: 'block'; readonly reason: string }
   | { readonly kind: 'sleep'; readonly sleep: NonNullable<NonNullable<HookAnswer>['sleep']> };
 
 /** Both are called with the hook's own `api` and `context`, for the memos and signals of the call's task. */
 export type Approvals = {
   readonly decide: (question: Question, api: HookApi, context: Context) => Promise<Decision>;
-  /** Who allowed what covers this call in the whole session, if it still does. */
-  readonly covered: (call: CoveredCall, context: Context) => Promise<Earlier | undefined>;
+  /** What covers this call in the whole session, if something still does; with `request` only that very yes counts. */
+  readonly covered: (call: CoveredCall, request: RequestId | undefined, context: Context) => Promise<Allowed | undefined>;
   /** For a call that needs no person now: why it does not run all the same, because one was asked about it before. */
   readonly unasked: (call: ToolHookCall, api: HookApi, context: Context) => Promise<string | undefined>;
   /** After every call, however it ended: a question that nobody needs any more is withdrawn. */
@@ -126,15 +130,16 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     return Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** count);
   };
 
-  const covered: Approvals['covered'] = async (call, context) =>
-    (await chord(async (ctx) => (await ctx.get(Answers, { session })).covered(call, ctx), context)) ?? undefined;
+  const covered: Approvals['covered'] = async (call, request, context) =>
+    (await chord(async (ctx) => (await ctx.get(Answers, { session })).covered({ call, ...(request === undefined ? {} : { request }) }, ctx), context)) ?? undefined;
 
   const decide: Approvals['decide'] = async (question, api, context) => {
     const { call, arguments: args, location, path, target, reasons, risks, code, cover } = question;
     const action = actionOf(question);
     // A call that was asked about waits for its own answer.
     if (cover !== undefined && (await api.memo<string>(ACTION, context)) === undefined) {
-      if ((await covered(cover.call, context)) !== undefined) return { kind: 'run', session: 'earlier' };
+      const earlier = await covered(cover.call, undefined, context);
+      if (earlier !== undefined) return { kind: 'run', session: { given: 'earlier', request: earlier.request } };
     }
     if ((await api.memo<string>(ACTION, action, context)) !== action) {
       return refused(question, CHANGED);
@@ -169,9 +174,11 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
       await chord(async (ctx) => (await ctx.get(Answers, { session })).record({ ...about, title, ...(shown.cover === undefined ? {} : { shown }) }, ctx), context);
       await api.memo(RECORDED, true, context);
     }
+    // A folder that was offered may hold a secret by now.
+    const mayLast = cover?.offered !== undefined;
     let answer: Answer;
     try {
-      answer = await within(LOOKUP_MS, context, (limited) => chord(async (ctx) => (await ctx.get(Answers, { session })).answer(about, ctx), limited), 'looking it up');
+      answer = await within(LOOKUP_MS, context, (limited) => chord(async (ctx) => (await ctx.get(Answers, { session })).answer({ ...about, mayLast }, ctx), limited), 'looking it up');
     } catch (error) {
       context.abortSignal?.throwIfAborted();
       if (isRefusal(error)) throw error;
@@ -188,7 +195,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
         const used = await api.readSignal(RequestSettled, request, context);
         return { kind: 'sleep', sleep: used === undefined ? { signals: [RequestSettled.key(request)], until: deadline } : { until: Math.min(deadline, api.now() + again(api.taskId)) } };
       }
-      case 'allowed': return answer.session ? { kind: 'run', session: 'now' } : { kind: 'run' };
+      case 'allowed': return answer.session ? { kind: 'run', session: { given: 'now', request } } : { kind: 'run' };
       case 'refused': return refused(question, 'A person refused it.');
       case 'expired': return refused(question, 'Nobody answered in time.');
       case 'closed': return refused(question, 'The question was withdrawn before anybody answered.');
@@ -233,9 +240,9 @@ export async function withdraw(session: SessionId, request: RequestId, ctx: Work
 const isRefusal = (error: unknown): boolean => /forbidden|invalid/.test(String((error as { code?: unknown })?.code)) || messageOf(error).startsWith('locbt.kit:');
 
 /** A digest of everything an approval covers. */
-export function actionOf({ call, arguments: args, location, path, target, reasons, risks, basis }: Omit<Question, 'things'>): string {
+export function actionOf({ call, arguments: args, location, path, target, folder, reasons, risks, basis }: Omit<Question, 'things'>): string {
   const place = location === undefined ? null : { folder: location.folder, machine: location.machine };
-  return digestOf({ tool: call.name, arguments: args, place, path: path ?? null, target: target ?? null, reasons, risks, basis: basis ?? null });
+  return digestOf({ tool: call.name, arguments: args, place, path: path ?? null, target: target ?? null, folder: folder ?? null, reasons, risks, basis: basis ?? null });
 }
 
 /** Whether a task's memos say that its call raises, or is about to raise, a request the server has not written down. */

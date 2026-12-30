@@ -38,7 +38,7 @@ export default defineFacet((host) => {
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
       } finally {
-        rmSync(`${control}.holding`);
+        rmSync(`${control}.holding`, { force: true });
       }
     };
     self.contribute(HarnessPlugins, [

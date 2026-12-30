@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
-import { type SessionId, SIGN_IN_STORAGE } from '@earendil-works/pi-roam/v1';
+import { epochNow, type RequestId, type SessionId, SIGN_IN_STORAGE } from '@earendil-works/pi-roam/v1';
 import { SignIns } from '@earendil-works/pi-roam/v1/server/sign-in';
 import { Browser, BROWSER_SKIP, DESKTOP, type PagePerson, PHONE, SHOTS, type Viewport } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, eventually, script, scriptValue, World } from '../../guards/test/world.ts';
+import { ALLOWED_MAX, EditorApproval } from '../contract.ts';
+import { QuestionStore } from '../store.ts';
 import { people } from './people.ts';
 
 let world: World;
@@ -70,6 +72,12 @@ async function press(browser: Browser, label: string): Promise<void> {
   await browser.click('[data-press]');
 }
 
+/** Whether the buttons that answer the last question stand beside each other. */
+const oneRow = (browser: Browser) => browser.evaluate(`(() => {
+  const all = Array.from(document.querySelectorAll('${CARD} button')).filter((each) => ['Refuse', 'Allow in this session', 'Allow once'].includes(each.textContent.trim())).slice(-3);
+  return all.length === 3 && new Set(all.map((each) => each.getBoundingClientRect().top)).size === 1;
+})()`);
+
 async function asking(...answers: readonly string[]): Promise<SessionId> {
   const session = await world.session([...answers, 'Done.']);
   await world.send(session);
@@ -127,7 +135,10 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
   test(`${name}: "Allow in this session" says what it covers, and is taken back on the card and in the list`, { skip: BROWSER_SKIP }, async () => {
     const command = `env STAGE=test tee -a session-${name}.txt <<< ran`;
     const ran = async () => (await readFile(join(world.folder, `session-${name}.txt`), 'utf8').catch(() => '')).split('\n').length - 1;
-    const shelf = await mkdtemp('/var/tmp/roam-card-');
+    // Outside the folders where writing asks nobody. In the sandbox only /run can be written there.
+    const above = process.env.TEST_SANDBOX === '1' ? '/run/media' : '/var/tmp';
+    await mkdir(above, { recursive: true });
+    const shelf = await mkdtemp(`${above}/roam-card-`);
     try {
       const calls = [callAnswer('bash', { command }), callAnswer('bash', { command }), callAnswer('write', { path: `${shelf}/one.txt`, content: 'x' })];
       const session = await world.session([...calls, 'Done.', calls[0]!, 'Done.']);
@@ -136,7 +147,16 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       const browser = await page(at(session), viewport);
       await browser.wait(`document.querySelector('${CARD} [data-kit-cover]') !== null`);
       const text = await browser.text(CARD);
-      for (const part of ['Exactly this command with the same options, in the same folder on the same machine', "this session's subagents", 'until somebody takes it back']) assert.ok(text.includes(part), text);
+      for (const part of ['covers exactly this command, also from subagents.', 'It ends when somebody takes it back or archives anything in this Pi.']) assert.ok(text.includes(part), text);
+      // What else there is to know shows after a press on "More".
+      const more = `document.querySelector('${CARD} details')`;
+      assert.equal(await browser.evaluate(`${more}.open`), false);
+      await browser.click(`${CARD} details summary`);
+      await browser.wait(`${more}.open && ${more}.textContent.includes('a new reason or risk asks again')`);
+      assert.equal(await fits(browser), true);
+      await shot(browser, `session-question-more-${name}`);
+      await browser.click(`${CARD} details summary`);
+      assert.ok(await oneRow(browser));
       // The one-time yes stays the main button.
       assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('${CARD} button'), (each) => each.textContent.trim())`), ['Refuse', 'Allow in this session', 'Allow once']);
       assert.equal(await fits(browser), true);
@@ -146,8 +166,9 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       assert.match(await browser.text(`${CARD} [data-kit-allowed]`), /^Allowed in this session/);
       await shot(browser, `session-allowed-${name}`);
 
-      await browser.wait(`document.body.textContent.includes('Writing and editing any file in ${shelf}')`);
+      await browser.wait(`document.body.textContent.includes('covers changing any file in ${shelf} and below')`);
       assert.equal(await ran(), 2);
+      assert.ok(await oneRow(browser));
       await shot(browser, `session-question-folder-${name}`, `${CARD} [data-kit-cover]`);
       await press(browser, 'Allow in this session');
       await eventually('the file is there', async () => (await readFile(`${shelf}/one.txt`, 'utf8').catch(() => '')) === 'x');
@@ -173,6 +194,11 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       assert.equal(again!.input.text, command);
       await who.decline(again!.request);
       assert.equal(await ran(), 2);
+
+      // An archive ends the other one, which no server tells: the list looks when the person comes back to the page.
+      await who.archive(await world.session(['Done.']), true);
+      await browser.evaluate(`dispatchEvent(new Event('focus'))`);
+      await browser.wait(`document.querySelector('[data-kit-allowances="0"]') !== null`);
     } finally {
       await rm(shelf, { recursive: true, force: true });
     }
@@ -201,6 +227,29 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
     await who.decline(asked!.request);
   });
 }
+
+test('phone: a session that holds as much as it can offers only "Allow once", and says why', { skip: BROWSER_SKIP }, async () => {
+  const session = await world.session([callAnswer('bash', { command: 'env A=1 touch full.txt' }), 'Done.']);
+  await world.asServer(async (ctx) => {
+    const questions = await ctx.get(QuestionStore, {});
+    for (let index = 0; index < ALLOWED_MAX; index++) {
+      const request = `req-of-the-card-${index}` as RequestId;
+      const about = { request, session, conversation: '1', call: 'c', task: '1', action: 'x', card: 'x', type: EditorApproval.name, title: `Run: ${index}` };
+      await questions.add({ ...about, cover: { key: String(index), kinds: ['x'] } }, ctx);
+      await questions.give({ request, person: world.owner.person, by: 'x', at: epochNow() }, ctx);
+      await questions.ended({ request, session }, ctx);
+    }
+  });
+  await world.send(session);
+  await who.asked(session);
+  const browser = await page(at(session), PHONE);
+  await browser.wait(`document.querySelector('${CARD} [data-kit-full]') !== null`);
+  assert.match(await browser.text(CARD), new RegExp(`${ALLOWED_MAX} things are allowed in this session already`));
+  assert.equal(await browser.evaluate(`${button('Allow in this session')} === undefined`), true);
+  await shot(browser, 'session-full-phone');
+  await press(browser, 'Allow once');
+  await eventually('the command ran', () => world.made('full.txt'));
+});
 
 test('an apply and an install name each plugin, and say when a source has no fixed version', { skip: BROWSER_SKIP }, async () => {
   const folder = join(world.server.dataDir, 'plugins/reading-list');

@@ -320,7 +320,7 @@ test('a worker can only ask whether a call is covered: nothing it says gives, ke
   const { key, kinds } = asked!.input.cover!;
   await asWorker(session, async (ctx) => {
     const own = await ctx.get(Answers, { session });
-    assert.equal(await own.covered({ key, kinds }, ctx), null);
+    assert.equal(await own.covered({ call: { key, kinds } }, ctx), null);
     await refused(ctx.get(SessionAllowances, { session }), 'forbidden');
     // A card with a wider offer than the one that was shown.
     const shown: ShownCall = asked!.input;
@@ -331,15 +331,15 @@ test('a worker can only ask whether a call is covered: nothing it says gives, ke
   await texts(session);
   await asWorker(session, async (ctx) => {
     const own = await ctx.get(Answers, { session });
-    assert.notEqual(await own.covered({ key, kinds }, ctx), null);
-    assert.equal(await own.covered({ key, kinds: [...kinds, 'something new'] }, ctx), null);
-    assert.equal(await own.covered({ key, kinds: [] }, ctx), null);
-    assert.equal(await own.covered({ key: 'another', kinds }, ctx), null);
-    assert.equal(await own.covered({ key, kinds, file: '/srv/x' }, ctx), null);
+    assert.notEqual(await own.covered({ call: { key, kinds } }, ctx), null);
+    assert.equal(await own.covered({ call: { key, kinds: [...kinds, 'something new'] } }, ctx), null);
+    assert.equal(await own.covered({ call: { key, kinds: [] } }, ctx), null);
+    assert.equal(await own.covered({ call: { key: 'another', kinds } }, ctx), null);
+    assert.equal(await own.covered({ call: { key, kinds, file: '/srv/x' } }, ctx), null);
   });
   const other = await world.session(['Done.']);
   await asWorker(other, async (ctx) => {
-    assert.equal(await (await ctx.get(Answers, { session: other })).covered({ key, kinds }, ctx), null);
+    assert.equal(await (await ctx.get(Answers, { session: other })).covered({ call: { key, kinds } }, ctx), null);
   });
 });
 

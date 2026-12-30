@@ -9,11 +9,11 @@
 // Only what still waits is ever searched. The others stay, so that a call that ended gets no answer again; the ones that
 // ended more than 30 days ago go when a new question is stored.
 import {
-  and, arr, bool, EpochMs, epochNow, eq, type FacetHost, forbidden, int, lt, method, nul, obj, opt, type PersonId, type PiRoamPrincipal,
+  and, arr, bool, EpochMs, epochNow, eq, type FacetHost, forbidden, int, lit, lt, method, nul, obj, opt, type PersonId, type PiRoamPrincipal,
   queries, query, type RequestId, SessionId, type Static, str, type Tx, union,
 } from '@earendil-works/pi-roam/v1';
 import { kitPlugin } from '../../../plugin.ts';
-import { Cover, Refusing } from './contract.ts';
+import { ALLOWED_MAX, Cover, Refusing } from './contract.ts';
 
 const RequestIdText = str<RequestId>();
 
@@ -80,8 +80,13 @@ export const QuestionStore = kitPlugin.local('questions', {
     /** The questions of every session whose calls wait, the oldest first. */
     page: method(obj({ after: opt(str()), limit: int({ min: 1, max: 200 }) }), Page),
     forget: method(obj({ session: SessionId })),
-    /** The person's answer to `request` gives what its card offered, unless that was given or ended before. */
-    give: method(obj({ request: RequestIdText, person: str<PersonId>(), by: str(), at: EpochMs })),
+    /**
+     * The person's answer to `request` gives what its card offered, unless that ended before or the session has
+     * `ALLOWED_MAX` already; answers what is so now.
+     */
+    give: method(obj({ request: RequestIdText, person: str<PersonId>(), by: str(), at: EpochMs }), union([lit('given'), lit('ended'), lit('full')])),
+    /** Whether that is given and not ended. */
+    isGiven: method(obj({ request: RequestIdText, session: SessionId }), bool()),
     /** What is given in session `session` and not ended, the oldest first: now, and live. */
     givenIn: method(obj({ session: SessionId }), arr(StoredAllowance)),
     given: queries(StoredAllowance, { ofSession: obj({ session: SessionId }) }),
@@ -188,8 +193,17 @@ export function serveQuestions(host: FacetHost<PiRoamPrincipal>): void {
         return null;
       }, ctx),
       give: ({ request, person, by, at }, ctx) => self.tx(async (tx) => {
-        if ((await tx.get(allowances, { request }))?.state === 'offered') tx.update(allowances, { request }, { state: 'given', person, by, at });
-        return null;
+        const known = await tx.get(allowances, { request });
+        if (known?.state !== 'offered') return known?.state === 'given' ? 'given' : 'ended';
+        let count = 0;
+        for await (const _row of tx.rows(allowances, givenIn(known.session))) count++;
+        if (count >= ALLOWED_MAX) return 'full';
+        tx.update(allowances, { request }, { state: 'given', person, by, at });
+        return 'given';
+      }, ctx),
+      isGiven: ({ request, session }, ctx) => self.tx(async (tx) => {
+        const known = await tx.get(allowances, { request });
+        return known?.session === session && known.state === 'given';
       }, ctx),
       givenIn: ({ session }, ctx) => self.tx(async (tx) => {
         const found: StoredAllowance[] = [];

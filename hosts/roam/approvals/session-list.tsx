@@ -2,10 +2,11 @@
 // it, a view of the session among its files and terminals.
 
 import { Button, Text } from '@earendil-works/elanor-react';
-import type { SessionId } from '@earendil-works/pi-roam/v1';
+import type { Context, SessionId } from '@earendil-works/pi-roam/v1';
 import { ErrorLine, plugin, RowList, useAction, useHeld, useMessages, ValueRow } from '@earendil-works/pi-roam/v1/web';
 import { TimeAgo } from '@earendil-works/pi-roam/v1/web/sessions';
 import type { SidePartProps } from '@earendil-works/pi-roam/v1/web/transcript';
+import { useEffect, useEffectEvent } from 'react';
 import styles from './card.module.css';
 import { type Allowance, type Cover, SessionAllowances } from './contract.ts';
 import { messages } from './messages.ts';
@@ -22,6 +23,15 @@ export const useAllowances = (session: SessionId | undefined) => useHeld(Session
 export function useCoverText(): (cover: Cover) => string {
   const { t } = useMessages(messages);
   return ({ files }) => (files === undefined ? t('coversCommand') : t(files.changes ? 'coversChanges' : 'coversReads', files.folder));
+}
+
+/** What the button on a question offers, in one sentence, and what else there is to know of it. */
+export function useOfferText(): (cover: Cover) => { readonly offers: string; readonly more: string } {
+  const { t } = useMessages(messages);
+  return ({ files }) => ({
+    offers: files === undefined ? t('offersCommand') : t(files.changes ? 'offersChanges' : 'offersReads', files.folder),
+    more: `${t(files === undefined ? 'moreCommand' : 'moreFiles')} ${t('moreChecks')}`,
+  });
 }
 
 /** "Take back" for one of them; nothing for who may not. */
@@ -44,10 +54,42 @@ export function TakeBack({ session, allowance }: { readonly session: SessionId; 
   );
 }
 
+/** The part of the hold that everybody in the session has. */
+type Looks = NonNullable<Parameters<typeof useAction>[0]> & { readonly look: (args: Record<string, never>, ctx: Context) => Promise<unknown> };
+
+/**
+ * Has the server look what still holds: when the list opens, when a person comes back to the page, and when an entry came
+ * or went (`count`), because what ended one may have ended others. Nothing tells the server of an archive by itself.
+ */
+function useLookAgain(list: Looks | undefined, count: number | undefined): void {
+  const { overlap } = useAction(list);
+  // A look that fails changes nothing: the list says what the server knew last, and no call relies on it.
+  const again = useEffectEvent(() => {
+    if (list !== undefined) void overlap((ctx) => list.look({}, ctx));
+  });
+  const ready = list !== undefined;
+  useEffect(() => {
+    if (ready) again();
+  }, [ready, count]);
+  useEffect(() => {
+    const shows = () => {
+      if (document.visibilityState === 'visible') again();
+    };
+    addEventListener('focus', shows);
+    document.addEventListener('visibilitychange', shows);
+    return () => {
+      removeEventListener('focus', shows);
+      document.removeEventListener('visibilitychange', shows);
+    };
+  }, []);
+}
+
 export function AllowedInSession({ session }: SidePartProps<undefined>) {
   const { t } = useMessages(messages);
   const covers = useCoverText();
   const hold = useAllowances(session);
+  const held = hold.kind === 'ready' ? hold.held : undefined;
+  useLookAgain(held?.plain, held?.data.allowed.length);
   if (hold.kind === 'loading') return null;
   if (hold.kind !== 'ready') return <ErrorLine text={hold.kind === 'failed' ? hold.error : (hold.why ?? t('listUnavailable'))} />;
   const { allowed } = hold.held.data;

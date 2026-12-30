@@ -81,6 +81,10 @@
 	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
+.question {
+	container-type: inline-size;
+}
+
 .actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -127,6 +131,46 @@
 	overflow-wrap: anywhere;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+}
+
+/* What is said here is for who wants to know more: the two sentences above it stand on their own. */
+.more {
+	overflow-wrap: anywhere;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.more summary {
+	inline-size: fit-content;
+	cursor: pointer;
+	text-decoration: underline;
+}
+
+/* The buttons stand in one row, on a phone with less around their words; where even that is too narrow, below each other. */
+.buttons {
+	display: flex;
+	flex-wrap: nowrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	align-items: center;
+}
+
+@container (max-inline-size: 26rem) {
+	.buttons {
+		flex: 1 1 100%;
+		gap: var(--semantic-dimension-space-gap-x-small);
+	}
+
+	.buttons > button {
+		flex: 1 1 auto;
+		padding-inline: 0.25rem;
+	}
+}
+
+@container (max-inline-size: 19rem) {
+	.buttons {
+		flex-direction: column;
+		align-items: stretch;
+	}
 }
 
 /* Beside the buttons where there is room, else on a line of its own: the buttons always stand together. */
