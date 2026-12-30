@@ -1,145 +1,45 @@
-// What a program such as `xargs` makes of its input: the words it adds to the command it runs. Pure.
+// What a program such as `xargs` adds to the command it runs: the names in its input. Pure.
 //
-// Only a text that stands in the command itself is known: a here-document, a here-string, or what `echo`, `printf` or
-// `cat` prints from such a text in front of a pipe. Everything else is known only when it runs.
+// Only a text that stands in the command itself is known: a here-document or here-string, or plain words that `echo` or
+// `printf '%s\n'` prints before a pipe. How `xargs` groups and places the names is not looked at: each counts as an operand.
 
-import { type Command, COMPUTED, type Word } from './shell.ts';
+import { type Command, COMPUTED, isComputed, type Word } from './shell.ts';
 
-/** More than this many commands of one `xargs` are not looked at one by one. */
-export const MAX_ROUNDS = 100;
+type Fed = Pick<Command, 'words' | 'input' | 'redirects'>;
 
-/** What `command` prints when it only repeats a text of its own; `undefined` for all others. */
-export function printedBy({ words, input, redirects }: Command): string | undefined {
+/** What `command` gets as its input when `before` stands in front of its pipe; `undefined` when only the run knows it. */
+export function inputOf({ input, redirects }: Fed, before: Fed | undefined): string | undefined {
+  const text = input ?? (before === undefined || redirects.some(({ operator }) => /^<[&>]?$/.test(operator)) ? undefined : printedBy(before));
+  return text?.includes(COMPUTED) === true ? undefined : text;
+}
+
+function printedBy({ words, input }: Fed): string | undefined {
   const [program, ...args] = words.map(({ text }) => text);
-  switch (program?.slice(program.lastIndexOf('/') + 1)) {
-    case 'cat': return args.every((text) => text === '-') && !readsFile(redirects) ? input : undefined;
-    case 'echo': return echoed(args);
-    case 'printf': return printed(args[0] === '--' ? args.slice(1) : args);
-    default: return undefined;
-  }
+  const [format, ...values] = args;
+  const plain = (all: readonly string[]) => all.every((text) => !text.includes('\\'));
+  // A here-document that is only passed on.
+  if (program === 'cat' && args.length === 0) return input;
+  if (program === 'echo') return plain(args) && !/^-[neE]+$/.test(format ?? '') ? args.join(' ') : undefined;
+  if (program === 'printf' && (format === '%s\\n' || format === '%s')) return plain(values) ? values.join(format === '%s' ? '' : '\n') : undefined;
+  return undefined;
 }
 
-/** Whether a file is read as the input. */
-export const readsFile = (redirects: Command['redirects']): boolean => redirects.some(({ operator }) => /^<[&>]?$/.test(operator));
+/** The names in `text`, as `xargs` reads them. */
+export const namesIn = (text: string): readonly Word[] =>
+  text.replace(/["'\\]/g, '').split(/\s+/).filter((name) => name !== '').map((name) => ({ text: name, quoted: true }));
 
-function echoed(args: readonly string[]): string {
-  const start = args.findIndex((text) => !/^-[neE]+$/.test(text));
-  const text = start < 0 ? '' : args.slice(start).join(' ');
-  if (!text.includes('\\')) return text;
-  // Whether it understands a backslash depends on the shell.
-  return args.slice(0, Math.max(start, 0)).some((option) => option.includes('e')) ? unescaped(text) : `${text}\n${unescaped(text)}`;
-}
+/**
+ * Programs that only read, whatever words they get: none has an option or a second name with which it writes a file or
+ * runs a program. Not here for that reason: sort, uniq, sed, awk, find, fd, diff, file.
+ */
+const ONLY_READ = new Set([
+  'cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'ls', 'stat', 'du', 'basename', 'dirname', 'realpath', 'readlink', 'echo',
+  'cksum', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'b2sum', 'cut', 'tac', 'nl',
+]);
 
-function printed([format, ...args]: readonly string[]): string | undefined {
-  if (format === undefined || /^-./.test(format)) return undefined;
-  const parts = format.split(/(%[-#0 +]*\d*(?:\.\d+)?[A-Za-z%])/);
-  let next = 0;
-  let text = '';
-  do {
-    const before = next;
-    text += parts.map((part, index) => {
-      if (index % 2 === 0) return unescaped(part);
-      if (part.endsWith('%')) return '%';
-      const value = args[next++] ?? '';
-      if (/^%[-\d]*s$/.test(part) || part === '%d') return value;
-      return part === '%b' ? unescaped(value) : COMPUTED;
-    }).join('');
-    if (next === before) break;
-  } while (next < args.length);
-  return text;
-}
-
-const SIGNS: Readonly<Record<string, string>> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b', '\\': '\\', '"': '"', "'": "'" };
-const unescaped = (text: string): string => text.replace(/\\(?:x([\da-fA-F]{1,2})|0?([0-7]{1,3})|(.))/gs, (all, hex?: string, octal?: string, sign?: string) => {
-  if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
-  if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
-  return SIGNS[sign!] ?? (/[cuUx]/.test(sign!) ? COMPUTED : all);
-});
-
-/** `words` of an `xargs` with each option that takes a word apart from those joined before it: `-0I {}` is `-0 -I {}`. */
-export function apart(words: readonly Word[]): readonly Word[] {
-  const end = words.findIndex(({ text }, index) => index > 0 && !text.startsWith('-'));
-  return words.flatMap((word, index) => {
-    const [, flags, rest] = /^-([0oprtx]+)([A-Za-z].*)$/s.exec(word.text) ?? [];
-    return flags === undefined || (end >= 0 && index > end) ? [word] : [{ ...word, text: `-${flags}` }, { ...word, text: `-${rest}` }];
-  });
-}
-
-/** The commands one `xargs` runs, as far as they are known. */
-export type Rounds = {
-  readonly commands: readonly (readonly Word[])[];
-  /** Some words, or how they come together, are known only when it runs. */
-  readonly unknown: boolean;
-};
-
-/** What `xargs` with `options` runs of `command` for the input `text`; `undefined`: nobody knows the input. */
-export function roundsOf(options: readonly Word[], command: readonly Word[], text: string | undefined): Rounds {
-  const { sign, delimiter, count, lines, file } = optionsOf(options.map((word) => word.text));
-  const known = text !== undefined && !file && delimiter !== null;
-  const operands = !known ? [COMPUTED]
-    : delimiter !== undefined ? text.split(delimiter).map((each) => each.replace(/\n$/, '')).filter((each) => each !== '')
-      : sign !== undefined ? text.split('\n').map((line) => wordsOf(line, false).join(' ')).filter((line) => line !== '') : wordsOf(text, true);
-  const unknown = operands.some((each) => each.includes(COMPUTED));
-  const word = (each: string): Word => ({ text: each, quoted: true });
-  if (operands.length === 0) return { commands: [command], unknown };
-  if (sign !== undefined) {
-    const put = (each: string) => command.map((one) => (one.text.includes(sign) ? { ...one, text: one.text.replaceAll(sign, () => each), quoted: true } : one));
-    return { commands: operands.slice(0, MAX_ROUNDS).map(put), unknown: unknown || operands.length > MAX_ROUNDS };
-  }
-  // How many go into one command depends on their length too, so all of them together count in any case.
-  const commands = [[...command, ...operands.map(word)]];
-  const groups = lines ? text!.split('\n').map((line) => wordsOf(line, true)).filter((line) => line.length > 0)
-    : count === undefined ? [] : Array.from({ length: Math.ceil(operands.length / count) }, (_, index) => operands.slice(index * count, (index + 1) * count));
-  if (known) commands.push(...groups.slice(0, MAX_ROUNDS).map((group) => [...command, ...group.map(word)]));
-  return { commands, unknown: unknown || groups.length > MAX_ROUNDS };
-}
-
-type Options = {
-  /** What stands for an operand in the command. */
-  readonly sign: string | undefined;
-  /** What stands between two operands; `null` when it is not known. */
-  readonly delimiter: string | null | undefined;
-  readonly count: number | undefined;
-  /** One command for each line, or a few of them. */
-  readonly lines: boolean;
-  /** The operands come from a file. */
-  readonly file: boolean;
-};
-
-function optionsOf(words: readonly string[]): Options {
-  /** The value of the last such option: joined to it, or the next word where it has to have one. */
-  const last = (short: string, long: string, optional = false): string | undefined => {
-    let value: string | undefined;
-    words.forEach((word, index) => {
-      if (word === `-${short}` || word === `--${long}`) value = optional ? '' : (words[index + 1] ?? '');
-      else if (word.startsWith(`--${long}=`)) value = word.slice(long.length + 3);
-      else if (word.startsWith(`-${short}`) && !word.startsWith('--')) value = word.slice(2);
-    });
-    return value;
-  };
-  const sign = last('I', 'replace', true);
-  const separate = words.findLast((_word, index) => words[index - 1] === '-I');
-  const old = last('i', 'replace', true) ?? last('J', 'replace', true);
-  const delimiter = words.some((word) => word === '--null' || /^-[oprtx]*0/.test(word)) ? '\0' : last('d', 'delimiter');
-  const count = last('n', 'max-args');
-  return {
-    sign: separate ?? (sign === undefined ? (old === undefined ? undefined : old || '{}') : sign || '{}'),
-    delimiter: delimiter === undefined ? undefined : unescaped(delimiter).length === 1 && !delimiter.includes(COMPUTED) ? unescaped(delimiter) : null,
-    count: count === undefined ? undefined : Math.max(1, Number.parseInt(count, 10) || 1),
-    lines: last('L', 'max-lines') !== undefined || last('l', 'max-lines', true) !== undefined,
-    file: last('a', 'arg-file') !== undefined,
-  };
-}
-
-/** `text` in words as `xargs` reads them, without quotes and backslashes; without `split` a line is one word. */
-function wordsOf(text: string, split: boolean): readonly string[] {
-  const words: string[] = [];
-  let word: string | undefined;
-  for (const [, single, double, escaped, space, plain] of text.trim().matchAll(/'([^']*)'?|"([^"]*)"?|\\([\s\S]?)|(\s)|([^\s'"\\]+)/g)) {
-    if (space !== undefined && split) {
-      if (word !== undefined) words.push(word);
-      word = undefined;
-    } else word = (word ?? '') + (single ?? double ?? escaped ?? space ?? plain ?? '');
-  }
-  return word === undefined ? words : [...words, word];
+/** Whether `command` only reads, whatever else it is given. */
+export function readsAnything([program, ...args]: readonly Word[]): boolean {
+  // Two options of `rg` run a program.
+  if (program?.text === 'rg') return !args.some((word) => isComputed(word) || /^--(?:pre|hostname-bin)(?:=|$)/.test(word.text));
+  return ONLY_READ.has(program?.text ?? '');
 }

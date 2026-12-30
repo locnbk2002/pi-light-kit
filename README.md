@@ -156,9 +156,10 @@ shell knows the folder or the end of a name, and what is known of it leads to th
 nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask. Like `npm`, `uv` may find a project
 above the working folder and change its files; the kit does not look for that.
 
-What a command hands to `xargs` or `parallel` counts as part of the command where its text stands there: in a
-here-document, a here-string, or an `echo`, `printf` or `cat` before the pipe. Otherwise the owner is asked, unless the
-command it goes to only reads.
+The names a command hands to `xargs` or `parallel` count as part of the command where they stand in its text: in a
+here-document, a here-string, or an `echo` or `printf '%s\n'` of plain words before the pipe. How `xargs` puts a name
+together with other text is not looked at. Names that only the run knows ask the question of the command they go to, an
+ordinary one if it would ask none; a few programs that can only read, such as `cat` and `grep`, get them without one.
 
 ### Before an update, a rollback or a removal
 

@@ -8,12 +8,13 @@ import { settleEnded, wakeSettled, withdrawUnrecorded } from '../worker-part.ts'
 
 const session = 'session' as SessionId;
 const NAMES = ['first', 'broken', 'last'] as const;
+/** The task of a call is the place of its question in `NAMES`. */
 const works = (request: string) => {
   if (request === 'broken') throw new Error('forbidden: this request cannot be read');
 };
 
-/** `recorded`: whether the server has the questions written down as waiting. */
-function standIns(recorded: boolean) {
+/** `recorded`: whether the server has the questions written down as waiting. `lostTask`: one that cannot be read. */
+function standIns(recorded: boolean, lostTask?: number) {
   const [woken, ended, withdrawn]: string[][] = [[], [], []];
   const answers = {
     waiting: async () => (recorded ? NAMES.map((request, index) => ({ request, task: String(index) })) : []),
@@ -25,7 +26,7 @@ function standIns(recorded: boolean) {
     page: async () => ({ rows: NAMES.map((request) => ({ type: 'locbt.kit.approval', request })) }),
   };
   const ctx = { get: async (type: unknown) => (type === Answers ? answers : requests) } as unknown as Ctx<PiRoamPrincipal>;
-  const tx = { task: () => undefined, scanTasks: () => ({ items: [] }) };
+  const tx = { task: (task: number) => { if (task === lostTask) throw new Error('this task cannot be read'); }, scanTasks: () => ({ items: [] }) };
   const durable = { commit: async (work: (tx: unknown) => unknown) => work(tx), signal: async (_task: unknown, _signal: unknown, request: string) => void woken!.push(request) };
   return { open: { durable } as never, ctx, woken: woken!, ended: ended!, withdrawn: withdrawn! };
 }
@@ -40,6 +41,12 @@ test('of the questions whose calls ended, one that cannot be ended counts as sti
   const { open, ctx, ended } = standIns(true);
   assert.deepEqual((await settleEnded(session, open, ctx)).map(({ request }) => request), ['broken']);
   assert.deepEqual(ended, ['first', 'last']);
+});
+
+test('a question whose task cannot be read counts as still waiting, and the others are settled', async () => {
+  const { open, ctx, ended } = standIns(true, 0);
+  assert.deepEqual((await settleEnded(session, open, ctx)).map(({ request }) => request), ['first', 'broken']);
+  assert.deepEqual(ended, ['last']);
 });
 
 test('of the questions nobody wrote down, all but the broken one are withdrawn, and the failure is told', async () => {

@@ -102,8 +102,12 @@ export async function settleEnded(session: SessionId, open: Pick<OpenHarness, 'd
   const known = await (await ctx.get(Answers, { session })).waiting({}, ctx);
   const still: Waiting[] = [];
   for (const each of known) {
-    if (await isLive(open, Number(each.task) as TaskId, ctx)) still.push(each);
-    else await settle(session, each.request, ctx).catch(() => still.push(each));
+    try {
+      if (await isLive(open, Number(each.task) as TaskId, ctx)) still.push(each);
+      else await settle(session, each.request, ctx);
+    } catch {
+      still.push(each);
+    }
   }
   return still;
 }
