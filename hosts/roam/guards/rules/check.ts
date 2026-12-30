@@ -10,7 +10,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import type { Installation } from '../installation.ts';
 import { realPlace } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
-import { checkCommand, type Finding, glob, type Touch } from './check-command.ts';
+import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
 import { DOTENV, RISKS } from './risks.ts';
 
@@ -32,10 +32,26 @@ const AT_ONCE = 16;
 const MAX_NAMED = 3;
 
 export async function checkRules({ tool, arguments: args, path, env, at }: Call, context: Context): Promise<Ruled> {
-  const { findings, touches } = tool === 'bash'
-    ? checkCommand(String(args.command), env.cwd, at.home)
-    : { findings: [], touches: [{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }] };
-  return ruled([...findings, ...(await fileFindings(touches, env, at, context))]);
+  const cwd = env.cwd.replace(/(.)\/+$/, '$1');
+  const work = [...new Set([cwd, (await followed(env, cwd, context)) ?? cwd])];
+  if (tool !== 'bash') {
+    return ruled(await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], work, env, at, context));
+  }
+  const { findings, touches, locals } = checkCommand(String(args.command), cwd, at.home, work.at(-1));
+  return ruled([...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, work, env, at, context))]);
+}
+
+/** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */
+async function localFindings(locals: readonly Local[], work: readonly string[], env: ExecutionEnv, context: Context): Promise<readonly Finding[]> {
+  const findings = await inTurn(locals, async ({ named, environment }): Promise<readonly Finding[]> => {
+    const real = await followed(env, named, context);
+    const elsewhere = (why: string): readonly Finding[] => [{ verdict: 'ask', reason: `installs programs, and ${posix.normalize(named)} ${why}`, risk: 'machine' }];
+    if (real === undefined || !work.some((folder) => isWithin(real, folder))) return elsewhere('leads out of this project');
+    // One that is not there yet is made in this project.
+    const [folder, config] = environment ? await Promise.all([env.exists(real, context), env.exists(`${real}/pyvenv.cfg`, context)]) : [];
+    return folder !== undefined && !(folder.ok && !folder.value) && !(config!.ok && config!.value) ? elsewhere('is no virtual environment') : [];
+  });
+  return findings.flat();
 }
 
 function ruled(findings: readonly Finding[]): Ruled {
@@ -48,13 +64,17 @@ function ruled(findings: readonly Finding[]): Ruled {
   };
 }
 
-async function fileFindings(touches: readonly Touch[], env: ExecutionEnv, at: Installation, context: Context): Promise<readonly Finding[]> {
-  const cwd = env.cwd.replace(/(.)\/+$/, '$1');
-  const own = [cwd, (await realPlace(env, cwd, context)) ?? cwd, ...OPEN_FOLDERS];
+async function fileFindings(touches: readonly Touch[], work: readonly string[], env: ExecutionEnv, at: Installation, context: Context): Promise<readonly Finding[]> {
+  const own = [...work, ...OPEN_FOLDERS];
   const mayWrite = (path: string) => DEVICES.has(path) || path.startsWith('/dev/fd/') || own.some((folder) => isWithin(path, folder));
 
   const seen = new Map<string, Touch>();
+  const deleted: Touch[] = [];
   for (const touch of touches) {
+    if (touch.deletes !== undefined) {
+      deleted.push(touch);
+      continue;
+    }
     const known = seen.get(touch.named);
     const either = (name: 'writes' | 'sure' | 'contents') => touch[name] || known?.[name] === true;
     seen.set(touch.named, { path: touch.path, named: touch.named, writes: either('writes'), sure: either('sure'), contents: either('contents') });
@@ -62,13 +82,11 @@ async function fileFindings(touches: readonly Touch[], env: ExecutionEnv, at: In
   const looked = await inTurn([...seen.values()], async ({ path, named, writes, sure, contents }) => {
     // A pattern is judged by the folder it stands in, and by what it could match.
     const pattern = /[*?[]/.test(path);
-    const place = pattern ? path.slice(0, path.slice(0, path.search(/[*?[]/)).lastIndexOf('/')) || '/' : path;
-    let real: string | undefined;
-    if (sure) real = pattern ? await realPlace(env, place, context) : await followed(env, named, context);
-    else {
-      const found = await env.canonicalPath(place, context);
-      if (!found.ok) return { findings: [] };
-      real = found.value;
+    const place = pattern ? folderOf(path) : path;
+    const real = await followed(env, pattern ? folderOf(named) : named, context);
+    if (!sure) {
+      const found = real === undefined ? undefined : await env.exists(real, context);
+      if (found?.ok !== true || !found.value) return { findings: [] };
     }
     const names = pattern ? [path, `${real ?? place}${path.slice(place.length)}`] : [path, real ?? path];
     const findings = names.flatMap((name) => secretFinding(name, at.home, pattern, contents));
@@ -77,6 +95,18 @@ async function fileFindings(touches: readonly Touch[], env: ExecutionEnv, at: In
     return { findings, outside: real === undefined ? `${path} (a link that leads nowhere yet)` : real === place ? path : `${path} (in truth ${real}${path.slice(place.length)})` };
   });
   const findings = looked.flatMap((each) => each.findings);
+  // A link can lead to what may never be deleted.
+  const home = await followed(env, at.home, context);
+  const places = await inTurn(deleted, async ({ named, deletes }) => {
+    const cut = named.lastIndexOf('/');
+    // Of a link itself only the link goes.
+    if (deletes === 'inside' || cut === named.length - 1) return followed(env, named || '/', context);
+    const folder = await followed(env, named.slice(0, cut) || '/', context);
+    return folder === undefined ? undefined : posix.join(folder, named.slice(cut + 1));
+  });
+  for (const real of places) {
+    if (real === '/' || real === at.home || (real !== undefined && real === home)) findings.push({ verdict: 'deny', reason: `deletes ${real === '/' ? 'the whole system' : 'the home folder'} (rm)` });
+  }
   const outside = [...new Set(looked.flatMap((each) => each.outside ?? []))];
   if (outside.length > 0) {
     const more = outside.length > MAX_NAMED ? ` and ${outside.length - MAX_NAMED} more` : '';
@@ -113,6 +143,8 @@ async function inTurn<T, R>(items: readonly T[], each: (item: T) => Promise<R>):
   return answers;
 }
 
+/** The folder a pattern stands in: all before the first part with a sign that stands for other names. */
+const folderOf = (pattern: string) => pattern.slice(0, pattern.slice(0, pattern.search(/[*?[]/)).lastIndexOf('/')) || '/';
 const fold = (path: string) => path.normalize('NFC').toLowerCase();
 const isWithin = (path: string, folder: string) => {
   const root = folder.replace(/\/+$/, '');

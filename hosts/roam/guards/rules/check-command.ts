@@ -6,7 +6,8 @@
 //
 // Relative names depend on the folder, and whether a `cd` before them ran is often not certain. So a command is judged
 // from every folder it may be in, and the strictest answer counts. No limit here ends the search for what never runs:
-// where the reading stops, the rest is still searched for it word by word.
+// where the reading stops, the rest is still searched for it word by word, and from more folders than can be looked at no
+// file is used at all.
 
 import { posix } from 'node:path';
 import {
@@ -29,18 +30,39 @@ export type Touch = {
   readonly sure: boolean;
   /** Its program can read what is in it, not only its name. */
   readonly contents: boolean;
+  /** `rm` deletes it, or with `inside` everything in it. Nothing else is said of it then. */
+  readonly deletes?: 'itself' | 'inside';
 };
 
-export type Checked = { readonly findings: readonly Finding[]; readonly touches: readonly Touch[] };
+/** A folder that must really be in the working folder, or what is installed there is not only for this project. */
+export type Local = {
+  /** With its `..`, as in `Touch`. */
+  readonly named: string;
+  /** It has to be a virtual environment of Python's, if there is something already. */
+  readonly environment: boolean;
+};
 
-export function checkCommand(command: string, cwd: string, home: string): Checked {
-  const check = new Check(home);
-  check.text(command, new Set([posix.normalize(cwd)]), 0);
-  return { findings: check.findings, touches: check.touches };
+export type Checked = { readonly findings: readonly Finding[]; readonly touches: readonly Touch[]; readonly locals: readonly Local[] };
+
+/**
+ * `real` is where `cwd` leads with links followed. A shell may take either for the folder it starts in, and `cd ..` leads
+ * elsewhere then, so both count.
+ */
+export function checkCommand(command: string, cwd: string, home: string, real = cwd): Checked {
+  const check = new Check(home, [...new Set([cwd, real].map((folder) => posix.normalize(folder)))]);
+  check.text(command, new Set(check.work), 0);
+  return { findings: check.findings, touches: check.touches, locals: check.locals };
 }
 
-/** The folders a command may run in; empty where nobody can know. */
+/**
+ * The folders a command may run in; empty where nobody can know. A shell keeps its folder as a text, and `cd ..` takes the
+ * last name off that text. Such a text stands here as it is. After `cd -P` and the options of programs the real place
+ * counts instead, which only the disk knows: it stands here as a path with its `..` as written and `/.` at its end, and
+ * with `/./.` when names came after it, so that no `..` can be taken off any more.
+ */
 type Places = ReadonlySet<string>;
+/** Among `Places`: there are more, which nobody looks at. */
+const MORE = '\0';
 /** The folders after a command: when it worked, and when it did not. */
 type After = { readonly ok: Places; readonly failed: Places };
 /** What a program gets besides its words. */
@@ -88,11 +110,13 @@ const FOLDER_OPTIONS: Readonly<Record<string, readonly string[]>> = {
 
 /** Variables that name a program, a library or a script that something else then runs. */
 const RUNS_ANOTHER = /^(?:GIT_(?:SSH|SSH_COMMAND|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|CONFIG\w*)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|SHELLOPTS|PS4|EDITOR|VISUAL|PAGER|MANPAGER|GH_PAGER|SSH_ASKPASS|SUDO_ASKPASS|BROWSER|PYTHONSTARTUP|PERL5OPT|RUBYOPT|JAVA_TOOL_OPTIONS|npm_config_script_shell)$/i;
+/** Variables that make a package manager install for the whole machine, or elsewhere than its options say. */
+const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|break_system_packages))$/i;
 /** Values of those that run nothing of their own. */
 const RUNS_NOTHING = /^(?:|true|false|:|cat|none)$/;
 
 const MAX_NESTING = 10;
-/** More folders than this are for the owner. */
+/** From more folders than this no file is used. */
 const MAX_FOLDERS = 8;
 /** How many commands are looked at before loops and functions are no longer followed round after round. */
 const MAX_COMMANDS = 2_000;
@@ -100,6 +124,9 @@ const MAX_COMMANDS = 2_000;
 class Check {
   readonly findings: Finding[] = [];
   readonly touches: Touch[] = [];
+  readonly locals: Local[] = [];
+  /** The working folder, as it is named and as it really is. */
+  readonly work: readonly string[];
   readonly #home: string;
   /** The functions the text makes, by name, and those being looked at now. */
   readonly #functions = new Map<string, readonly Step[]>();
@@ -109,11 +136,10 @@ class Check {
   #commands = 0;
   /** The text sets HOME, so `cd` alone goes elsewhere. */
   #homeMoved = false;
-  /** An environment of Python's own is switched on, so `pip` installs into it. */
-  #ownPython = false;
 
-  constructor(home: string) {
+  constructor(home: string, work: readonly string[]) {
     this.#home = posix.normalize(home);
+    this.work = work;
   }
 
   #ask(reason: string, risk?: Risk): void {
@@ -144,7 +170,7 @@ class Check {
 
   /** Looks through a text that could not be read for what never runs: every word may be a program or a file. */
   #search(text: string, from: Places): void {
-    const search = new Check(this.#home);
+    const search = new Check(this.#home, this.work);
     for (const piece of new Set(text.replace(/["'\\]/g, ' ').split(/[;&|\n(){}`]+/))) {
       const words = piece.split(/\s+/).filter((word) => word !== '')
         .map((word) => ({ text: word.replace(/^(?:~|\$HOME)(?=\/|$)/, this.#home).replaceAll('$', COMPUTED), quoted: false }));
@@ -202,7 +228,7 @@ class Check {
           if (more.size === all.size || more.size > MAX_FOLDERS) return same(more);
           if (this.#commands > MAX_COMMANDS) {
             this.#ask('changes its folder too often to check', 'unknown');
-            return same(more);
+            return same(union(more, new Set([MORE])));
           }
           all = more;
         }
@@ -219,11 +245,11 @@ class Check {
     return all;
   }
 
-  /** `places`, or some of them where they are too many: the owner decides then. The ones a refusal depends on stay. */
+  /** `places`, or some of them and `MORE` where they are too many. */
   #few(places: Places): Places {
     if (places.size <= MAX_FOLDERS) return places;
     this.#ask('may run in more folders than can be checked', 'unknown');
-    return new Set([...['/', this.#home].filter((folder) => places.has(folder)), ...places].slice(0, MAX_FOLDERS + 3));
+    return new Set([MORE, ...['/', this.#home].filter((folder) => places.has(folder)), ...places].slice(0, MAX_FOLDERS + 3));
   }
 
   #command(command: Command, from: Places, depth: number): After {
@@ -244,7 +270,7 @@ class Check {
       if (runs) this.#ask(`sets ${name}, which can run another program`, 'unknown');
       if (name === 'HOME') this.#homeMoved = true;
       if (name === 'CDPATH' && value !== '') this.#ask('sets CDPATH, which changes where `cd` goes', 'unknown');
-      if (/^npm_config_(?:global|prefix|location)$/i.test(name)) this.#ask(`sets ${name}, which can install for the whole machine`, 'machine');
+      if (INSTALLS_ELSEWHERE.test(name)) this.#ask(`sets ${name}, which can install for the whole machine`, 'machine');
     }
   }
 
@@ -272,10 +298,8 @@ class Check {
       return this.text(text.replaceAll(COMPUTED, '$x'), from, depth + 1);
     }
     if (name === 'trap' && words.length > 2 && !words[1]!.text.startsWith('-')) this.text(words[1]!.text.replaceAll(COMPUTED, '$x'), from, depth + 1);
-    if (name === 'source' || name === '.') {
-      if (isComputed(words[1])) this.#ask('runs a script that is known only when it runs', 'unknown');
-      if (/\/bin\/activate$/.test(words[1]?.text ?? '')) this.#ownPython = true;
-    }
+    if ((name === 'source' || name === '.') && isComputed(words[1])) this.#ask('runs a script that is known only when it runs', 'unknown');
+    if (name === 'set' && words.some(({ text }) => /^[-+][A-Za-z]*P/.test(text) || text === 'physical')) this.#ask('changes how `cd` follows links', 'unknown');
     if (/^(?:export|declare|typeset|readonly|local)$/.test(name)) this.#variables(words.slice(1));
 
     const modifier = own(MODIFIERS, name) ?? (RUNNERS.some(([first, second]) => first === name && words[1]?.text === second) ? { valued: ['-p', '--package'] } : undefined);
@@ -302,8 +326,9 @@ class Check {
     if (name === 'git') this.#gitRuns(words, input, both, depth + 1);
 
     this.#rules(words, name);
-    if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1));
-    if (/^python[\d.]*$/.test(name) && words[1]?.text === '-m' && words[2]?.text === 'pip') this.#pip(program, words.slice(3));
+    if (/^pip[\d.]*$/.test(name)) this.#pip(program, words.slice(1), from);
+    if (/^python[\d.]*$/.test(name)) this.#pythonModule(program, words, from);
+    if (name === 'uv') this.#uvPip(words, from);
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
@@ -321,7 +346,8 @@ class Check {
     const steps = this.#functions.get(name);
     if (steps === undefined || this.#calling.has(name)) return undefined;
     if (this.#commands > MAX_COMMANDS) {
-      this.#ask('calls its functions too often to check', 'unknown');
+      // What the function does in this folder stays unknown, also whether it is something that never runs.
+      this.findings.push({ verdict: 'deny', reason: 'calls its functions too often to check' });
       return undefined;
     }
     this.#calling.add(name);
@@ -354,7 +380,7 @@ class Check {
       if (value.includes(COMPUTED)) {
         this.#ask(`makes ${name} work in a folder that is known only when it runs`, 'unknown');
         at = NOWHERE;
-      } else at = moved(at, value);
+      } else at = this.#moved(at, value, true);
     }
     return at;
   }
@@ -414,7 +440,10 @@ class Check {
       const inner = end < 0 ? rest : rest.slice(0, end);
       if (inner.length === 0) continue;
       if (!isReader(inner)) this.#ask(`runs another command through ${name}`);
-      this.#words(inner, input, from, depth + 1);
+      // These run it in the folder of each file they find.
+      const elsewhere = name === 'find' && words[index]!.text.endsWith('dir');
+      if (elsewhere) this.#ask(`works in folders that are known only when it runs (find ${words[index]!.text})`, 'unknown');
+      this.#words(inner, input, elsewhere ? NOWHERE : from, depth + 1);
       index += inner.length;
     }
   }
@@ -457,7 +486,27 @@ class Check {
     this.#words(after('bisect', 'run'), input, from, depth);
   }
 
+  /**
+   * Where a change to `to` leads from each of `from`. `physical`: links are followed before each `..`, as `cd -P` and
+   * programs do it; the shell's own `cd` takes the name before it off its text.
+   */
+  #moved(from: Places, to: string, physical = false): Places {
+    if (posix.isAbsolute(to)) return new Set([physical ? `${bare(to)}/.` : posix.normalize(to)]);
+    const all = new Set<string>();
+    for (const folder of from) {
+      const isReal = folder.endsWith('/.');
+      const next = bare(joined(folder, to));
+      if (folder === MORE) all.add(MORE);
+      else if (physical || (isReal && !folder.endsWith('/./.') && /^\.\.?(?:\/+\.\.?)*\/*$/.test(to))) all.add(`${next}/.`);
+      else if (!isReal) all.add(posix.join(folder, to));
+      else if (!to.split('/').includes('..')) all.add(`${next}/./.`);
+      else this.#ask('changes to a folder that depends on where links lead', 'unknown');
+    }
+    return all;
+  }
+
   #cd(name: string, words: readonly Word[], from: Places): After {
+    const options = words.slice(1).filter(({ text }) => /^-[A-Za-z@]+$/.test(text)).map(({ text }) => text).join('');
     const args = words.slice(1).filter(({ text }) => !/^-[A-Za-z@]/.test(text));
     const target = args[0]?.text === '--' ? args[1] : args[0];
     const back = name === 'popd' || target?.text === '-' || (name === 'pushd' && (target === undefined || /^[-+]\d+$/.test(target.text)));
@@ -466,9 +515,8 @@ class Check {
       if (this.#visited.size === 0) this.#ask('changes back to a folder that nobody can know', 'unknown');
       to = new Set(this.#visited);
     } else if (target === undefined ? this.#homeMoved : isComputed(target)) this.#ask('changes to a folder that is known only when it runs', 'unknown');
-    else to = moved(from, target?.text ?? this.#home);
-    // Where they are too many, the owner is asked about the commands that follow.
-    for (const folder of union(from, to)) if (this.#visited.size <= MAX_FOLDERS) this.#visited.add(folder);
+    else to = this.#moved(from, target?.text ?? this.#home, /P[^L]*$/.test(options));
+    for (const folder of union(from, to)) this.#visited.add(this.#visited.size <= MAX_FOLDERS ? folder : MORE);
     return { ok: to, failed: from };
   }
 
@@ -481,18 +529,76 @@ class Check {
       for (const full of inFull(text, from)) {
         // `/*` is all of `/`.
         const path = posix.normalize(full.replace(/\/\*+$/, '/')).replace(/(.)\/+$/, '$1');
+        if (!text.includes(COMPUTED)) {
+          const inside = /\/\*+$/.test(full);
+          this.touches.push({ path, named: full.replace(/\*+$/, ''), writes: true, sure: true, contents: false, deletes: inside ? 'inside' : 'itself' });
+        }
         if (path === '/' || path === this.#home) this.findings.push({ verdict: 'deny', reason: `deletes ${path === '/' ? 'the whole system' : 'the home folder'} (rm)` });
       }
     }
   }
 
-  /** `pip` alone installs for the whole machine or its user; into a folder or an environment of its own it does not. */
-  #pip(program: Word, words: readonly Word[]): void {
-    const texts = words.map(({ text }) => text);
-    if (!texts.includes('install')) return;
-    const whole = texts.some((text) => /^--(?:user|break-system-packages)$/.test(text));
-    const apart = this.#ownPython || /(?:^|\/)\.?v?env[^/]*\/bin\//.test(program.text) || texts.some((text) => /^(?:-t|--target|--prefix|--root)(?:=|$)/.test(text));
-    this.#ask('installs programs (pip install)', apart && !whole ? undefined : 'machine');
+  /** `python -m name …` is the program `name`, and `pip` this Python's own. */
+  #pythonModule(program: Word, words: readonly Word[], from: Places): void {
+    for (let index = 1; index < words.length; index++) {
+      const { text } = words[index]!;
+      if (!text.startsWith('-') || text === '-') return;
+      const [, letter, joinedTo = ''] = /^-[A-Za-z]*?([cmWX])(.*)$/s.exec(text) ?? [];
+      if (letter === 'c') return;
+      if (letter === undefined) continue;
+      if (letter !== 'm') {
+        if (joinedTo === '') index++;
+        continue;
+      }
+      const module = joinedTo === '' ? words[++index] : { text: joinedTo, quoted: false };
+      if (module === undefined) return;
+      if (isComputed(module)) return this.#ask('runs a program that is known only when it runs', 'unknown');
+      const rest = words.slice(index + 1);
+      if (module.text === 'pip') return this.#pip(program, rest, from);
+      this.#rules([module, ...rest], module.text);
+      if (module.text === 'uv') this.#uvPip([module, ...rest], from);
+      return;
+    }
+  }
+
+  /**
+   * An installation with `pip` counts as one for the whole machine, unless the command itself says that it goes into the
+   * working folder: by the folder it installs into, or by a `pip` or `python` that is part of a virtual environment there.
+   * An environment that was switched on before (`activate`) proves nothing: whether that worked, only the shell knows.
+   */
+  #pip(program: Word, words: readonly Word[], from: Places): void {
+    if (!words.some(({ text }) => text === 'install')) return;
+    const { folders, elsewhere, python } = installFolders(words);
+    // `…/name/bin/pip` belongs to the environment `…/name`.
+    const own = /^(?:(.*)\/)?(?:bin|Scripts)\/[^/]+$/.exec(program.text);
+    const locals = folders.length > 0 ? this.#locals(folders, false, from) : own === null ? undefined : this.#locals([own[1] ?? '.'], true, from);
+    this.#ask('installs programs (pip install)', elsewhere || python !== undefined || locals === undefined ? 'machine' : undefined);
+    this.locals.push(...(locals ?? []));
+  }
+
+  /** `uv pip` by itself uses only a virtual environment. Its options can lead it elsewhere. */
+  #uvPip(words: readonly Word[], from: Places): void {
+    const at = follow(words, 1, ['pip'], ['--directory', '--project', '--config-file', '--cache-dir', '--color']);
+    if (typeof at !== 'number') return;
+    const { folders, elsewhere, python } = installFolders(words.slice(at));
+    const environment = python?.replace(/\/(?:bin|Scripts)\/python[\d.]*$/, '');
+    // A version or a name alone is searched for on the whole machine.
+    const used = environment === undefined ? [] : /^\.|\//.test(python!) ? this.#locals([environment], true, from) : undefined;
+    const into = this.#locals(folders, false, from);
+    if (elsewhere || used === undefined || into === undefined) this.#ask('installs programs outside this project (uv pip)', 'machine');
+    this.locals.push(...(used ?? []), ...(into ?? []));
+  }
+
+  /** `folders` from everywhere they may be meant; `undefined` when one of them may be outside the working folder. */
+  #locals(folders: readonly string[], environment: boolean, from: Places): readonly Local[] | undefined {
+    const all: Local[] = [];
+    for (const folder of folders) {
+      if (folder === '' || folder.includes(COMPUTED) || folder.startsWith('~') || (from.has(MORE) && !isFixed(folder))) return undefined;
+      const full = inFull(folder, from);
+      if (full.length === 0 || !full.every((path) => this.work.some((work) => isBelow(posix.normalize(path), work)))) return undefined;
+      all.push(...full.map((named) => ({ named, environment })));
+    }
+    return all;
   }
 
   #curl(words: readonly Word[], { assignments }: Input): void {
@@ -534,6 +640,10 @@ class Check {
     // Up to the part that only the shell knows.
     const known = text.split(COMPUTED, 1)[0]!;
     if (known === '') return;
+    // One of the folders nobody looks at could be one where this never runs.
+    if (from.has(MORE) && !isFixed(known) && (how.writes ? how.sure : how.contents)) {
+      this.findings.push({ verdict: 'deny', reason: 'uses files after it changed its folder in more ways than can be checked. Name the files by their full paths, or make a call for each folder' });
+    }
     for (const named of inFull(known, from)) this.touches.push({ path: posix.normalize(named), named, ...how });
   }
 }
@@ -544,16 +654,45 @@ const NEVER = new Set(COMMAND_RULES.flatMap(({ run, deny }) => (deny ? [run.spli
 const NOWHERE: Places = new Set();
 const same = (places: Places): After => ({ ok: places, failed: places });
 const union = (...all: readonly Places[]): Places => new Set(all.flatMap((places) => [...places]));
-const moved = (from: Places, to: string): Places =>
-  new Set(posix.isAbsolute(to) ? [posix.normalize(to)] : [...from].map((folder) => posix.join(folder, to)));
+const joined = (folder: string, to: string) => `${folder === '/' ? '' : folder}/${to}`;
+/** `folder` without `/.` and `/` at its end. */
+const bare = (folder: string) => folder.replace(/(?:\/+\.)+\/*$|(?<=[^/])\/+$/, '');
+const isBelow = (path: string, folder: string) => path === folder || path.startsWith(folder === '/' ? '/' : `${folder}/`);
+/** Whether a path means the same in every folder. */
+const isFixed = (text: string) => posix.isAbsolute(text) || /^~[\w.-]/.test(text);
 
 /** `text` in full, from every folder it may be meant in, with its `..` as they are written. */
 function inFull(text: string, from: Places): readonly string[] {
   // Another person's home folder: outside, whatever its name is.
   if (/^~[\w.-]/.test(text)) return [`/${text}`];
   if (posix.isAbsolute(text)) return [text];
-  return [...from].map((folder) => `${folder === '/' ? '' : folder}/${text}`);
+  return [...from].filter((folder) => folder !== MORE).map((folder) => joined(folder, text));
 }
+
+type Installs = { readonly folders: readonly string[]; readonly elsewhere: boolean; readonly python: string | undefined };
+/** Where the options of `pip` say that it installs; `elsewhere`: also, or perhaps, for the whole machine or its user. */
+function installFolders(words: readonly Word[]): Installs {
+  const folders: string[] = [];
+  let elsewhere = false;
+  let python: string | undefined;
+  for (let index = 0; index < words.length; index++) {
+    const { text, quoted } = words[index]!;
+    // Unquoted, a variable can become any option.
+    if (text.startsWith(COMPUTED) && !quoted) elsewhere = true;
+    const [, name, value] = /^(--[\w-]+)(?:=(.*))?$/s.exec(text) ?? [];
+    if (name === '--target' || name === '--prefix' || name === '--root') folders.push(value ?? words[++index]?.text ?? '');
+    else if (name === '--python') python = value ?? words[++index]?.text ?? '';
+    // Options may be shortened; `--pre` is one of its own.
+    else if (name !== undefined && name !== '--pre' && WHERE_TO.some((option) => option.startsWith(name))) elsewhere = true;
+    const [, option, rest = ''] = /^-[A-Za-z]*?([cefiprt])(.*)$/s.exec(text) ?? [];
+    if (option === undefined) continue;
+    const given = rest === '' ? (words[++index]?.text ?? '') : rest;
+    if (option === 't') folders.push(given);
+    if (option === 'p') python = given;
+  }
+  return { folders, elsewhere, python };
+}
+const WHERE_TO = ['--target', '--prefix', '--root', '--python', '--user', '--system', '--break-system-packages'];
 
 /** A program by its name alone, as macOS finds it too: `/usr/bin/Git` is `git`. */
 const nameOf = ({ text }: Word) => text.slice(text.lastIndexOf('/') + 1).toLowerCase();

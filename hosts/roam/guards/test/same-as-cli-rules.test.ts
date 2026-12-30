@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1';
 import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
-import { checkRules } from '../rules/check.ts';
+import { checkRules, followed } from '../rules/check.ts';
 import { checkCommand } from '../rules/check-command.ts';
 import { RISKS } from '../rules/risks.ts';
 import { RULE_CASES, type RuleCase, type Verdict } from './rule-cases.ts';
@@ -83,7 +83,7 @@ test('what only the owner may allow is told apart, however it is put', async () 
     ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined],
     // For the whole machine, or only for this project.
     ['npm install -g x', 'machine'], ['pnpm add --global x', 'machine'], ['yarn global add x', 'machine'], ['brew install x', 'machine'], ['pip install x', 'machine'],
-    ['pip install --user x', 'machine'], ['python3 -m pip install x', 'machine'], ['.venv/bin/pip install x', undefined], ['. .venv/bin/activate && pip install x', undefined], ['pip install -t lib x', undefined],
+    ['pip install --user x', 'machine'], ['python3 -m pip install x', 'machine'], ['.venv/bin/pip install x', undefined], ['pip install -t lib x', undefined],
     // Nobody can read these for sure.
     ['case $x in a) ls;; esac', 'unknown'], ['echo "unfinished', 'unknown'], ['cd $DIR && ls', 'unknown'], ['rm -rf $DIR', 'unknown'], ['git -C $DIR status', 'unknown'],
     // Another program through a variable.
@@ -101,6 +101,7 @@ test('what only the owner may allow is told apart, however it is put', async () 
 
 /** What a command touches from /work/project, far from the folders where everybody may write. */
 const written = (command: string) => checkCommand(command, '/work/project', '/home/u').touches.filter(({ writes }) => writes).map(({ path }) => path);
+const wander = (count: number) => Array.from({ length: count }, (_, index) => `cd d${index}`).join('; ');
 const asksAs = (command: string) => checkCommand(command, '/work/project', '/home/u').findings;
 
 test('a file is judged from every folder the command may be in by then', () => {
@@ -128,8 +129,113 @@ test('a file is judged from every folder the command may be in by then', () => {
 });
 
 test('a folder that changes again and again, or in too many ways, is for the owner', () => {
-  for (const command of ['while true; do cd sub; rm x; done', `${Array.from({ length: 40 }, (_, index) => `cd d${index}`).join('; ')}; rm x`]) {
+  for (const command of ['while true; do cd sub; npm test; done', `${wander(40)}; npm test`]) {
     assert.ok(asksAs(command).some(({ risk, reason }) => risk === 'unknown' && /folder/.test(reason)), command);
+    assert.ok(!asksAs(command).some(({ verdict }) => verdict === 'deny'), command);
+  }
+});
+
+test('in more folders than can be looked at no file is used, because one could be where that never runs', async () => {
+  // The folder that matters is far behind the ones the check still knows.
+  const lost = `${wander(20)}; cd / || cd ~; ${wander(20)}; cd ../../../..`;
+  for (const command of [
+    `${lost}; rm -rf *`, `${lost}; rm -rf ./*`, `${lost}; echo x > f`, `${lost}; cat id_ed25519`, `${lost}; sh -c "rm -rf *"`, 'while true; do cd sub; rm x; done',
+    `f() { rm -rf *; }; ${lost}; f`, `cd ~; ${wander(20)}; cd -; rm -rf *`,
+  ]) {
+    const { verdict, reasons } = await inRoam([command, 'deny']);
+    assert.equal(verdict, 'deny', command);
+    assert.match(reasons.join(), /uses files after it changed its folder in more ways than can be checked/, command);
+  }
+  // A full path means the same everywhere.
+  for (const command of [`${lost}; rm /tmp/x`, `${lost}; cd /tmp && rm x`, `${lost}; git status`]) assert.ok(!asksAs(command).some(({ verdict }) => verdict === 'deny'), command);
+  const calls = `${Array.from({ length: 12 }, (_, index) => `f${index}() { f${index + 1}; f${index + 1}; f${index + 1}; }`).join('; ')}; f12() { rm -rf *; }; cd / && f0`;
+  assert.ok(asksAs(calls).some(({ verdict }) => verdict === 'deny'));
+});
+
+test('links before `..` lead where the shell and the program really go', async () => {
+  const [far, near] = [join(root, 'far'), join(work, 'near')];
+  await mkdir(join(far, 'deep'), { recursive: true });
+  await mkdir(join(work, 'sub'), { recursive: true });
+  await symlink(join(far, 'deep'), near);
+  await symlink(home, join(root, 'to-home'));
+  await symlink(join(home, '.ssh'), join(work, 'keys'));
+  const places = async (command: string) => {
+    const env = new NodeExecutionEnv({ cwd: work });
+    const { touches } = checkCommand(command, work, home);
+    return Promise.all(touches.filter(({ path, writes }) => writes && path.endsWith('/f')).map(({ named }) => followed(env, named, context)));
+  };
+  const cases: readonly (readonly [command: string, place: string])[] = [
+    ['cd -P near/.. && echo x > f', join(far, 'f')], ['cd -P near && cd .. && echo x > f', join(far, 'f')], ['cd -P -- near/.. && touch ./f', join(far, 'f')],
+    ['cd near/.. && echo x > f', join(work, 'f')], ['cd near && cd .. && echo x > f', join(work, 'f')], ['cd -P -L near/.. && echo x > f', join(work, 'f')],
+    // Not the shell, but the program looks this one up.
+    ['cd near && echo x > ../f', join(far, 'f')], ['echo x > near/../f', join(far, 'f')], ['env -C near/.. touch ./f', join(far, 'f')], ['env -C near sh -c "cd .. && echo x > f"', join(far, 'f')],
+    ['cd -P near/.. && cd deep && echo x > f', join(far, 'deep/f')],
+  ];
+  for (const [command, place] of cases) {
+    const found = [...new Set(await places(command))];
+    // The words of a program with an option for its folder may be meant from either.
+    if (command.startsWith('env ')) assert.ok(found.includes(place), `${command}: ${found.join()}`);
+    else assert.deepEqual(found, [place], command);
+  }
+  for (const command of ['cd -P near && cd a && cd .. && rm x', 'set -P; cd near/.. && rm x', 'set -o physical; cd near/..', 'find . -execdir rm ./x \;', 'find . -name x -okdir sh -c "rm x" \;', 'find . -execdir ls \;']) {
+    const { verdict, risks } = await inRoam([command, 'ask']);
+    assert.equal(verdict, 'ask', command);
+    assert.ok(risks.includes(RISKS.unknown), command);
+  }
+  // What never runs is found behind the link, too.
+  for (const command of ['cd -P keys/.. && rm -rf *', 'cd -P keys/.. && rm -rf ./*', 'cd ../to-home && rm -rf ./*', 'rm -rf ../to-home/*', 'cd keys && cat id_ed25519', 'cd -P keys && cat ./id_*']) {
+    assert.equal((await inRoam([command, 'deny'])).verdict, 'deny', command);
+  }
+  // Only the link goes.
+  assert.notEqual((await inRoam(['rm ../to-home', 'ask'])).verdict, 'deny');
+});
+
+test('a working folder that is a link counts by its name and by its place', async () => {
+  const link = join(root, 'link-to-work');
+  await symlink(work, link);
+  const { touches } = checkCommand('cd .. && rm f', link, home, work);
+  assert.deepEqual(touches.filter(({ path, deletes }) => path.endsWith('/f') && deletes === undefined).map(({ path }) => path), [join(root, 'f')]);
+  const deep = join(root, 'elsewhere/link');
+  await mkdir(dirname(deep), { recursive: true });
+  await symlink(work, deep);
+  const both = checkCommand('cd .. && rm f', deep, home, work).touches.map(({ path }) => path);
+  assert.ok(both.includes(join(root, 'f')) && both.includes(join(root, 'elsewhere/f')));
+});
+
+test('Python programs are installed for this project only where the command itself shows it', async () => {
+  await mkdir(join(work, 'env/bin'), { recursive: true });
+  await writeFile(join(work, 'env/pyvenv.cfg'), '');
+  await mkdir(join(work, 'tools/bin'), { recursive: true });
+  await symlink('/usr', join(work, 'outside'));
+  const ours = [
+    'env/bin/pip install x', './env/bin/pip3 install x', 'env/bin/python -m pip install x', 'env/bin/python3.12 -I -m pip install -r requirements.txt', `${'$'}HOME/../work/env/bin/pip install x`,
+    'python3 -m venv .venv && .venv/bin/pip install x', 'cd sub && ../env/bin/pip install x', 'pip install --target lib x', 'pip install --target=./lib x', 'pip install -tlib x', 'pip install -Ut lib x', 'pip install --prefix lib --root lib x',
+    'pip install --pre --target lib -r requirements.txt', 'python3 -m pip install -t "lib" x',
+  ];
+  const machines = [
+    'pip install x', 'pip3.12 install x', 'python3 -I -m pip install x', 'python3 -mpip install x', 'python3 -W ignore -m pip install x', '/usr/bin/python3 -m pip install x',
+    // An environment that was switched on, or not.
+    '. env/bin/activate && pip install x', 'source env/bin/activate; pip install x', 'false && . env/bin/activate; pip install x', '(. env/bin/activate); pip install x', 'f() { . env/bin/activate; }; pip install x',
+    'if [ -d env ]; then . env/bin/activate; fi; python -m pip install x',
+    // A folder that is none of this project, or that nobody knows.
+    'pip install --prefix /usr x', 'pip install --prefix=/usr x', 'pip install --target / x', 'pip install --root=/ x', 'pip install -t ../lib x', 'pip install -t ~/lib x', 'pip install -t $DIR x', 'pip install $OPTS -t lib x',
+    'pip install --target lib --prefix /usr x', 'pip install --targ=/usr -t lib x', 'pip install -t outside/lib x', 'cd $DIR && pip install -t lib x', 'cd /opt; pip install -t lib x', 'pip install -t /tmp/lib x',
+    'env/bin/pip install --user x', 'env/bin/pip install --us x', 'env/bin/pip install -t /usr x', 'env/bin/pip --python /usr/bin/python3 install x', 'PIP_TARGET=/usr env/bin/pip install x', 'export PIP_USER=1; env/bin/pip install x',
+    // Programs outside this project, or in no environment.
+    '/opt/env/bin/pip install x', '../env/bin/pip install x', '~/.venv/bin/pip install x', 'outside/bin/pip install x', 'tools/bin/pip install x', 'cd $DIR && env/bin/pip install x', 'cd /opt; env/bin/pip install x',
+    // The same mistakes with others.
+    'uv pip install --system x', 'uv pip install --prefix /usr x', 'uv pip install --target=/usr x', 'uv pip install -t ../lib x', 'uv pip install --python 3.12 x', 'uv pip install -p /usr/bin/python3 x', 'uv pip install --python outside x', 'UV_SYSTEM_PYTHON=1 uv pip install x',
+    'python3 -m uv pip install --system x', 'python3 -m pipx install x', 'npm link', 'npm link x', 'pnpm link',
+  ];
+  for (const [commands, risk] of [[ours, undefined], [machines, RISKS.machine]] as const) {
+    for (const command of commands) {
+      const { verdict, risks, reasons } = await inRoam([command, 'ask']);
+      assert.equal(verdict, 'ask', command);
+      assert.equal(risks.includes(RISKS.machine), risk !== undefined, `${command}: ${reasons.join('; ')}`);
+    }
+  }
+  for (const command of ['uv pip install x', 'uv pip install --target lib x', 'uv pip install --python ./env x', 'uv pip install -p env/bin/python x', 'uv pip list']) {
+    assert.equal((await inRoam([command, 'allow'])).verdict, 'allow', command);
   }
 });
 

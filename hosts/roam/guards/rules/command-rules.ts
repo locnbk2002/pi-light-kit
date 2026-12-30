@@ -110,15 +110,16 @@ export const COMMAND_RULES: readonly CommandRule[] = [
   { run: 'pnpm add', with: ['--global'], why: INSTALLS, risk: 'machine', extra: true },
   ...all(['npm i', 'npm install'], { with: ['--location=global'], why: INSTALLS, risk: 'machine', extra: true }),
   ...all([
-    'npm add', 'npm ci', 'npm update', 'npm up', 'npm uninstall', 'npm remove', 'npm rm', 'npm link', 'pnpm i', 'pnpm install', 'pnpm update', 'pnpm up', 'pnpm remove', 'pnpm rm', 'pnpm link',
+    'npm add', 'npm ci', 'npm update', 'npm up', 'npm uninstall', 'npm remove', 'npm rm', 'pnpm i', 'pnpm install', 'pnpm update', 'pnpm up', 'pnpm remove', 'pnpm rm',
     'bun add', 'bun install', 'bun remove', 'deno install',
   ], { with: ['-g', '--global'], why: INSTALLS, risk: 'machine', extra: true }),
+  // They put a package among those of the whole machine, also without an option that says so.
+  ...all(['npm link', 'npm ln', 'pnpm link', 'pnpm ln'], { why: INSTALLS, risk: 'machine', extra: true }),
   ...all(['yarn global', 'pipx install', 'pipx upgrade', 'pipx uninstall', 'uv tool install', 'uv tool upgrade', 'uv tool uninstall', 'cargo install', 'cargo uninstall', 'go install', 'gem install', 'gem uninstall', 'gem update'], { why: INSTALLS, risk: 'machine', extra: true }),
-  { run: 'uv pip', with: ['--system', '--break-system-packages'], why: INSTALLS, risk: 'machine', extra: true },
   ...['apt', 'apt-get', 'dnf', 'yum', 'zypper', 'snap', 'flatpak', 'port', 'apk'].flatMap((name) =>
     all(['install', 'remove', 'upgrade', 'update', 'add', 'del', 'purge', 'autoremove', 'uninstall'].map((action) => `${name} ${action}`), { why: INSTALLS, risk: 'machine', extra: true })),
   { run: 'pacman', except: ['-Q*', '-Ss*', '-Si*', '-F*', '-T*', '-V', '--version', '-h', '--help'], why: INSTALLS, risk: 'machine', extra: true },
-  // `pip install` is looked at in check-command.ts: only there it can be told whether it is for one project.
+  // `pip install` and `uv pip` are looked at in check-command.ts: only there it can be told whether it is for one project.
   { run: 'brew', except: ['list', 'ls', 'info', 'search', 'deps', 'uses', 'outdated', '--prefix', '--version', '--cellar', 'config', 'doctor', 'leaves', 'desc', 'home', 'services list', 'services info'], why: INSTALLS, risk: 'machine' },
   ...all(['reboot', 'poweroff', 'shutdown', 'halt', 'loginctl terminate*', 'loginctl kill*'], { why: POWER }),
   { run: 'systemctl', with: ['*reboot*', '*poweroff*', '*halt*', '*suspend*', '*hibernate*'], why: POWER },
