@@ -47,9 +47,13 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
   call through then, as in the Pi CLI.
 
 These rules prevent accidents. They are not a sandbox: a script that builds its command or a path at run time can pass
-them. The file a path leads to is looked up once more right before `read`, `write` and `edit` run, but in the instant
-between that look and the opening of the file another program could still turn a link. For a command there is no such
-second look: only the shell knows which files it opens.
+them. The file a path leads to is looked up once more as the last thing before `read`, `write` and `edit` run, and they
+open the place found then. In the instant between, another program could still put a link in the place of a folder. For a
+command there is no such second look: only the shell knows which files it opens.
+
+A tool that waits by itself and goes on later does not pass the last look again: its start was checked. It only does not
+go on while calls are switched off. None of Pi Roam 1.12.0's own tools that ask does that. One of another plugin or an
+MCP server could; the kit does not know it, so it goes on without that check too, and could start something new then.
 
 The same instant is there between the last look at a plugin's code and Pi Roam's own reading of it. Whether a plugin reads
 its files while it runs is told by its source (`pluginFile`, `chord.external`); one that opens them in another way is not
@@ -69,11 +73,17 @@ does not run. When somebody refuses, nobody answers within a week, or the agent 
 agent is told not to try another way. An answer that was not used before its session was archived counts for nothing
 after a restore, also when the kit was off meanwhile: Pi Roam keeps the time of its last archive, and an older answer
 counts no more. When something else is archived in the moment between an answer and the call, the agent asks once more.
+Both times come from the computer's clock, so an answer can count wrongly when somebody sets that clock back in between.
 
-The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command, the
-old and the new text of an edit, what the ids in the arguments stand for, and each plugin whose code would run with its
-folder and changed files, or that it has no fixed version. A long text has to be opened before "Allow once" works. Nobody is asked about a call of
-more than 20,000 characters; the agent is told to split it. Characters that a page does not show are written as
+An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
+For that, and to end the call when its week is over, Pi Roam keeps the session's worker process running while a call
+waits.
+
+The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command,
+the old and the new text of an edit, what the ids in the arguments stand for, and each plugin whose code would run with
+its folder and changed files, or that it has no fixed version. The changed files are those that could be told; the yes
+holds for all code of these plugins. A long text has to be opened before "Allow once" works. Nobody is asked about a
+call of more than 20,000 characters; the agent is told to split it. Characters that a page does not show are written as
 `\u{202e}`; where the call has such text itself, its backslash is doubled.
 
 | Question | Who may answer |
@@ -105,13 +115,19 @@ differs" every difference. The strictest answer of the rules and the guard scrip
 
 A command is judged from every folder it may run in: after `false && cd /tmp`, both. A command the kit cannot read for
 sure asks the owner, and so does one with too many possible folders or files, or with a variable that makes another
-program run (`LD_PRELOAD`, `GIT_SSH_COMMAND`). What never runs is searched for all the same.
+program run (`LD_PRELOAD`, `GIT_SSH_COMMAND`). What never runs is searched for all the same. The guards' own files and
+Pi Roam's settings are looked for from the same folders, also behind `env -C`, `make -C` or in a subshell. Where only the
+shell knows the folder or the end of a name, and what is known of it leads to the guards, the command does not run.
+
+`pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
+`.venv/bin/pip install x`, `uv pip install --python .venv/bin/python x`. An environment that is switched on proves
+nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask.
 
 ### Before an update, a rollback or a removal
 
 While the kit is off, a call that waits runs unchecked as soon as its session wakes, and agents at work go on unchecked.
 So before you change the kit, on the machine Pi Roam runs on and as its user (`pi-roam status` names the data folder),
-keep this order:
+keep this order. Do not run `resume` while `withdraw` runs: it can still withdraw a question that was asked after that.
 
 1. `node hosts/roam/approvals/waiting-calls.mjs refuse <data folder>`: from now on every call of every agent is refused,
    also one that is allowed afterwards. This stays until step 8, through restarts and new versions.

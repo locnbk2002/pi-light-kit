@@ -17,6 +17,7 @@ export const messages = kitPlugin.messages({
     // By its kind, such as `pi.markdown-documents.document`.
     thing: 'Names',
     plugins: 'Plugin code that would run',
+    wholePlugins: 'Your answer holds for all code of these plugins as it is now. The changed files named here are only those that could be told.',
     unfixed: 'No fixed version: nobody can look at this code before it runs.',
     ownerOnly: (risks: string) => `Only the owner may answer: ${risks}.`,
     onceOnly: 'Allows exactly this call, once.',
