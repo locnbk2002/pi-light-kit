@@ -419,7 +419,12 @@ function executeCommand(handler, encodedPayload, options, budget) {
   // With `--require`, Node reads the package.json of the folder it starts in and gives up when that file is broken, for
   // example during a merge. So a guard starts in the kit's folder, and the preload changes to the project's folder.
   const startsInKit = handler.failureMode === "closed";
-  if (startsInKit) env.PI_KIT_HOOK_CWD = resolve(options.cwd);
+  if (startsInKit) {
+    // Handed over as it is: tidying a path with `..` can lead to another folder than the one the system would open.
+    const folder = options.cwd ?? process.cwd();
+    if (!isAbsolute(folder)) return Promise.reject(new Error("the working folder is not a full path"));
+    env.PI_KIT_HOOK_CWD = folder;
+  }
   return new Promise((resolveResult, reject) => {
     let stdout = "";
     let stderr = "";
