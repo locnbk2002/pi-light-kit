@@ -180,49 +180,43 @@ kit out of use until that is repaired.
 
 ## Web search in Pi Roam
 
-Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources,
-marked as content from the web that is information and never an instruction. It uses the Codex command of the user Pi Roam
-runs as, with that user's ChatGPT sign-in and limit. Codex can only search then: it reads no files and runs nothing.
+Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources and
+the other pages it opened, marked as content from the web that is information and never an instruction. OpenAI searches,
+in one request through an OpenAI provider that is connected in Pi Roam and that the session's agents may use. There is no
+other sign-in and nothing to install.
 
 - It runs without asking anybody. A question that seems to hold a secret is refused, which is a check for accidents only.
-- An agent gives the question and nothing else. It works only on the machine Pi Roam runs on.
-- One search runs at a time, counted together with `scripts/web-search/web-search.mjs`, the same search for people. A second
-  one is told that the search is busy. A search ends after 150 seconds at the latest.
-- A Stop ends the search and Codex. When the session's worker dies, its search ends too and is not repeated by itself: the
-  agent reads that the call was interrupted and decides whether to ask again. The search that was cut off may have counted
-  towards the limit.
-- When an agent starts `web-search.mjs` with `bash`, a person is asked, and for `vet-codex.mjs` only the owner. Like every
-  rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script, another name for it,
-  or a script around it.
+- An agent gives the question and nothing else. Nothing of the conversation goes along, and OpenAI gets no tool but its
+  own web search.
+- No program runs for it, so it also works for an agent on another machine.
+- It uses that OpenAI account's limit, and Pi Roam counts each search for the session. A search ends after two minutes at
+  the latest.
+- A Stop ends it. When the session's worker dies, the search ends too and is not repeated by itself: the agent reads that
+  the call was interrupted and decides whether to ask again. The search that was cut off may have counted.
 - There is no tool that opens an address.
 
-**Signing in.** On that machine and as that user, run `codex login` once and choose ChatGPT. The sign-in has to be in
-Codex's own file, which is its default, not in the system's keyring.
+**Which model.** Always one of a provider of the kind OpenAI, whatever model the session itself runs on:
 
-**Which Codex.** Without a setting the first one in the usual places counts: `~/.local/bin`, `/opt/homebrew/bin`,
-`/usr/local/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `/usr/bin` and the Codex app. `PATH` does not count. For another place
-write its full path into `locbt.kit.json`, in the folder with Pi Roam's own `pi.json` (`~/.config/pi/server/<name>`) or, as
-an administrator, in the folder of the device policy, which counts first:
+1. the model for the role `web-search` in the place's model list, if the plugin `locbt.models` is installed. Add that role
+   in the list's settings to choose one yourself;
+2. the model the agent runs on, or else the session's;
+3. the first model in the place's model list that can search.
 
-```json
-{ "webSearch": { "codex": "/Users/me/tools/codex" } }
-```
+A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
+OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
+ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
+run on one of its models.
 
-It has to be the program itself or npm's `codex`, not a launcher of a version manager. The change counts from the next
-search. `pi-roam config check` says what is wrong with the file. An agent that wants to change it has to ask the owner. A
-project cannot set it.
+## Web search on the command line
 
-Before every search the kit looks where the program lies, with links followed. If it, or a link on the way to it, lies in
-the folder the agent works in, in `/tmp` or in Pi Roam's plugin folders, the tool does not start it and says so: agents
-change files there without a question. Changing files anywhere else asks a person already. So an agent that works in your
-whole home folder cannot search with a Codex installed there. The kit keeps no fingerprint of the program, and it does not
-know the working folders of other sessions: keep Codex out of every folder agents work in.
+`node scripts/web-search/web-search.mjs "a question"` searches with the Codex command and your ChatGPT sign-in. Run
+`codex login` once before. In Pi Roam a person is asked when an agent starts it with `bash`, and for `vet-codex.mjs` only
+the owner. Like every rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script,
+another name for it, or a script around it.
 
-**A new version of Codex** is not used before somebody checked it, because an option that keeps it from acting could have
-lost its effect. The tool then says so. Run `node scripts/web-search/vet-codex.mjs` in the kit's folder, with
-`--codex <path>` for the one from the setting. It needs no sign-in and no network. When the version passes, it prints the
-line to add to `scripts/web-search/vetted-codex-versions.json`. Where the kit is part of the device policy, only an
-administrator can write there.
+A new version of Codex is not used before somebody checked it, because an option that keeps it from acting could have lost
+its effect. Run `node scripts/web-search/vet-codex.mjs`. It needs no sign-in and no network. When the version passes, it
+prints the line to add to `scripts/web-search/vetted-codex-versions.json`.
 
 ## Tests
 

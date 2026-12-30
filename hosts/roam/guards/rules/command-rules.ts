@@ -164,14 +164,12 @@ export const COMMAND_RULES: readonly CommandRule[] = [
   { run: 'pi', with: ['--auto-approve', '--unrestricted', '--no-extensions', '-ne'], why: 'starts the Pi CLI without its guards', risk: 'settings' },
 ];
 
-const SEARCHES = "starts the kit's web search with settings of its own, which is for people: agents use the tool locbt__kit__web_search";
 /**
  * The kit's own scripts for people, by their names. This catches the direct ways to start them, not a copy, another name
  * or a script around them, like every rule here that reads a command's text.
  */
 export const KIT_SCRIPTS: Readonly<Record<string, { readonly why: string; readonly risk?: Risk }>> = {
-  'web-search.mjs': { why: SEARCHES },
-  'run-search.mjs': { why: SEARCHES },
+  'web-search.mjs': { why: "starts the kit's web search with Codex, which is for people: agents use the tool locbt__kit__web_search" },
   'vet-codex.mjs': { why: 'runs a Codex version that nobody has checked yet', risk: 'unknown' },
 };
 /** Programs that run a script they are given. */

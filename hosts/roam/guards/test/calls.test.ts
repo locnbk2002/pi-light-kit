@@ -253,6 +253,14 @@ test('on another machine nothing runs, not even a guard', async () => {
   assert.equal(started(), 0);
 });
 
+test('the web search works for an agent on another machine too: nothing of it runs there', async () => {
+  const { run, started } = gate();
+  const { answer, ran } = await run('locbt__kit__web_search', { question: 'q' }, { conversation: 'child' });
+  assert.equal(answer, undefined);
+  assert.ok(ran);
+  assert.equal(started(), 0);
+});
+
 test('a subagent goes to another machine for nobody, whatever names it, and one that is there already runs nothing', async () => {
   const { run, asked, started } = gate({ approvals: async () => ({ kind: 'run' }) });
   for (const tool of ['pi__subagents__tools__spawn', 'pi__subagents__tools__update']) {

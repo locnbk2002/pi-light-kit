@@ -37,8 +37,9 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__context__tools__read: 'reads this conversation',
 
   // The kit's own. It does reach outside, and the owner wants it without a question: the call holds a question and nothing
-  // else, the script refuses one with a secret in it, and Codex can do nothing but search.
-  locbt__kit__web_search: "sends one question, checked for secrets, to a web search with the owner's ChatGPT sign-in and limit",
+  // else, one with a secret in it is refused, and the request to OpenAI holds no other tool and nothing of the session.
+  // Nothing runs on a machine, so it does not matter where the agent works.
+  locbt__kit__web_search: 'sends one question, checked for secrets, to the web search of an OpenAI provider this session may use',
 
   // Subagents: every tool they call passes this gate too.
   pi__subagents__tools__send: 'messages a subagent of this session',
