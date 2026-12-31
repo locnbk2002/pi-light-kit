@@ -35,9 +35,10 @@ for (const [kit, expected] of [...PLACES.map((place) => [place, commandsFor(plac
       for (let some = left.splice(0, AT_ONCE); some.length > 0; some = left.splice(0, AT_ONCE)) {
         const results = await world.run(some.map(({ command }) => callAnswer('bash', { command })));
         assert.equal(results.length, some.length);
-        some.forEach(({ command, outcome }, index) => {
+        some.forEach(({ command, outcome, says }, index) => {
           const { text } = results[index]!;
-          if (outcomeOf(text) !== outcome) wrong.push(`${command}\n  in ${kit}: ${outcomeOf(text)}, not ${outcome}: ${text.slice(0, 500)}`);
+          if (says !== undefined && !says.test(text)) wrong.push(`${command}\n  in ${kit}: did not do its work: ${text.slice(0, 500)}`);
+          else if (outcomeOf(text) !== outcome) wrong.push(`${command}\n  in ${kit}: ${outcomeOf(text)}, not ${outcome}: ${text.slice(0, 500)}`);
         });
       }
     }));

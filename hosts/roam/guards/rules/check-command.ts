@@ -112,7 +112,7 @@ const NO_INPUT: Input = { assignments: [] };
 
 /** Run what stands behind them as it is: decided as that command. The options that take a word, and how many words come before the command. */
 const MODIFIERS: Readonly<Record<string, { readonly valued: readonly string[]; readonly skip?: number }>> = {
-  time: { valued: ['-f', '-o'] }, timeout: { valued: ['-k', '-s', '--signal', '--kill-after'], skip: 1 }, nice: { valued: ['-n', '--adjustment'] },
+  time: { valued: ['-f', '-o', '--format', '--output'] }, timeout: { valued: ['-k', '-s', '--signal', '--kill-after'], skip: 1 }, nice: { valued: ['-n', '--adjustment'] },
   ionice: { valued: ['-c', '-n', '-p'] }, stdbuf: { valued: ['-i', '-o', '-e'] }, setsid: { valued: [] }, command: { valued: [] },
   builtin: { valued: [] }, exec: { valued: ['-a'] }, caffeinate: { valued: ['-t', '-w'] },
   npx: { valued: ['-p', '--package'] }, bunx: { valued: [] }, uvx: { valued: ['--from', '--with'] },
@@ -392,6 +392,13 @@ class Check {
       if (inner === undefined) {
         this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
         return stays;
+      }
+      if (name === 'time') {
+        // It writes its result there.
+        for (const [index, { text }] of words.slice(0, words.length - inner.length).entries()) {
+          const file = /^(?:-o|--output)$/.test(text) ? words[index + 1]?.text : /^(?:-o|--output=)(.+)$/.exec(text)?.[1];
+          if (file !== undefined) this.#touch(file, from, { writes: true, sure: true, contents: false });
+        }
       }
       if (inner.length > 0) {
         const after = this.#words(inner, input, from, depth + 1);
@@ -785,7 +792,7 @@ class Check {
       if (value === undefined) continue;
       const path = /^(?:\/|~|\.\.?(?:\/|$))|\//.test(value);
       if (path || files || /^\./.test(value)) this.#touch(value, from, { writes, sure: true, contents, script: index === script });
-      else if (!/\s/.test(value)) this.#touch(value, from, { writes, sure: false, contents });
+      else if (!/\s/.test(value)) this.#touch(value, from, { writes, sure: false, contents, script: index === script });
     }
     if (words[0]!.text.includes('/')) this.#touch(words[0]!.text, from, { writes: false, sure: true, contents: true });
   }
@@ -873,18 +880,19 @@ function behind(words: readonly Word[], { valued, skip = 0 }: { readonly valued:
   return isComputed(words[index]) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!.text) ? undefined : words.slice(index);
 }
 
-/** Which of `words` names the script that runs, also behind `timeout` and the like; `undefined` without one or in doubt. */
+/**
+ * Which of `words` names the script that runs, also behind `timeout`; `undefined` without one or in doubt. Other programs in
+ * front of it may do more than start it, as `time -o` writes a file.
+ */
 function scriptAt(words: readonly Word[]): number | undefined {
   const [program] = words;
   if (program === undefined || isComputed(program)) return undefined;
   if (/^[^/]+\//.test(program.text)) return 0;
   const name = nameOf(program);
-  const starter = own(MODIFIERS, name) ?? (name === 'env' || name === 'nohup' ? own(WRAPPERS, name) : undefined);
-  if (starter !== undefined) {
-    const inner = behind(words, starter) ?? [];
-    const start = name === 'env' ? inner.findIndex(({ text }) => !/^[A-Za-z_]\w*=/.test(text)) : 0;
-    const at = start < 0 ? undefined : scriptAt(inner.slice(start));
-    return at === undefined ? undefined : words.length - inner.length + start + at;
+  if (name === 'timeout') {
+    const inner = behind(words, MODIFIERS.timeout!) ?? [];
+    const at = scriptAt(inner);
+    return at === undefined ? undefined : words.length - inner.length + at;
   }
   if (!INTERPRETERS.has(name)) return program.text.startsWith('/') ? 0 : undefined;
   const at = words.findIndex(({ text }, index) => index > 0 && !PLAIN_OPTIONS.has(text));

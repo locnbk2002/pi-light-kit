@@ -409,7 +409,7 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
   /** The one word of a run that only says which script of the kit's skills runs, or in which of their folders. */
   const harmlessWord = new Map<Run, number>();
   for (const run of runs) if (run.script !== undefined && (await leadsToSkills(run, run.script))) harmlessWord.set(run, run.script);
-  if (runs.every((run) => !EXECUTORS.has(run.program) || harmlessWord.has(run))) {
+  if (harmlessWord.size > 0 && runs.every((run) => !EXECUTORS.has(run.program) || harmlessWord.has(run))) {
     for (const run of runs) if (run.program === 'cd' && run.words.length === 2 && (await leadsToSkills(run, 1))) harmlessWord.set(run, 1);
   }
   const executes = runs.some(({ program }) => EXECUTORS.has(program));

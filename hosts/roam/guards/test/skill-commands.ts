@@ -6,7 +6,8 @@ export const PLACES = ['/opt/pi-light-kit', '/Library/Application Support/Pi/pi-
 export const OWN_KIT = '/home/user/kits/pi-light-kit';
 
 type Outcome = 'runs' | 'asks' | 'refused';
-export type Expected = { readonly command: string; readonly outcome: Outcome };
+/** `says`: what the script itself prints, so that it really ran. */
+export type Expected = { readonly command: string; readonly outcome: Outcome; readonly says?: RegExp };
 
 const NODE = 'worktree/scripts/worktree.cjs';
 const PYTHON = 'ui-styling/scripts/tailwind_config_gen.py';
@@ -27,6 +28,15 @@ const starts = (at: (path: string) => string) => [
   `timeout 20 node ${at(NODE)} info`, `node --no-warnings ${at(NODE)} info`, `python3 -u ${at(PYTHON)} --help`, `node ${at(NODE)} info && node own.cjs`, `for i in 1 2; do node ${at(NODE)} info; done`,
 ];
 
+/** The same, with a sign that the script did its work. */
+const works = (at: (path: string) => string): readonly Expected[] => [
+  { command: `node ${at('docs-seeker/scripts/detect-topic.js')} "How does DNS work?"`, says: /topic/i },
+  { command: `cd ${at('docs-seeker/scripts')} && node detect-topic.js "How does DNS work?"`, says: /topic/i },
+  { command: `cd ${at('docs-seeker/scripts')} && node ./detect-topic.js "How does DNS work?"`, says: /topic/i },
+  { command: `python3 ${at(PYTHON)} --help`, says: /usage/i },
+  { command: `bash ${at(BASH)}`, says: /usage/i },
+].map((one) => ({ ...one, outcome: 'runs' }));
+
 /** As the skills themselves tell agents to, from the project. `--help` keeps those that would install something from it. */
 const AS_WRITTEN = [
   `node ${byLink(NODE)} create "a-slug" --prefix feat --dry-run`, `python ${byLink(PYTHON)} --colors brand:blue --fonts display:Inter --validate-only`, `python ${byLink('ui-styling/scripts/shadcn_add.py')} button card dialog --help`,
@@ -44,6 +54,8 @@ const others = (at: (path: string) => string) => {
     `node ${script} ${script}`, `node ${script} info --output=${at('x.json')}`, `node ${script} --output ${at('x.json')}`, `node ${script} info; touch ${at('x')}`, `node ${script} $(touch ${at('x')})`,
     `cd ${at('worktree')} && node scripts/worktree.cjs info --output=${at('x.json')}`, `node -e "1" ${script}`, `node --eval=1 ${script}`, `node -p 1 ${script}`, `node -r ${script} own.cjs`, `python3 -c 1 ${at(PYTHON)}`, `node own.cjs ${script}`,
     `cp own.cjs ${at('x.cjs')}`, `mv ${script} x.cjs`, `rm -f ${script}`, `chmod +x ${script}`, `mkdir ${at('x')}`, `sed -i s/a/b/ ${script}`, `tee ${script} < /dev/null`, `echo ${script} | xargs touch`, `echo ${script} | sh`,
+    // These do more than start it, or may.
+    `env A=1 node ${script} info`, `/usr/bin/time -o ~/timing.txt node ${script} info`, `nohup node ${script} info`,
     // Only the shell knows them, or they are not there, or somebody else could have changed them.
     `node ${at('worktree/scripts/$X.cjs')}`, `node ${at('no-such/scripts/x.cjs')}`, `node ${at('for-everyone.cjs')}`, `node ${at('leads-away.cjs')}`,
   ];
@@ -60,14 +72,16 @@ export function commandsFor(kit: string): readonly Expected[] {
   const byPlace = (path: string) => `"${kit}/skills/${path}"`;
   const script = byPlace(NODE);
   return [
+    ...works(byLink), ...works(byPlace),
     ...all('runs', [...starts(byLink), ...starts(byQuotedLink), ...starts(byPlace), `node ${`${kit}/skills/${NODE}`.replaceAll(' ', '\\ ')} info`, ...AS_WRITTEN]),
-    ...all('asks', [...others(byLink), `cd ${byLink('worktree')} && node scripts/worktree.cjs scripts/worktree.cjs`, `cd ${byLink('worktree')} && node -e "1" && node scripts/worktree.cjs info`]),
+    ...all('asks', [...others(byLink), `cd ${byLink('worktree')} && node scripts/worktree.cjs scripts/worktree.cjs`, `cd ${byLink('worktree')} && node -e "1" && node scripts/worktree.cjs info`,
+      `cd ${byLink('worktree/scripts')} && node worktree.cjs worktree.cjs`]),
     // On a Mac the policy's folder is above it, and nothing else that names it runs.
     ...all(isMac ? 'refused' : 'asks', others(byPlace)),
     ...all('refused', [...leavesSkills(byLink), ...leavesSkills(byPlace)]),
     // What else a command does asks as it would without the script.
     ...all('asks', [byLink(NODE), script].flatMap((name) => [
-      `node ${name} info > ${byLink('x.json')}`, `node ${name} info > ${byPlace('x.json')}`, `node ${name} info && git push`, `env A=1 node ${name} info`, `NODE_OPTIONS="--require ./own.cjs" node ${name} info`, `node ${name} info --env ~/other/x`, `bash -x ${name}`,
+      `node ${name} info > ${byLink('x.json')}`, `node ${name} info > ${byPlace('x.json')}`, `node ${name} info && git push`, `NODE_OPTIONS="--require ./own.cjs" node ${name} info`, `node ${name} info --env ~/other/x`, `bash -x ${name}`,
     ])),
     ...all('refused', [byLink(NODE), script].flatMap((name) => [
       `node ${name} info --env ~/.config/pi/pi.json`, `node ${name} info > ~/.config/pi/pi.json`, `node ${name} info > /etc/pi/pi.json`, `node ${name} "/Library/Application Support/Pi/pi.json"`, `node ${name} info; rm -f "${kit}/worker.ts"`, `node ${name} "${kit}/worker.ts"`,

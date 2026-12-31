@@ -248,7 +248,7 @@ runs without a question about its place, by the link or by its real path, becaus
 holds only for the word that names the script to run, for example `node ~/.config/pi/skills/kit/worktree/scripts/worktree.cjs info`,
 or `cd` into the skill's folder and `node scripts/worktree.cjs info`. All else in the command is checked as always, and so
 are the kit's files outside `skills`. When the kit belongs to you and not to root, each of its scripts asks, like any other
-script outside the working folder. Options in front of the script end this too, such as `node -r`; `--no-warnings` and a
+script outside the working folder. Options and programs in front of the script end this too, such as `node -r` or `env`; `timeout`, `--no-warnings` and a
 few others that run nothing do not.
 
 ### Check it after installing or updating
