@@ -6,17 +6,21 @@ import { join } from 'node:path';
 import type { Extension, PromptSection } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { noRequestText, requestText, workflowText } from '../../../core/routing/texts.ts';
+import { WEB_SEARCH } from '../guards/tool-rules.ts';
 import { roamPromptText } from '../prompt-text.ts';
 import { standingIn } from './authority.ts';
 import { ROUTE_TOOL } from './contract.ts';
 import { ROAM_WORDS } from './words.ts';
 
-/** The kit's texts as they are in its folder `kit` when it loads. */
-export function kitTexts(kit: string): { readonly tools: string; readonly workflow: string } {
+/** The kit's texts as they are in its folder `kit` when it loads; the tool map for an agent with the web search and without. */
+export function kitTexts(kit: string): { readonly tools: string; readonly toolsWithoutSearch: string; readonly workflow: string } {
   const read = (...path: string[]) => readFileSync(join(kit, ...path), 'utf8');
-  const rules = readdirSync(join(kit, 'rules')).filter((name) => name.endsWith('.md')).sort();
+  const rules = readdirSync(join(kit, 'rules')).filter((name) => name.endsWith('.md')).sort().map((name) => read('rules', name));
+  const toolMap = read('hosts', 'roam', 'tool-map.md');
+  const tools = (webSearch: boolean) => roamPromptText({ toolMap, rules, kitDir: kit, webSearch });
   return {
-    tools: roamPromptText({ toolMap: read('hosts', 'roam', 'tool-map.md'), rules: rules.map((name) => read('rules', name)), kitDir: kit }),
+    tools: tools(true),
+    toolsWithoutSearch: tools(false),
     workflow: workflowText(read('core', 'routing', 'workflow.md'), ROAM_WORDS),
   };
 }
@@ -34,16 +38,16 @@ Name a plan's folder \`plans/{time}-{slug}/\` and a report \`plans/reports/{type
 /** `harness`: the session's harness once it is open. */
 export function routingSections(kit: string, harness: () => OpenHarness | undefined): NonNullable<Extension['sections']> {
   const texts = kitTexts(kit);
-  const offered = ({ agent }: Parameters<PromptSection['render']>[0]) => agent.callable.some(({ name }) => name === ROUTE_TOOL);
+  const has = ({ agent }: Parameters<PromptSection['render']>[0], tool: string) => agent.callable.some(({ name }) => name === tool);
   return [
-    { key: 'locbt-kit', render: () => texts.tools },
+    { key: 'locbt-kit', render: (input) => (has(input, WEB_SEARCH) ? texts.tools : texts.toolsWithoutSearch) },
     { key: 'locbt-session', render: (input) => (input.env === undefined ? undefined : sessionText(input.env.cwd, new Date())) },
     // Without the tool nothing can be routed, so nothing says that it has to be.
-    { key: 'locbt-workflow', render: (input) => (offered(input) ? texts.workflow : undefined) },
+    { key: 'locbt-workflow', render: (input) => (has(input, ROUTE_TOOL) ? texts.workflow : undefined) },
     {
       key: 'locbt-request',
       render: async (input, context) => {
-        if (!offered(input)) return undefined;
+        if (!has(input, ROUTE_TOOL)) return undefined;
         const now = await harness()?.durable.commit((tx) => standingIn(tx, input.conversationId), context);
         if (now === undefined) return undefined;
         return now.request === undefined ? noRequestText(now.task, ROAM_WORDS) : requestText({ id: now.request.id }, ROAM_WORDS);

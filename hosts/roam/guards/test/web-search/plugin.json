@@ -1,0 +1,8 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "locbt.web-search",
+  "version": "0.0.0",
+  "title": "Stand-in for the web search",
+  "description": "For the kit's own tests: the tool of the plugin locbt.web-search, which writes down what reaches it and sends nothing.",
+  "requires": ["pi.harness"]
+}

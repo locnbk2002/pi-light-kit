@@ -1,5 +1,5 @@
-// The kit in a Pi Roam session's worker: the gate every tool call of the session's agents passes, the web search, and the
-// workflow: its texts in the prompt, the tool that records a route, and what the owner's own words allow.
+// The kit in a Pi Roam session's worker: the gate every tool call of the session's agents passes, and the workflow:
+// its texts in the prompt, the tool that records a route, and what the owner's own words allow.
 // Never import a file that uses `import.meta`, `__dirname` or `__filename` from here: Pi Roam cannot build it.
 import { homedir } from 'node:os';
 import { agentKind, contribute, type Ctx, defineFacet, type EpochMs, type PersonId, type PiRoamPrincipal } from '@earendil-works/pi-roam/v1';
@@ -15,6 +15,7 @@ import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
 import { readPluginList, readServerStart } from './hosts/roam/guards/plugin-code.ts';
+import { questionCheck } from './hosts/roam/guards/question-check.ts';
 import { runningPi } from './hosts/roam/guards/roam-settings.ts';
 import { RoutingToolsKind } from './hosts/roam/routing/contract.ts';
 import { workflowIsOn } from './hosts/roam/routing/held-switches.ts';
@@ -22,9 +23,6 @@ import { routingSections } from './hosts/roam/routing/sections.ts';
 import { withSpokenYes } from './hosts/roam/routing/spoken-approvals.ts';
 import { routeTool } from './hosts/roam/routing/tool.ts';
 import { noteTypedMessages } from './hosts/roam/routing/typed-messages.ts';
-import { searchAccess } from './hosts/roam/web-search/provider.ts';
-import { questionCheck } from './hosts/roam/web-search/question.ts';
-import { webSearchExtension } from './hosts/roam/web-search/tool.ts';
 import { kitPlugin } from './plugin.ts';
 
 export default defineFacet((host, facet) => {
@@ -50,6 +48,7 @@ export default defineFacet((host, facet) => {
         plugins: readPluginList(session),
         serverStart: readServerStart(session),
         refusal: (context) => refusal(session, context),
+        checkQuestion: questionCheck(own.kit),
         logEarlier: (tool) => logEarlierYes(homedir(), tool),
         approvals: withAutomaticYes((context) => chord(async (ctx) => (await ctx.get(Answers, { session })).automatic({}, ctx), context), withSpokenYes({
           on: () => workflowIsOn(held.value),
@@ -57,7 +56,6 @@ export default defineFacet((host, facet) => {
           ownerSaid: ({ person, at }, context) => chord(async (ctx) => (await ctx.get(Answers, { session })).ownerSaid({ person: person as PersonId, at: at as EpochMs }, ctx), context),
         }, askPeople(session, leftovers))),
       }),
-      webSearchExtension({ name: kitPlugin.id('web-search'), checkQuestion: questionCheck(own.kit), access: searchAccess(self) }),
     ]);
   });
   // After the gate, which has to be there also when something of this fails.

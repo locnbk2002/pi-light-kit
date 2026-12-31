@@ -47,12 +47,13 @@ import { type Installation, onThisMachine } from './installation.ts';
 import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
 import { fullPath, openedPath } from './opened-path.ts';
 import { codeToRun, type ReadPluginList } from './plugin-code.ts';
+import { type QuestionCheck, searchProblem } from './question-check.ts';
 import { contentOf, isWithin, type Places, placeSeen, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
 import { checkRules } from './rules/check.ts';
 import { DOTENV, namesSecretFile, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
 import { mayCover, sessionCover } from './session-cover.ts';
-import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
+import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule, WEB_SEARCH } from './tool-rules.ts';
 
 export type GateOptions = {
   /** The extension's name. */
@@ -74,6 +75,8 @@ export type GateOptions = {
   /** Why every call is refused now; `undefined` when none is. */
   readonly refusal: (context: Context) => Promise<string | undefined>;
   readonly approvals: Approvals;
+  /** The kit's check of what a web search may send. */
+  readonly checkQuestion: QuestionCheck;
   /** Writes down that a call of this tool runs because of an earlier yes; never fails. */
   readonly logEarlier: (tool: string) => Promise<void>;
   readonly limits?: Limits;
@@ -339,6 +342,12 @@ export function gateExtension(options: GateOptions): Extension {
     if (call.name === 'bash' && call.arguments.command === PROBE) return probe(api, context);
     if (rule.kind === 'guard') return guard(call.name as GuardedTool, call, open, api, context);
     const args = frozenCopy(call.arguments);
+    if (rule.kind === 'question') {
+      const problem = searchProblem(args, options.checkQuestion);
+      if (problem !== undefined) return { block: `${call.name} did not run. ${problem}` };
+      open.permit = { arguments: args, location: await within(limits.callMs, context, (limited) => locationOf(api.conversationId, limited)) };
+      return undefined;
+    }
     const home = homedir();
     const folders = pluginFolders({ home, pi: piFolders });
     const found = await within(limits.callMs, context, async (limited) => {
@@ -424,6 +433,9 @@ export function gateExtension(options: GateOptions): Extension {
       tool: name,
       wrap: (tool) => ({
         ...tool,
+        // Its plugin lets nobody call it, and the lock opens it to scripts. So the search is there exactly as long as this
+        // lock is, also while a kit is replaced by one that has a search of its own.
+        ...(name === WEB_SEARCH ? { deferred: true, callers: ['tools'] } : {}),
         execute: async (args, api, context) => {
           const no = (why: string) => new Error(`${name} did not run: ${why}`);
           const open = calls.get(api.taskId);

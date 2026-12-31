@@ -10,5 +10,5 @@
     "types": ["node"]
   },
   "include": ["core/**/*.ts", "extensions/workflow-routing/**/*.ts", "hosts/**/*.ts"],
-  "exclude": ["hosts/roam/guards", "hosts/roam/approvals", "hosts/roam/web-search", "hosts/roam/routing"]
+  "exclude": ["hosts/roam/guards", "hosts/roam/approvals", "hosts/roam/routing"]
 }

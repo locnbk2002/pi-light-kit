@@ -2,14 +2,15 @@
 // compares the names with the tools a real session offers. A tool that is not listed here asks.
 //
 // "Harmless" means: it only reads what the agents' own role already shows them, or it adds to content people see
-// inside Pi Roam. It runs no code, reaches nothing outside, and changes no access, setting, instruction or plugin. The one
-// exception is the kit's own web search, with its reason below.
+// inside Pi Roam. It runs no code, reaches nothing outside, and changes no access, setting, instruction or plugin.
 
 export type ToolRule =
   /** The kit's guard scripts decide. */
   | { readonly kind: 'guard' }
   /** Runs without a check. */
   | { readonly kind: 'allow'; readonly why: string }
+  /** Runs without a person once the kit's own check found no secret in its question. */
+  | { readonly kind: 'question' }
   /** Never runs, whoever would approve it. */
   | { readonly kind: 'refuse'; readonly why: string }
   /** A person decides. */
@@ -36,11 +37,7 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__context__tools__search: 'searches this conversation',
   pi__context__tools__read: 'reads this conversation',
 
-  // The kit's own. It does reach outside, and the owner wants it without a question: the call holds a question and nothing
-  // else, one with a secret in it is refused, and the request to OpenAI holds no other tool and nothing of the session.
-  // Nothing runs on a machine, so it does not matter where the agent works.
-  locbt__kit__web_search: 'sends one question, checked for secrets, to the web search of an OpenAI provider this session may use',
-
+  // The kit's own.
   locbt__kit__routing__route: 'writes down how the agent understands the current request; it allows nothing that would ask otherwise unless the words themselves name it',
 
   // Subagents: every tool they call passes this gate too.
@@ -116,6 +113,21 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__tools__coding__config: SWITCHES,
   pi__vcs__tools__config: SWITCHES,
 };
+
+/**
+ * The web search of the optional plugin `locbt.web-search`. It reaches outside, and the owner wants it without a card for
+ * each search. So the gate looks at the question itself, with the kit's code, and locks the tool: it runs once, with
+ * exactly the checked question. Nothing of it runs on a machine, so it does not matter where the agent works.
+ *
+ * This says nothing about the plugin's own code, which could send anything. Neither would a card for each search: code in
+ * Pi Roam reads the session and reaches the network without any tool call. What protects there is the question before
+ * plugin code runs (`PLUGINS` below), and where approvals are automatic nobody is asked that. For the same reason nobody
+ * looks whose tool has this name.
+ *
+ * The plugin's tool can be used only while a gate locks this name and opens it. So the name stays in `FENCED_TOOLS` only
+ * as long as the gate checks the question.
+ */
+export const WEB_SEARCH = 'locbt__web_search__search';
 
 const HERE = 'agents work only on the machine Pi Roam runs on, because the kit cannot check their calls on another one. Leave `machine` out';
 
@@ -240,7 +252,7 @@ export const ASKS: Readonly<Record<string, string>> = {
 };
 
 /** The tools that run only as they were checked or approved, and once: all that ask, and those whose arguments decide. */
-export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, ...Object.keys(ASKS), ...Object.keys(DEPENDS)];
+export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, WEB_SEARCH, ...Object.keys(ASKS), ...Object.keys(DEPENDS)];
 
 /**
  * The one tool that has to run twice: the restart it asks for cuts it off, and the second run only answers, because it
@@ -253,6 +265,7 @@ const TERMINALS = 'pi__terminals__';
 
 export function toolRule(name: string): ToolRule {
   if (isGuarded(name)) return { kind: 'guard' };
+  if (name === WEB_SEARCH) return { kind: 'question' };
   if (name.startsWith(TERMINALS)) {
     return { kind: 'refuse', why: 'terminals are for people only, because what is typed into one cannot be checked. Use bash' };
   }
