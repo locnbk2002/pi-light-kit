@@ -1080,10 +1080,36 @@ function blankPowerShellBlockComments(text) {
   return blanked + text.slice(from);
 }
 
+const BRACKET_CLOSERS = { '{': '}', '(': ')', '[': ']' };
+// How far before a bracket a member name is looked for, so the test costs the
+// same however long the statement is.
+const MEMBER_LOOKBEHIND = 64;
+
+/**
+ * Whether the bracket at `index` continues the value before it: the block of
+ * `.ForEach{` or `.Where{`, a method's `(` or an index's `[`. A newline inside
+ * one never ends the statement.
+ *
+ * @param {string} command
+ * @param {number} index
+ * @returns {boolean}
+ */
+function opensMemberLink(command, index) {
+  if (command[index] === '[') return /[\w)\]}'"]/.test(command[index - 1] || '');
+  const before = command.slice(Math.max(0, index - MEMBER_LOOKBEHIND), index);
+  return command[index] === '{' ? /\.(?:foreach|where)$/i.test(before) : /\.[A-Za-z_]\w*$/.test(before);
+}
+
 /**
  * splitPipelines, keeping the heredoc text each pipeline opened as its `input`
  * and the `$(...)` and backtick substitutions its unquoted heredoc bodies run
  * as its `substitutions`.
+ *
+ * A PowerShell statement whose member block, call or index spans lines
+ * (`(...).ForEach{`, newline, `$_ }`) is split at each newline like any other
+ * text, and is also returned whole in its one-line spelling, so what follows
+ * the opener, and what holds the statement (`$x = @(`, newline, ...), decides
+ * whether the value is printed, reduced or captured.
  *
  * @param {string} text
  * @param {string} [dialect] - 'posix' (default), 'powershell' or 'cmd'
@@ -1100,6 +1126,13 @@ function splitPipelineEntries(text, dialect) {
   let current = '';
   let from = 0;
   let next = 0;
+  const joins = powershell && command.includes('\n');
+  const brackets = []; // the open ones: { closer, link, script }
+  let openLinks = 0;
+  let joined = ''; // the statement so far, in its one-line spelling
+  let lastChar = ''; // its last character outside spaces and strings
+  let spansLines = false; // whether a member link of it does
+  let inComment = false;
   const end = index => {
     // Heredoc text is the input of the command whose `<<` opened it, not part
     // of any command line. Bodies are in opener order, like the commands.
@@ -1121,6 +1154,30 @@ function splitPipelineEntries(text, dialect) {
     current = '';
     from = index;
   };
+  // shortcut: a statement continued by a leading `|` or `.` on the next line
+  // (PowerShell 7) ends at the newline here; look ahead if one is blocked wrongly.
+  const endJoined = () => {
+    if (spansLines) entries.push({ pipeline: joined.trim(), input: '', substitutions: [] });
+    joined = '';
+    spansLines = false;
+  };
+  const separate = (index, separator) => {
+    end(index);
+    if (!joins) return;
+    const inside = brackets[brackets.length - 1];
+    if (separator !== '\n') {
+      if (inside) joined += separator;
+      else endJoined();
+    } else if (lastChar && '|=,'.includes(lastChar)) {
+      joined += ' ';
+    } else if (inside) {
+      joined += inside.script ? ';' : ' ';
+    } else {
+      endJoined();
+    }
+    if (separator !== '\n') lastChar = separator;
+    else if (openLinks > 0) spansLines = true;
+  };
 
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index];
@@ -1129,19 +1186,28 @@ function splitPipelineEntries(text, dialect) {
     // pipelineSignals judges on its own, heredoc text included.
     if (grouped[index]) {
       current += char;
+      if (joins) joined += char;
+      lastChar = '';
       continue;
     }
     if (heredoc[index]) continue;
     if (literal[index]) {
       current += char;
+      // Joined to the next line, a line comment would hide it.
+      if (joins && char === '#' && !literal[index - 1]) inComment = true;
+      if (joins && !inComment) {
+        joined += char;
+        lastChar = '';
+      }
       continue;
     }
+    if (char === '\n') inComment = false;
     if (char === '\n' || (char === ';' && !cmd)) {
-      end(index);
+      separate(index, char);
       continue;
     }
     if ((char === '&' && command[index + 1] === '&') || (char === '|' && command[index + 1] === '|')) {
-      end(index);
+      separate(index, char + char);
       index += 1;
       continue;
     }
@@ -1149,12 +1215,28 @@ function splitPipelineEntries(text, dialect) {
     const cmdSeparator = cmd && command[index - 1] !== '>' && command[index - 1] !== '<';
     if (char === '&' && (cmdSeparator || (posix && isPosixBackgroundSeparator(command, index)) ||
       (powershell && isPowerShellBackgroundSeparator(command, index, current)))) {
-      end(index);
+      separate(index, char);
       continue;
+    }
+    if (joins) {
+      const closer = BRACKET_CLOSERS[char];
+      if (closer) {
+        const link = opensMemberLink(command, index);
+        // Newlines end statements in a block, `@(...)` and `$(...)`.
+        const script = char === '{' || (char === '(' && /[@$]/.test(command[index - 1] || ''));
+        brackets.push({ closer, link, script });
+        if (link) openLinks += 1;
+      } else if (brackets.length > 0 && char === brackets[brackets.length - 1].closer) {
+        if (brackets.pop().link) openLinks -= 1;
+      }
+      if (!/\s/.test(char)) lastChar = char;
+      joined += char;
     }
     current += char;
   }
   end(command.length);
+  // A bracket left open is a malformed command, which keeps its plain split.
+  if (brackets.length === 0) endJoined();
 
   return entries.filter(entry => entry.pipeline);
 }
@@ -2562,22 +2644,35 @@ function pipelineSignals({ pipeline, input = '', substitutions = [], cwd, thresh
     : [];
   // Script blocks that later ForEach-Object stages run print like the first
   // stage, unless an assignment captures the pipeline (`$x = ls | % { ... }`);
-  // what they write to the console escapes even that.
+  // what they write to the console escapes even that. Any other later stage
+  // (`| Where-Object { ... }`) prints only what its blocks write there.
   const pipedBodies = dialect === SHELL_DIALECT_POWERSHELL && !POWERSHELL_ASSIGNMENT.test(stages[0])
     ? pipedBlockBodies(stages) : [];
   const piped = dialect !== SHELL_DIALECT_POWERSHELL ? []
     : POWERSHELL_ASSIGNMENT.test(stages[0])
       ? consoleWriteSignals({ stages, cwd, thresholds, dialect, depth, groupingDepth })
-      : pipedBodies.length && descendInto(groupingDepth, pipedBodies)
+      : (pipedBodies.length && descendInto(groupingDepth, pipedBodies)
         ? judgeBodies(pipedBodies, dialect, inner =>
           pipelineSignals({ ...inner, cwd, thresholds, dialect, depth, groupingDepth: groupingDepth + 1 }))
-        : [];
+        : []).concat(consoleWriteSignals({
+        stages: stages.slice(1).filter(stage => !runsPipedBlock(stage)), cwd, thresholds, dialect, depth, groupingDepth }));
   return script.concat(printed, leadingStageSignals({ stages, cwd, thresholds, dialect, judgeDialect, depth, groupingDepth }), later, piped);
 }
 
 // A PowerShell assignment (`$x = ...`, `[int]$n += ...`) captures what its
 // pipeline outputs.
 const POWERSHELL_ASSIGNMENT = /^\s*(?:\[[^\]]*\]+\s*)?\$[\w:{}.[\]]+\s*[-+*/%?]?=(?!=)/;
+
+/**
+ * Whether a stage after the first is ForEach-Object or one of its aliases.
+ *
+ * @param {string} stage
+ * @returns {boolean}
+ */
+function runsPipedBlock(stage) {
+  const name = /^[^\s({]+/.exec(stripCommandPrefix(stage, SHELL_DIALECT_POWERSHELL));
+  return Boolean(name) && POWERSHELL_PIPED_BLOCK_RUNNERS.has(name[0].toLowerCase());
+}
 
 /**
  * The script blocks that ForEach-Object stages after the first run, whose
@@ -2589,11 +2684,9 @@ const POWERSHELL_ASSIGNMENT = /^\s*(?:\[[^\]]*\]+\s*)?\$[\w:{}.[\]]+\s*[-+*/%?]?
 function pipedBlockBodies(stages) {
   const bodies = [];
   for (const stage of stages.slice(1)) {
-    const command = stripCommandPrefix(stage, SHELL_DIALECT_POWERSHELL);
-    const words = /^([^\s({]+)/.exec(command);
-    if (!words || !POWERSHELL_PIPED_BLOCK_RUNNERS.has(words[1].toLowerCase())) continue;
-    for (const grouping of findGroupings(command, SHELL_DIALECT_POWERSHELL)) {
-      if (grouping.opener === '{' && grouping.start >= words[0].length) bodies.push(grouping.body);
+    if (!runsPipedBlock(stage)) continue;
+    for (const grouping of findGroupings(stripCommandPrefix(stage, SHELL_DIALECT_POWERSHELL), SHELL_DIALECT_POWERSHELL)) {
+      if (grouping.opener === '{') bodies.push(grouping.body);
     }
   }
   return bodies;
@@ -2626,7 +2719,8 @@ function consoleWriteSignals({ stages, cwd, thresholds, dialect, depth, grouping
   return stages.flatMap((stage, index) => {
     const command = stripCommandPrefix(stripPowerShellInvocationOperator(stage), dialect);
     if (!command || !/console\s*\]/i.test(command)) return [];
-    const before = index > 0 ? stages.slice(0, index) : upstream;
+    // Sliced only when used: one slice per stage would be quadratic.
+    const before = () => (index > 0 ? stages.slice(0, index) : upstream);
     const words = /^([^\s({]+)/.exec(command);
     const runsItems = index > 0 && words && POWERSHELL_PIPED_BLOCK_RUNNERS.has(words[1].toLowerCase());
     return judgeFairly(findGroupings(command, dialect), grouping => grouping.body.length, grouping => {
@@ -2634,14 +2728,14 @@ function consoleWriteSignals({ stages, cwd, thresholds, dialect, depth, grouping
       const next = groupingDepth + 1;
       if (staticCallOf(command, grouping) !== 'console') {
         // A console write nested in a grouping or script block escapes too.
-        const items = grouping.opener === '{' && runsItems ? before : [];
+        const items = grouping.opener === '{' && runsItems ? before() : [];
         return splitPipelines(grouping.body, dialect).flatMap(inner => consoleWriteSignals({
           stages: splitStages(inner, dialect), cwd, thresholds, dialect, depth, groupingDepth: next, upstream: items }));
       }
       const written = judgeBodies([readBody(grouping.body, dialect)], dialect, inner =>
         pipelineSignals({ ...inner, cwd, thresholds, dialect, depth, groupingDepth: next }));
-      const items = !itemsJudged && POWERSHELL_PIPELINE_ITEM.test(grouping.body) && before.length > 0
-        ? pipelineSignals({ pipeline: before.join(' | '), cwd, thresholds, dialect, depth, groupingDepth: next })
+      const items = !itemsJudged && POWERSHELL_PIPELINE_ITEM.test(grouping.body) && (index > 0 || upstream.length > 0)
+        ? pipelineSignals({ pipeline: before().join(' | '), cwd, thresholds, dialect, depth, groupingDepth: next })
         : [];
       if (items.length || POWERSHELL_PIPELINE_ITEM.test(grouping.body)) itemsJudged = true;
       return written.concat(items);
