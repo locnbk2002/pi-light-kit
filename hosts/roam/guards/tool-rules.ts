@@ -41,6 +41,8 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   // Nothing runs on a machine, so it does not matter where the agent works.
   locbt__kit__web_search: 'sends one question, checked for secrets, to the web search of an OpenAI provider this session may use',
 
+  locbt__kit__routing__route: 'writes down how the agent understands the current request; it allows nothing that would ask otherwise unless the words themselves name it',
+
   // Subagents: every tool they call passes this gate too.
   pi__subagents__tools__send: 'messages a subagent of this session',
   pi__subagents__tools__answer: "reads a subagent's last answer",

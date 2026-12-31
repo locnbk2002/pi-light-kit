@@ -50,20 +50,11 @@ export function asksFor(words: string, { tool, arguments: args, path, target }: 
   return merged === number && (by === 'merge' ? undefined : by) === how?.toLowerCase();
 }
 
-const ONLY_YES = /^(?:yes|yes please|ok|okay|sure|go ahead|allow|approve|approved|do it)$/i;
-const QUESTION = /^(?:should i |shall i |may i |can i |do you want me to |ok to |okay to )?(.+)\?$/is;
-
 /**
- * Whether the answer to a question plainly allows exactly this call: it names the action itself, or it is a bare yes to
- * a question that names nothing else.
+ * Whether the answer to a question plainly allows exactly this call. It has to name the action itself, after a "Yes, " at
+ * most: what a bare yes means stands in the question, which nobody can look up any more.
  */
-export function answerAllows(question: string, answer: string, call: CheckedCall): boolean {
-  if (asksFor(answer, call)) return true;
-  const said = plain(answer);
-  if (said === undefined) return false;
-  const [, asked] = QUESTION.exec(question.trim()) ?? [];
-  return ONLY_YES.test(said) ? asked !== undefined && asksFor(asked, call) : asksFor(said.replace(/^yes, /i, ''), call);
-}
+export const answerAllows = (answer: string, call: CheckedCall): boolean => asksFor(answer.trim().replace(/^yes, /i, ''), call);
 
 const LONGEST = 500;
 

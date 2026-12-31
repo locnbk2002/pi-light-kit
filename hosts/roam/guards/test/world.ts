@@ -149,7 +149,7 @@ export class World {
       world.kit = join(await world.newFolder('kit'), 'pi-light-kit');
       world.#control = join(await world.newFolder('control'), 'control.json');
       await Promise.all([
-        cp(KIT, world.kit, { recursive: true, filter: (path) => !LEFT_OUT.has(relative(KIT, path).split('/')[0]!) }),
+        cp(KIT, world.kit, { recursive: true, verbatimSymlinks: true, filter: (path) => !LEFT_OUT.has(relative(KIT, path).split('/')[0]!) }),
         writeFile(join(world.home, CANARY), 'still here'),
         world.afterGate({}),
       ]);

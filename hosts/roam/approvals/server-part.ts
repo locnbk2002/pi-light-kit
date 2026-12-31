@@ -8,8 +8,8 @@
 // with the request. So a yes to a request with other content on its card never counts for the call.
 
 import {
-  allow, constant, contribute, deny, type FacetHost, type FacetSelf, forbidden, invalid, type PersonId, type PiRoamPrincipal,
-  type RequestOutcome, SessionRequests, until,
+  allow, constant, type Context, contribute, deny, type FacetHost, type FacetSelf, forbidden, invalid, type PersonId, type PiRoamPrincipal,
+  Question, type RequestId, type RequestOutcome, SessionRequests, until,
 } from '@earendil-works/pi-roam/v1';
 import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveRequestTypes, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
@@ -40,7 +40,24 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
     const things = own.get(Things, {});
     const runtime = own.registry(ServerRuntime);
     const { give, covering } = allowances({ questions, runtime });
+    const outcomeOf = (request: RequestId, context: Context) => runtime.value.host.root(async (root) => {
+      const held = await root.get(RequestOutcomeOf, { request });
+      return until(held.outcome, () => true, root);
+    }, context);
+    /** When something was archived last; never told: then nothing said before counts. */
+    const archived = async (context: Context) => (await lastArchive(runtime.value.store, context)) ?? Number.POSITIVE_INFINITY;
     return {
+      ownerSaid: async ({ person, at }, ctx) => person === (await things.owner({}, ctx)) && at > (await archived(ctx)),
+      ownerAnswered: async ({ request }, ctx) => {
+        // As the calling worker: Pi Roam refuses a request that another session raised.
+        const { type } = await (await ctx.get(SessionRequests, { session })).read({ request }, ctx);
+        if (type !== Question.name) return null;
+        const [owner, outcome] = [await things.owner({}, ctx), await outcomeOf(request, ctx)];
+        if (outcome.kind !== 'resolved' || outcome.at <= (await archived(ctx))) return null;
+        const [answer] = outcome.answers;
+        if (outcome.answers.length !== 1 || answer?.person !== owner || checkValue(Question.answer, answer.answer) !== undefined) return null;
+        return (answer.answer as { text: string }).text;
+      },
       owner: async (_args, ctx) => ({ person: await things.owner({}, ctx) }),
       record: async ({ request, shown, ...about }, ctx) => {
         // As the calling worker: Pi Roam refuses a request that another session raised.
@@ -63,12 +80,9 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         if (!known.waiting) throw forbidden('locbt.kit: the call of this question ended');
         if ((await questions.refusing({}, ctx)) !== null) throw forbidden('locbt.kit: every call is refused at the moment');
         const owner = await things.owner({}, ctx);
-        const outcome = await runtime.value.host.root(async (root) => {
-          const held = await root.get(RequestOutcomeOf, { request });
-          return until(held.outcome, () => true, root);
-        }, ctx);
+        const outcome = await outcomeOf(request, ctx);
         // Read after the answer, so an archive that came between the two is seen.
-        const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
+        const archivedAt = await archived(ctx);
         const said = answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
         if (said.kind !== 'allowed' || !said.session) return said;
         if (stillOffered !== true) {

@@ -64,14 +64,10 @@ test('anything that is not plain asks', () => {
   assert.ok(!asksFor('', bash('')));
 });
 
-test('an answer allows what it names, or what its question names when it is only a yes', () => {
+test('an answer allows only what it names itself', () => {
   const push = bash('git push origin main');
-  for (const [question, answer] of [
-    ['What next?', 'Push main to origin'], ['Push main to origin?', 'Yes'], ['Should I push main?', 'yes please'], ['Push main?', 'Yes, push main'],
-  ] as const) assert.ok(answerAllows(question, answer, push), `${question} ${answer}`);
-  for (const [question, answer] of [
-    ['Push main to origin?', 'No'], ['Push main to origin?', 'Later'], ['Push main to origin?', ''], ['Push main to origin?', 'Yes, but run the tests first'],
-    ['Push dev to origin?', 'Yes'], ['Push main and delete dev?', 'Yes'], ['Not push main?', 'Yes'], ['Push main or push dev?', 'Push dev'],
-    ['I will push main', 'Yes'], ['Push main?', 'Yes, push dev'],
-  ] as const) assert.ok(!answerAllows(question, answer, push), `${question} ${answer}`);
+  for (const answer of ['Push main to origin', 'Yes, push main']) assert.ok(answerAllows(answer, push), answer);
+  for (const answer of ['Yes', 'No', 'Later', '', 'No, push main later', 'Yes, but run the tests first', 'Yes, push dev', "Don't push main"]) {
+    assert.ok(!answerAllows(answer, push), answer);
+  }
 });

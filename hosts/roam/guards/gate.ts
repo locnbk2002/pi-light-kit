@@ -16,6 +16,9 @@
 // What a person allowed for the whole session answers an ordinary question of a guarded tool, after every check, and only
 // while the server says that it covers this call: asked here, and again directly before the run.
 //
+// The owner's own words can answer a high-risk question too, when they plainly name the call: the approvals say so, and the
+// words are used up directly before the run.
+//
 // Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
 // call off. No answer from the server blocks.
 
@@ -30,7 +33,7 @@ import {
 } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import type { CoveredCall } from '../approvals/contract.ts';
-import type { Approvals, HookAnswer, Lasting, Question } from './approvals.ts';
+import type { Approvals, HookAnswer, Lasting, Question, SpokenYes } from './approvals.ts';
 import { within } from './deadline.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
 import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
@@ -92,6 +95,8 @@ type Permit = {
   readonly location: Location | undefined;
   /** For a call that runs because of a yes for the whole session: what that yes has to cover. */
   readonly session?: Lasting & { readonly call: CoveredCall };
+  /** For a call that runs because of the owner's own words. */
+  readonly spoken?: SpokenYes;
   /** Plugin folders for which one yes holds until the session ends, once the call runs. */
   readonly folders?: readonly string[];
   /** For a guarded tool. */
@@ -111,6 +116,8 @@ export type OpenCall = {
   permit?: Permit;
   /** Whether a person allowed it: this call alone, or by a yes for the whole session. */
   approved?: 'once' | Lasting;
+  /** The owner's own words that allowed it. */
+  spoken?: SpokenYes;
   readonly remarks: Set<string>;
 };
 
@@ -184,9 +191,11 @@ export function gateExtension(options: GateOptions): Extension {
       const answer = understood(decision);
       // Only a whole decision that this gate knows lets a call run or wait.
       if (answer !== 'run') return answer ?? no('the answer was not understood');
-      const { session: lasting } = fieldsOf(decision);
+      const { session: lasting, spoken } = fieldsOf(decision);
+      if (spoken !== undefined && (typeof spoken !== 'function' || !isGuarded(call.name))) return no('the answer was not understood');
       if (lasting !== undefined && (!isLasting(lasting) || about.cover === undefined)) return no('the answer was not understood');
       open.approved = lasting ?? 'once';
+      if (spoken !== undefined) open.spoken = spoken as SpokenYes;
       return undefined;
     } catch (error) {
       context.abortSignal?.throwIfAborted();
@@ -305,7 +314,11 @@ export function gateExtension(options: GateOptions): Extension {
     }
     remark(open, remarks);
     const given = open.approved;
-    open.permit = about.cover !== undefined && typeof given === 'object' ? { ...permit, session: { ...given, call: about.cover.call } } : permit;
+    open.permit = {
+      ...permit,
+      ...(about.cover !== undefined && typeof given === 'object' ? { session: { ...given, call: about.cover.call } } : {}),
+      ...(open.spoken === undefined ? {} : { spoken: open.spoken }),
+    };
     return changed ? { arguments: plain(permit.arguments) } : undefined;
   };
 
@@ -427,7 +440,7 @@ export function gateExtension(options: GateOptions): Extension {
           if (open !== undefined) delete open.permit;
           if (permit === undefined) throw no('this call was not checked. Make it again.');
           if (!isDeepStrictEqual(plain(args), permit.arguments)) throw no('another plugin changed the call after it was checked.');
-          const { arguments: checked, location, folders = [], place, basis, session: lasting } = permit;
+          const { arguments: checked, location, folders = [], place, basis, session: lasting, spoken } = permit;
           const changed = () => no(`${basis?.name} changed after the question. Make the call again, which asks a new one.`);
           const start = async () => {
             // First what may take long.
@@ -444,6 +457,12 @@ export function gateExtension(options: GateOptions): Extension {
               : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
             if (lasting !== undefined && covered === undefined) {
               throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
+            }
+            if (spoken !== undefined) {
+              if (!(await within(limits.runMs, context, spoken, `${name} did not run: the last look at the request it runs on`))) {
+                throw no('the request that named it does not count any more: another message came, or a call ran on it already. Make the call again, which asks a question.');
+              }
+              remark(open, [`${name} ran without a question, because the owner's own words named exactly this. They count for one call: the next one asks.`]);
             }
             // Last what only this machine says: the folder and the file.
             await within(limits.runMs, context, async (limited) => {

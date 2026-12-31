@@ -72,12 +72,15 @@ export type Allowed = { readonly request: RequestId; readonly by: string; readon
 /** The very yes for a whole session that lets a call run: given `now`, with the answer to its own question, or `earlier`. */
 export type Lasting = { readonly given: 'now' | 'earlier'; readonly request: RequestId };
 
+/** Uses up the owner's words that allow a call, directly before it runs; `false` when they do not count any more. */
+export type SpokenYes = (context: Context) => Promise<boolean>;
+
 /**
- * `run`: a person allowed exactly this. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
+ * `run`: a person allowed exactly this. With `spoken` the owner's own words named it, and it runs only when that answers `true`. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
  * answered yet; it needs a time, signals or both. The gate blocks on anything else, also on a `block` without a reason.
  */
 export type Decision =
-  | { readonly kind: 'run'; readonly session?: Lasting }
+  | { readonly kind: 'run'; readonly session?: Lasting; readonly spoken?: SpokenYes }
   | { readonly kind: 'block'; readonly reason: string }
   | { readonly kind: 'sleep'; readonly sleep: NonNullable<NonNullable<HookAnswer>['sleep']> };
 
@@ -86,6 +89,8 @@ export type Approvals = {
   readonly decide: (question: Question, api: HookApi, context: Context) => Promise<Decision>;
   /** What covers this call in the whole session, if something still does; with `request` only that very yes counts. */
   readonly covered: (call: CoveredCall, request: RequestId | undefined, context: Context) => Promise<Allowed | undefined>;
+  /** Whether a person was asked about this call before. */
+  readonly wasAsked: (api: HookApi, context: Context) => Promise<boolean>;
   /** For a call that needs no person now: why it does not run all the same, because one was asked about it before. */
   readonly unasked: (call: ToolHookCall, api: HookApi, context: Context) => Promise<string | undefined>;
   /** After every call, however it ended: a question that nobody needs any more is withdrawn. */
@@ -137,7 +142,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     const { call, arguments: args, location, path, target, reasons, risks, code, cover } = question;
     const action = actionOf(question);
     // A call that was asked about waits for its own answer.
-    if (cover !== undefined && (await api.memo<string>(ACTION, context)) === undefined) {
+    if (cover !== undefined && !(await wasAsked(api, context))) {
       const earlier = await covered(cover.call, undefined, context);
       if (earlier !== undefined) return { kind: 'run', session: { given: 'earlier', request: earlier.request } };
     }
@@ -203,12 +208,14 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     }
   };
 
+  const wasAsked: Approvals['wasAsked'] = async (api, context) => (await api.memo<string>(ACTION, context)) !== undefined;
+
   const unasked: Approvals['unasked'] = async (call, api, context) =>
-    ((await api.memo<string>(ACTION, context)) === undefined ? undefined : `${call.name} did not run: a person was asked about it. ${CHANGED}`);
+    (!(await wasAsked(api, context)) ? undefined : `${call.name} did not run: a person was asked about it. ${CHANGED}`);
 
   const ended: Approvals['ended'] = async (api, context) => {
     looked.delete(api.taskId);
-    if ((await api.memo<string>(ACTION, context)) === undefined) return;
+    if (!(await wasAsked(api, context))) return;
     const request = await api.memo<RequestId>(REQUEST, context);
     try {
       await chord(async (ctx) => {
@@ -220,7 +227,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
       // ../approvals/worker-part.ts finds it when the session's worker starts or is asked to.
     }
   };
-  return { decide, covered, unasked, ended };
+  return { decide, covered, wasAsked, unasked, ended };
 }
 
 type WorkerCtx = Ctx<PiRoamPrincipal>;
