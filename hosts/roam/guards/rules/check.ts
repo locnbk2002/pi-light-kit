@@ -7,7 +7,7 @@
 import { posix } from 'node:path';
 import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
-import { placeSeen } from '../roam-settings.ts';
+import { isInKitSkills, placeSeen } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
@@ -35,6 +35,8 @@ type Call = {
   readonly home: string;
   /** The folders in which each folder is a plugin: writing its files asks nobody, because only an apply runs them. */
   readonly pluginsIn?: readonly string[];
+  /** The kit's folder: running a script of its skills changes none of them. */
+  readonly kit?: string;
   /** Folders in which a person let this session change files. */
   readonly allowed?: readonly string[];
 };
@@ -44,7 +46,7 @@ const MAX_FILES = 1_000;
 const AT_ONCE = 16;
 const MAX_NAMED = 3;
 
-export async function checkRules({ tool, arguments: args, path, env, home, pluginsIn = [], allowed = [] }: Call, context: Context): Promise<Ruled> {
+export async function checkRules({ tool, arguments: args, path, env, home, kit, pluginsIn = [], allowed = [] }: Call, context: Context): Promise<Ruled> {
   const cwd = env.cwd.replace(/(.)\/+$/, '$1');
   const work = [...new Set([cwd, await placeSeen(cwd, context)])];
   const plugins = [...new Set([...pluginsIn, ...(await Promise.all(pluginsIn.map((folder) => placeSeen(folder, context))))])];
@@ -55,7 +57,9 @@ export async function checkRules({ tool, arguments: args, path, env, home, plugi
     return ruled(tool, await fileFindings([{ path: path!, named: path!, writes: tool !== 'read', sure: true, contents: true }], mayWrite, env, home, context));
   }
   const { findings, touches, locals } = checkCommand(String(args.command), cwd, home, work.at(-1));
-  return ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(touches, mayWrite, env, home, context))]);
+  const used = await inTurn(touches, async (touch) =>
+    (touch.script === true && touch.writes && kit !== undefined && (await isInKitSkills(touch.named, kit, context)) ? { ...touch, writes: false } : touch));
+  return ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(used, mayWrite, env, home, context))]);
 }
 
 /** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */

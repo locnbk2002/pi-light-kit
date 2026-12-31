@@ -265,7 +265,7 @@ export function gateExtension(options: GateOptions): Extension {
         const { findings, content } = await settingsFindings(tool, args, target, env, placesNow, limited);
         const path = tool === 'bash' ? undefined : await fullPath(env, String(args.path), limited);
         const pluginsIn = pluginFolders({ home: at.home, pi: piFolders });
-        const ruled = await checkRules({ tool, arguments: args, path, env, home: at.home, pluginsIn, allowed: [...allowedFolders] }, limited);
+        const ruled = await checkRules({ tool, arguments: args, path, env, home: at.home, kit: at.kit, pluginsIn, allowed: [...allowedFolders] }, limited);
         const refused = findings.filter((one) => one.refused !== undefined);
         if (refused.length > 0) return no(`it ${refused.map(({ what }) => what).join('; and it ')}. ${[...new Set(refused.map((one) => one.refused))].join('. ')}`);
         if (ruled.verdict === 'deny') return no(`${ruled.reasons.join('; and ')}. No approval opens this. Do not try another way`);

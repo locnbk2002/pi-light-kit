@@ -37,6 +37,8 @@ export type Touch = {
   readonly sure: boolean;
   /** Its program can read what is in it, not only its name. */
   readonly contents: boolean;
+  /** This very word names the script that runs. */
+  readonly script?: boolean;
   /** `rm` deletes it, or with `inside` everything in it. Nothing else is said of it then. */
   readonly deletes?: 'itself' | 'inside';
 };
@@ -57,6 +59,8 @@ export type Run = {
   /** Its name alone; empty for what only sets variables or opens files. */
   readonly program: string;
   readonly words: readonly string[];
+  /** Which of the words names the script that runs, if one does for sure. */
+  readonly script?: number;
   /** `NAME=value` in front of it. */
   readonly variables: readonly string[];
   /** The names of the variables in its words, whose values only the shell knows. */
@@ -108,7 +112,7 @@ const NO_INPUT: Input = { assignments: [] };
 
 /** Run what stands behind them as it is: decided as that command. The options that take a word, and how many words come before the command. */
 const MODIFIERS: Readonly<Record<string, { readonly valued: readonly string[]; readonly skip?: number }>> = {
-  time: { valued: ['-f', '-o'] }, timeout: { valued: ['-k', '-s', '--signal', '--kill-after'], skip: 1 }, nice: { valued: ['-n', '--adjustment'] },
+  time: { valued: ['-f', '-o', '--format', '--output'] }, timeout: { valued: ['-k', '-s', '--signal', '--kill-after'], skip: 1 }, nice: { valued: ['-n', '--adjustment'] },
   ionice: { valued: ['-c', '-n', '-p'] }, stdbuf: { valued: ['-i', '-o', '-e'] }, setsid: { valued: [] }, command: { valued: [] },
   builtin: { valued: [] }, exec: { valued: ['-a'] }, caffeinate: { valued: ['-t', '-w'] },
   npx: { valued: ['-p', '--package'] }, bunx: { valued: [] }, uvx: { valued: ['--from', '--with'] },
@@ -131,6 +135,11 @@ const LINE_RUNNERS = new Set(['parallel', 'rust-parallel', 'rush']);
 /** Say something about a file or folder, and nothing of what is in it. */
 const NAMERS = new Set(['ls', 'cd', 'pushd', 'stat', 'mkdir', 'touch', 'test', '[', '[[', 'chmod', 'chown', 'basename', 'dirname', 'realpath', 'echo', 'which']);
 const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish']);
+
+/** Programs that run the script they are given. */
+export const INTERPRETERS: ReadonlySet<string> = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'tsx']);
+/** Options of theirs that run nothing and take no word. After any other one, the next word may be something else than the script. */
+const PLAIN_OPTIONS = new Set(['--no-warnings', '--test', '-u', '-B', '-x']);
 
 /** Options in front of a program's own command that take a word. */
 const VALUED: Readonly<Record<string, readonly string[]>> = {
@@ -237,14 +246,19 @@ class Check {
     for (const [key, run] of search.runs) this.runs.set(key, run);
   }
 
+  /** Whether what is looked at runs behind another program, which may do more than start it: `npx` fetches one. */
+  #behindOther = false;
+
   /** Notes a program with its words. `works`: where its options make it work, if it is not `from`. */
   #run(words: readonly Word[], { assignments, input = '' }: Input, from: Places, { works = from, targets = [] }: { readonly works?: Places; readonly targets?: readonly Word[] } = {}): void {
     const texts = (all: readonly Word[]) => all.map(({ text }) => text);
+    const script = this.#behindOther ? undefined : scriptAt(words);
     const run: Run = {
       program: words[0] === undefined ? '' : nameOf(words[0]), words: texts(words), variables: texts(assignments), targets: texts(targets), input,
       uses: [...words, ...assignments, ...targets].flatMap(({ uses = [] }) => uses),
       folders: [...union(from, works)].filter((folder) => folder !== MORE).map(bare),
       lost: [from, works].some((places) => places.size === 0 || places.has(MORE)),
+      ...(script === undefined ? {} : { script }),
     };
     this.runs.set(JSON.stringify(run), run);
   }
@@ -382,8 +396,14 @@ class Check {
         this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
         return stays;
       }
+      if (name === 'time' && words.slice(1, words.length - inner.length).some(({ text }) => /^-(?:[A-Za-z]*o|-o)/.test(text))) {
+        this.#ask('writes the measured time to a file', 'unknown');
+      }
       if (inner.length > 0) {
+        const wasBehind = this.#behindOther;
+        this.#behindOther ||= name !== 'timeout';
         const after = this.#words(inner, input, from, depth + 1);
+        this.#behindOther = wasBehind;
         // The others start a process of their own.
         return /^(?:command|builtin|time)$/.test(name) ? after : stays;
       }
@@ -767,13 +787,14 @@ class Check {
     const writes = !isReader(words);
     const files = FILE_WRITERS.has(name);
     const contents = !NAMERS.has(name);
-    for (const { text } of words.slice(1)) {
-      if (text === '' || text.includes('://') || /[\n(){};|<>]/.test(text)) continue;
+    const script = this.#behindOther ? undefined : scriptAt(words);
+    for (const [index, { text }] of words.entries()) {
+      if (index === 0 || text === '' || text.includes('://') || /[\n(){};|<>]/.test(text)) continue;
       const value = /^--?[\w-]+=(.+)$/.exec(text)?.[1] ?? /^-[A-Za-z]((?:\/|~|\.\.\/).*)$/.exec(text)?.[1] ?? (text.startsWith('-') ? undefined : text);
       if (value === undefined) continue;
       const path = /^(?:\/|~|\.\.?(?:\/|$))|\//.test(value);
-      if (path || files || /^\./.test(value)) this.#touch(value, from, { writes, sure: true, contents });
-      else if (!/\s/.test(value)) this.#touch(value, from, { writes, sure: false, contents });
+      if (path || files || /^\./.test(value)) this.#touch(value, from, { writes, sure: true, contents, script: index === script });
+      else if (!/\s/.test(value)) this.#touch(value, from, { writes, sure: false, contents, script: index === script });
     }
     if (words[0]!.text.includes('/')) this.#touch(words[0]!.text, from, { writes: false, sure: true, contents: true });
   }
@@ -859,6 +880,24 @@ function behind(words: readonly Word[], { valued, skip = 0 }: { readonly valued:
   }
   for (let left = skip; left > 0; left--) index++;
   return isComputed(words[index]) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!.text) ? undefined : words.slice(index);
+}
+
+/**
+ * Which of `words` names the script that runs, also behind `timeout`; `undefined` without one or in doubt.
+ */
+function scriptAt(words: readonly Word[]): number | undefined {
+  const [program] = words;
+  if (program === undefined || isComputed(program)) return undefined;
+  if (/^[^/]+\//.test(program.text)) return 0;
+  const name = nameOf(program);
+  if (name === 'timeout') {
+    const inner = behind(words, MODIFIERS.timeout!) ?? [];
+    const at = scriptAt(inner);
+    return at === undefined ? undefined : words.length - inner.length + at;
+  }
+  if (!INTERPRETERS.has(name)) return program.text.startsWith('/') ? 0 : undefined;
+  const at = words.findIndex(({ text }, index) => index > 0 && !PLAIN_OPTIONS.has(text));
+  return at < 0 || words[at]!.text.startsWith('-') || isComputed(words[at]) ? undefined : at;
 }
 
 /**
