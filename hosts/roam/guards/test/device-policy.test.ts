@@ -10,7 +10,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ControlPlugins } from '@earendil-works/pi-roam/v1/control';
-import { callAnswer, context, eventually, KIT, script, World } from './world.ts';
+import { callAnswer, context, copyKit, eventually, KIT, script, World } from './world.ts';
 
 const run = promisify(execFile);
 
@@ -96,17 +96,23 @@ test('without the kit folder the server does not start', async () => {
   await assert.rejects(world.server.restart(context), /pi-light-kit/);
 });
 
-test('by its real rules, Pi Roam takes the kit only when it and every folder above it are root\'s', async (t) => {
+/** Runs root-policy.sh with `kit`, and perhaps a test in there; `undefined` where a user cannot make such a system. */
+async function onSystemOfRoot(kit: string, ...inside: readonly string[]): Promise<string | undefined> {
   const isolated = ['--map-root-user', '--map-auto', '--mount', '--pid', '--net', '--fork'];
-  const possible = await run('unshare', [...isolated, 'true']).then(() => true, () => false);
-  if (!possible) return t.skip('this machine lets no ordinary user make a system of its own (unshare)');
+  if (!(await run('unshare', [...isolated, 'true']).then(() => true, () => false))) return undefined;
   const root = await world.newFolder('system');
+  const start = fileURLToPath(new URL('./root-policy.sh', import.meta.url));
+  return (await run('unshare', [...isolated, 'sh', start, root, join(KIT, 'node_modules'), kit, process.execPath, ...inside])).stdout;
+}
+const NO_SYSTEM = 'this machine lets no ordinary user make a system of its own (unshare)';
+
+test('by its real rules, Pi Roam takes the kit only when it and every folder above it are root\'s', async (t) => {
   const kit = join(await world.newFolder('root-kit'), 'pi-light-kit');
   await mkdir(kit);
   // Only what the plugin is built from: this test starts no session.
   await run('cp', ['-r', ...['plugin.json', 'plugin.ts', 'server.ts', 'web.tsx', 'worker.ts', 'package.json', 'README.md', 'core', 'rules', 'hosts'].map((file) => join(KIT, file)), kit]);
-  const script = fileURLToPath(new URL('./root-policy.sh', import.meta.url));
-  const { stdout } = await run('unshare', [...isolated, 'sh', script, root, join(KIT, 'node_modules'), kit, process.execPath]);
+  const stdout = await onSystemOfRoot(kit);
+  if (stdout === undefined) return t.skip(NO_SYSTEM);
   const part = (name: string) => stdout.split('== ').find((text) => text.startsWith(name)) ?? '';
 
   const healthy = part('root owns the kit');
@@ -116,4 +122,12 @@ test('by its real rules, Pi Roam takes the kit only when it and every folder abo
   assert.match(part('the user owns the kit'), /\/opt\/pi-light-kit is owned by uid 1000, mode \d+: not owned by root[\s\S]*start: 1/);
   assert.match(part('others may write above the kit'), /\/opt is owned by uid 0, mode 777: others may write it[\s\S]*start: 1/);
   assert.match(part('the kit is gone'), /\/opt\/pi-light-kit is missing[\s\S]*start: 1/);
+});
+
+test('by its real rules, agents run the scripts of the kit\'s skills when they are root\'s, and change nothing there', async (t) => {
+  const kit = join(await world.newFolder('installed-kit'), 'pi-light-kit');
+  await copyKit(kit);
+  const stdout = await onSystemOfRoot(kit, 'hosts/roam/guards/test/installed-skills.ts');
+  if (stdout === undefined) return t.skip(NO_SYSTEM);
+  assert.equal(stdout.match(/^checked \d+ commands/gm)?.length, 3, stdout);
 });

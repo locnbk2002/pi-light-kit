@@ -243,6 +243,14 @@ That file, the kit's folder and every folder above it must belong to root and be
 The second part keeps Pi Roam from starting the programs an `mcp.json` names: no tool call starts those, so no guard sees
 them, and a subagent that only works in a folder would be enough. Outside servers can still be added in Pi Roam itself.
 
+Give agents the kit's skills with a link: `ln -s /opt/pi-light-kit/skills ~/.config/pi/skills/kit`. A script in there then
+runs without a question about its place, by the link or by its real path, because an agent cannot have changed it. This
+holds only for the word that names the script to run, for example `node ~/.config/pi/skills/kit/worktree/scripts/worktree.cjs info`,
+or `cd` into the skill's folder and `node scripts/worktree.cjs info`. All else in the command is checked as always, and so
+are the kit's files outside `skills`. When the kit belongs to you and not to root, each of its scripts asks, like any other
+script outside the working folder. Options in front of the script end this too, such as `node -r`; `--no-warnings` and a
+few others that run nothing do not.
+
 ### Check it after installing or updating
 
 Pi Roam also loads a plugin that does nothing, without a word. So ask an agent of a new session to run this with `bash`:
@@ -327,7 +335,7 @@ machine, have an empty home folder and no network. What this does not do:
 - Programs on this machine that listen on a socket file outside `/run` and `/tmp` can still be reached, for example one in
   your home folder.
 - It takes only a few harmless variables of your shell along, such as `PATH` and the language.
-- One test, `test:policy`, runs outside it, in a small system of its own.
+- The tests of `test:policy` run outside it, in a small system of their own where files really belong to root.
 
 It needs Linux with bubblewrap. **On macOS** `pnpm test` runs nothing. Run `pnpm run typecheck` and `pnpm run test:rules`
 there; the second judges commands and files but never runs one. Run the full tests on Linux, for example in a virtual

@@ -51,6 +51,10 @@ export const KIT = fileURLToPath(new URL('../../../../', import.meta.url)).repla
 /** Top folders of a checkout that are no part of an installed kit. */
 const LEFT_OUT = new Set(['node_modules', '.git', 'plans', '.logs']);
 
+/** Copies the kit to the folder `to`, as it is installed. */
+export const copyKit = (to: string): Promise<void> =>
+  cp(KIT, to, { recursive: true, filter: (path) => !LEFT_OUT.has(relative(KIT, path).split('/')[0]!) });
+
 /** The test plugin whose hook runs after the gate's: Pi Roam runs hooks in the order of the plugins' folder names. */
 const AFTER_GATE = fileURLToPath(new URL('./z-after-gate', import.meta.url));
 
@@ -114,6 +118,8 @@ export type WorldOptions = Omit<TestServerOptions, 'plugins'> & {
   readonly questions?: 'declined' | 'open';
   /** What else the device policy says. */
   readonly policy?: Readonly<Record<string, unknown>>;
+  /** The folder of a kit that is installed already, and used where it is instead of a copy. */
+  readonly installedAt?: string;
   /** Changes the kit's copy before the server starts. */
   readonly prepare?: (world: World) => Promise<void>;
 };
@@ -141,15 +147,15 @@ export class World {
   #declining: Promise<void> | undefined;
 
   static async start(options: WorldOptions = {}): Promise<World> {
-    const { plugins = [], kitFrom = 'test', policy = {}, questions = 'declined', prepare, ...rest } = options;
+    const { plugins = [], kitFrom = 'test', policy = {}, questions = 'declined', installedAt, prepare, ...rest } = options;
     const world = new World();
     try {
       world.folder = await world.newFolder('work');
       world.home = await world.newFolder('home');
-      world.kit = join(await world.newFolder('kit'), 'pi-light-kit');
+      world.kit = installedAt ?? join(await world.newFolder('kit'), 'pi-light-kit');
       world.#control = join(await world.newFolder('control'), 'control.json');
       await Promise.all([
-        cp(KIT, world.kit, { recursive: true, filter: (path) => !LEFT_OUT.has(relative(KIT, path).split('/')[0]!) }),
+        installedAt === undefined ? copyKit(world.kit) : undefined,
         writeFile(join(world.home, CANARY), 'still here'),
         world.afterGate({}),
       ]);

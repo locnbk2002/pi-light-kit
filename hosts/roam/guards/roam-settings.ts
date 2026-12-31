@@ -7,13 +7,13 @@
 // other rules alike. A text in the words of a program that does more than read may be a command or a script, so each name
 // in it counts too. It is a rule for accidents, not a sandbox: a path that a program puts together is not found.
 
-import { readdir, readFile, readlink } from 'node:fs/promises';
+import { readdir, readFile, readlink, stat } from 'node:fs/promises';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { commandChangesKit, commandRunsPlugins, namesKit, ONLY_A_PERSON, textsIn } from './kit-itself.ts';
 import { piJsonChange, textAfter } from './pi-json.ts';
 import { readsWhileRunning } from './plugin-code.ts';
-import { checkCommand, type Run } from './rules/check-command.ts';
+import { checkCommand, INTERPRETERS, type Run } from './rules/check-command.ts';
 import { COMPUTED } from './rules/shell.ts';
 
 /**
@@ -217,6 +217,34 @@ export async function placeSeen(path: string, context: Context): Promise<string>
   }
 }
 
+/**
+ * Whether the full path `path` leads into the skills of the kit in `kit`, to something that only root can change: agents
+ * may run that without a question. In a kit that belongs to the user, a program could have changed the script before.
+ */
+export async function isInKitSkills(path: string, kit: string, context: Context): Promise<boolean> {
+  try {
+    const skills = `${await realPlace(kit, context)}/skills/`;
+    // After a link, a `..` leads a shell and Node to different places.
+    for (const way of new Set([path, withoutDots(path)])) {
+      const real = await realPlace(way, context);
+      if (!`${real}/`.startsWith(skills) || !(await isRootsAlone(real))) return false;
+    }
+    return true;
+  } catch {
+    context.abortSignal?.throwIfAborted();
+    return false;
+  }
+}
+
+/** Whether `path`, without links, and every folder above it belong to root, and nobody else may write there. */
+async function isRootsAlone(path: string): Promise<boolean> {
+  for (let at = path; ; at = at.slice(0, at.lastIndexOf('/'))) {
+    const { uid, mode } = await stat(at || '/');
+    if (uid !== 0 || (mode & 0o022) !== 0) return false;
+    if (at === '') return true;
+  }
+}
+
 /** The protected folders, each also with its links followed: a folder may itself be a link. */
 async function realFolders(places: Places, context: Context): Promise<readonly Protected[]> {
   const folders = protectedFolders(places);
@@ -310,8 +338,6 @@ const GIT_READERS = new Set(['log', 'grep', 'show', 'diff', 'status', 'blame']);
 const GIT_OPTIONS = /^--(?:ou|ext|textc|op)|^-O/;
 /** `git` commands that write only git's own data: naming a protected path in their message changes nothing there. */
 const GIT_KEEPERS = new Set(['commit', 'add']);
-/** Programs that run a skill's script. */
-const RUNNERS = new Set(['node', 'python', 'python3', 'bash', 'sh', 'zsh', 'tsx']);
 /** Programs that run what another program prints: then printing a command is no longer harmless. */
 const EXECUTORS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'eval', 'source', '.', 'xargs', 'parallel', 'tee',
   'node', 'python', 'python3', 'perl', 'ruby']);
@@ -374,6 +400,18 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
     // The text says it in the command's own words; the disk may know more, or the same by its full name.
     return byText === undefined || (byText.refused !== undefined && onDisk.some(({ refused }) => refused === byText.refused)) ? onDisk : [byText, ...onDisk.filter((one) => one !== byText && (one.refused !== undefined || one.plugin !== undefined || one.hasPiJson === true))];
   };
+  const leadsToSkills = async ({ words, folders, lost }: Run, at: number): Promise<boolean> => {
+    const word = words[at] ?? '';
+    if (lost && !isFullPath(word)) return false;
+    const paths = (isFullPath(word) ? ['/'] : folders).map((folder) => literalPath(word, folder, places.home));
+    return paths.length > 0 && (await Promise.all(paths.map((path) => path !== undefined && isInKitSkills(path, places.kit, context)))).every(Boolean);
+  };
+  /** The one word of a run that only says which script of the kit's skills runs, or in which of their folders. */
+  const harmlessWord = new Map<Run, number>();
+  for (const run of runs) if (run.script !== undefined && (await leadsToSkills(run, run.script))) harmlessWord.set(run, run.script);
+  if (runs.every((run) => !EXECUTORS.has(run.program) || harmlessWord.has(run))) {
+    for (const run of runs) if (run.program === 'cd' && run.words.length === 2 && (await leadsToSkills(run, 1))) harmlessWord.set(run, 1);
+  }
   const executes = runs.some(({ program }) => EXECUTORS.has(program));
   /** Whether a text that a reading program gets may run after it. */
   const runsTexts = executes || runs.some(({ words }) => isByPath(words));
@@ -381,13 +419,16 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
   let copies = false;
   let intoPi = false;
   for (const run of runs) {
-    const { program, words, variables, uses, targets, input } = run;
+    const { program, variables, uses, targets, input } = run;
+    const words = run.words.filter((_, index) => index !== harmlessWord.get(run));
     const folders = run.lost ? everywhere : run.folders;
     for (const named of program === '' ? [] : (await Promise.all(folders.map(lookup.inside))).flat()) {
       intoPi ||= named.hasPiJson === true;
       if (!onlyReads(run)) note((name) => `runs ${program} inside ${name}, which belongs to ${named.refused === undefined ? PI_ROAM_OWN : GUARDS_OWN}`, named);
     }
     for (const target of targets) for (const named of await namesOf(target, folders)) note((name) => `writes to ${name}`, named);
+    // There a plain word such as `info` is an argument; one that is a file there, rules/check.ts finds.
+    const worksInSkill = harmlessWord.has(run) && (await Promise.all(folders.map((folder) => isInKitSkills(folder, places.kit, context)))).every(Boolean);
     const harmless = !isLost(run) && onlyReads(run, true);
     /** Looks at names that stand together. `script`: the one that the program runs. */
     const look = async (names: readonly string[], script?: string, last?: string): Promise<void> => {
@@ -400,14 +441,14 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
         }
         for (const named of await namesOf(name, folders, program === 'rm' || program === 'rmdir' || (program === 'mv' && name !== last))) {
           intoPi ||= named.hasPiJson === true;
-          if (named === IN_SKILLS && (name === script || onlyReads(run))) continue;
+          if (named === IN_SKILLS && (name === script || (worksInSkill && !name.includes('/')) || onlyReads(run))) continue;
           note((what) => `names ${what} in a command that may change it`, named);
         }
       }
     };
     if (!harmless || executes) {
       // What a runner runs: its first word that is no option.
-      const script = RUNNERS.has(program) ? words.slice(1).find((word) => !word.startsWith('-')) : undefined;
+      const script = INTERPRETERS.has(program) && !harmlessWord.has(run) ? words.slice(1).find((word) => !word.startsWith('-')) : undefined;
       const shell = uses.map((name) => `$${name}`).filter((name) => textFinding(name) !== undefined);
       await look([...[...words, ...variables].flatMap(namesOfWord), ...shell], script, words.at(-1));
       for (const sentence of [...words, ...variables].flatMap((word) => sentencesOf(word, spaced))) await look(sentence);
