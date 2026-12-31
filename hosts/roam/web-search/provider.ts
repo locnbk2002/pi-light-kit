@@ -33,7 +33,7 @@ export type Way = { readonly model: SearchModel; readonly send: Send };
 export type SearchAccess = {
   readonly offer: (api: ToolApi, context: Context) => Promise<Offer>;
   /** The way to a model of the offer, or why there is none. */
-  readonly reach: (name: ModelName, api: ToolApi, context: Context) => Promise<Way | 'chosen_model' | 'own_settings'>;
+  readonly reach: (name: ModelName, api: ToolApi, context: Context) => Promise<Way | 'chosen_model' | 'own_settings' | 'not_connected'>;
 };
 
 /** Follows, for as long as `self` lives, what the session's agents may use. */
@@ -105,6 +105,7 @@ export function searchAccess(self: StoreSelf<PiRoamPrincipal>): SearchAccess {
       } catch (error) {
         // With an address, headers or models of its own it signs only for the models Pi Roam itself gives the session.
         if (error instanceof PluginError && error.code === 'pi.providers.needs-model') return 'own_settings';
+        if (error instanceof PluginError && error.code === 'pi.providers.sign-in-again') return 'not_connected';
         throw error;
       }
       const { auth, env } = sign;

@@ -56,12 +56,13 @@ const asked = async (command: string) => {
 
 test('for operands that nobody can know the command itself decides who is asked', async () => {
   for (const [expected, ...commands] of [
-    ['ordinary', 'rg -l x | xargs sed -i s/a/b/', 'cat list | xargs touch', 'xargs touch < list', 'echo a | xargs touch < list', 'xargs -a list touch', 'echo $x | xargs touch', 'xargs touch <<< $x',
+    ['ordinary', 'ls | xargs env A=1 git add', 'ls | parallel git add {}', 'ls | xargs -I% git add %', 'rg -l x | xargs sed -i s/a/b/', 'cat list | xargs touch', 'xargs touch < list', 'echo a | xargs touch < list', 'xargs -a list touch', 'echo $x | xargs touch', 'xargs touch <<< $x',
       'echo a | sort | xargs touch', '(echo a) | xargs touch', 'printf "%d" 3 | xargs touch', "printf '%5s' /opt/x | xargs touch", "echo -e 'a\\tb' | xargs touch", 'f() { xargs touch; }; echo a | f',
       'ls | xargs rm', 'ls | xargs git add', 'ls | parallel touch', ...['-L1', '-L 2', '-n1', '-I{}', '-i'].map((option) => `ls | xargs ${option} touch`)],
     // These could be given an option, or a second name, with which they write or run something.
     ['ordinary', ...['sort', 'sort -o x', 'uniq', 'find', 'sed -n 1p', 'awk 1', 'file', 'rg --pre ./x y', 'rg --pre=./x y', 'rg --hostname-bin ./x y'].map((inner) => `ls | xargs ${inner}`)],
-    ['owner', "printf '%s\\n' status push | xargs -n1 git", 'parallel git ::: status push', 'parallel git < actions', 'echo a | xargs git', 'ls | xargs git', 'xargs -a list /usr/bin/git', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
+    ['owner', "printf '%s\\n' status push | xargs -n1 git", 'parallel git ::: status push', "printf '%s\\n' status push | xargs -n1 env GIT_TERMINAL_PROMPT=0 git", 'ls | xargs timeout 5 git',
+      "printf '%s\\n' status push | parallel 'git -C repo'", 'parallel git -C repo {} ::: status push', 'echo push | xargs -I{} git {} origin', 'echo push | xargs -I % git % origin', 'ls | xargs xargs git', 'parallel git < actions', 'echo a | xargs git', 'ls | xargs git', 'xargs -a list /usr/bin/git', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
     ['deny', 'ls | xargs rm -rf /', `ls | xargs cat ${home}/.ssh/id_ed25519`, 'ls | parallel rm -rf /'],
     ['allow', ...['grep x', '-0 cat', 'wc -l', 'head -3', 'tail', 'ls -la', 'stat', 'du -s', 'basename', 'dirname', 'cksum', 'rg x', 'rg --pretty x', '-n1 cat', '-L1 cat'].map((inner) => `ls | xargs ${inner}`), 'echo a | xargs', 'ls | xargs'],
   ] as const) for (const command of commands) assert.equal(await asked(command), expected, command);

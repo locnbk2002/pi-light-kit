@@ -38,8 +38,9 @@ export default defineFacet((host, self) => {
         })),
         models: object.list('models', store.rows).value,
         authorize: async (_args, ctx) => {
-          const { address, configured } = (await store.made.get(thing, ctx))!;
+          const { address, configured, expired } = (await store.made.get(thing, ctx))!;
           if (configured === true) throw new PluginError('pi.providers.needs-model', 'name a model');
+          if (expired === true) throw new PluginError('pi.providers.sign-in-again', 'sign in again');
           return { auth: { apiKey: TOKEN, baseUrl: address, headers: { 'x-of-the-provider': 'yes' } } };
         },
         signInAgain: async () => { throw invalid('args', 'nothing to sign in to'); },

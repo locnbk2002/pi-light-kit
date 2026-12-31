@@ -13,6 +13,8 @@ export const Input = obj({
   other: opt(bool()),
   /** Signs only for the models Pi Roam gives the session, as a provider with settings of its own does. */
   configured: opt(bool()),
+  /** Its sign-in has expired. */
+  expired: opt(bool()),
 });
 
 export const OpenaiKind = openaiPlugin.thing('openai', {

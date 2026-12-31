@@ -83,14 +83,14 @@ export function webSearchExtension({ name, checkQuestion, access, limitMs = LIMI
 async function wayFor(access: SearchAccess, api: Parameters<SearchAccess['offer']>[0], context: Context) {
   let offer = await access.offer(api, context);
   const named = offer.list !== undefined && Object.hasOwn(offer.list.roles, ROLE);
-  let why: Exclude<Awaited<ReturnType<SearchAccess['reach']>>, object> | undefined;
+  let why: 'own_settings' | 'not_connected' | undefined;
   for (;;) {
     const chosen = chooseModel(offer);
-    // One passed over for its provider's settings says more than "no model".
-    if (typeof chosen === 'string') return why === 'own_settings' ? why : chosen;
+    // Why the first one was passed over says more than "no model".
+    if (typeof chosen === 'string') return why ?? chosen;
     const way = await access.reach(chosen, api, context);
     if (typeof way !== 'string' || named) return way;
-    why = way;
+    if (way !== 'chosen_model') why ??= way;
     // Nobody chose this one for searches, and it cannot. Nothing was sent, so the next one may.
     offer = { ...offer, rows: offer.rows.map((row) => (row.provider === chosen.provider ? { ...row, models: row.models.filter(({ model }) => model !== chosen.model) } : row)) };
   }

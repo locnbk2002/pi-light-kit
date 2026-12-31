@@ -263,7 +263,7 @@ other sign-in and nothing to install.
 A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
 OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
 ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
-run on one of its models. It is passed over in the list for the others, unless it was chosen for the role.
+run on one of its models. In the list it is passed over for the others, like one that needs a new sign-in, unless it was chosen for the role.
 
 ## Web search on the command line
 

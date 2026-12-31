@@ -177,6 +177,8 @@ class Check {
   /** The folders before and after every change so far, which `cd -` and `popd` may lead back to. */
   readonly #visited = new Set<string>();
   #commands = 0;
+  /** The findings that say a rule could not be decided, because a word is known only when it runs. */
+  readonly #doubts: Finding[] = [];
   /** Every value the text gives a variable, by its name. */
   readonly #given = new Map<string, readonly string[]>();
   /** The text sets HOME, so `cd` alone goes elsewhere. */
@@ -496,7 +498,12 @@ class Check {
       this.#ask(`runs another command through ${name}`);
       const fed = LINE_RUNNERS.has(name) ? input.fed ?? '' : '';
       const names = [...new Set([...namesIn(fed).map(({ text }) => text), ...linesIn(fed)])].map((text) => `'${text.replaceAll("'", "'\\''")}'`);
-      if (LINE_RUNNERS.has(name) && inner.length > 0) this.#chosenByName(inner);
+      if (LINE_RUNNERS.has(name) && inner.length > 0) {
+        // `parallel` has names after `:::` too, and `{}`, `{1}` or `{.}` stand for one.
+        const [fixed = ''] = inner.map(({ text }) => text).join(' ').split(/(?:^|\s):::/);
+        const text = `${fixed.replace(/\{[^{}\s]*\}/g, '$x').replaceAll(COMPUTED, '$x')} "$x"`;
+        this.#chosenByName((search) => search.text(text, from, depth + 1));
+      }
       // Without a command of its own, each line it reads is one.
       if (inner.length > 0) this.text([...inner.map(({ text }) => text), ...names].join(' ').replaceAll(COMPUTED, '$x'), from, depth + 1);
       else if (input.fed !== undefined) this.text(input.fed, from, depth + 1);
@@ -508,7 +515,9 @@ class Check {
       const fromFile = words.slice(1, words.length - inner.length).some(({ text }) => /^(?:-a|--arg-file)/.test(text));
       const command = [...inner, ...namesIn(input.fed ?? '')];
       if (input.fed === undefined || fromFile ? !readsAnything(command) : !isReader(command)) this.#ask(`runs another command through ${name}`);
-      this.#chosenByName(inner);
+      const [, mark = '{}'] = /(?:^|\s)(?:-I\s*|--replace=|-i)(\S+)/.exec(words.slice(1, words.length - inner.length).map(({ text }) => text).join(' ')) ?? [];
+      const fixed = inner.map((word) => ({ ...word, text: word.text.replaceAll(mark, COMPUTED) }));
+      this.#chosenByName((search, one) => search.#words([...fixed, one], NO_INPUT, from, depth + 1));
       // The command itself gets an empty input.
       return void this.#words(command, NO_INPUT, from, depth + 1);
     }
@@ -518,12 +527,14 @@ class Check {
 
   /**
    * A name may choose what the program does, and each may start it anew: `xargs git` can push, also when the names are
-   * known and `push` is not the first. `parallel` has names after `:::` too.
+   * known and `push` is not the first. So the command is looked at once more, behind all its wrappers, with a name nobody
+   * knows at its end and wherever a mark stands for one. Only what such a name may choose counts here.
    */
-  #chosenByName(command: readonly Word[]): void {
-    const end = command.findIndex(({ text }) => /^:::/.test(text));
-    const fixed = end < 0 ? command : command.slice(0, end);
-    if (fixed.length > 0) this.#rules([...fixed, { text: COMPUTED, quoted: true }], fixed[0]!.text.split('/').at(-1)!);
+  #chosenByName(look: (search: Check, name: Word) => void): void {
+    const search = new Check(this.#home, this.work);
+    look(search, { text: COMPUTED, quoted: true });
+    this.#doubts.push(...search.#doubts);
+    this.findings.push(...search.#doubts);
   }
 
   /** `find … -exec` and `fd … -x`. */
@@ -551,7 +562,9 @@ class Check {
       const after = follow(words, 1, path, own(VALUED, name) ?? []);
       if (after === undefined) continue;
       if (after === 'doubt') {
-        this.#ask(`runs ${name} with a part that is known only when it runs`, 'unknown');
+        const doubt: Finding = { verdict: 'ask', reason: `runs ${name} with a part that is known only when it runs`, risk: 'unknown' };
+        this.#doubts.push(doubt);
+        this.findings.push(doubt);
         return;
       }
       if (rule.except?.some((except) => except.split(' ').every((word, index) => glob(word).test(words[after + index]?.text ?? '')))) continue;

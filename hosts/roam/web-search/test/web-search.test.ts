@@ -47,7 +47,7 @@ after(async () => {
 });
 
 /** A provider of the stand-in in the project. */
-function makeOpenai(name: string, more: { other?: boolean; configured?: boolean } = {}): Promise<string> {
+function makeOpenai(name: string, more: { other?: boolean; configured?: boolean; expired?: boolean } = {}): Promise<string> {
   return world.asServer(async (ctx) => {
     const input = { address: openai.address, ...more };
     return (await makeThing(await ctx.get(Things, {}), OpenaiKind, { workspace: world.project, name, input, by: world.by }, ctx)).thing;
@@ -250,13 +250,15 @@ test('a model of the list that is reached without web search is passed over when
   assert.equal(openai.searches.at(-1)!.body.model, 'gpt-one');
 });
 
-test('a provider that signs only for its own sessions is passed over when nobody chose it for searches', async () => {
+test('a provider that cannot sign the search is passed over when nobody chose it for searches', async () => {
   await makeOpenai('Configured', { configured: true });
+  await makeOpenai('Expired', { expired: true });
   const other = { provider: 'OpenAI', model: 'gpt-one' };
   const own = { provider: 'Configured', model: 'gpt-one' };
-  for (const [roles, told] of [[{}, /\nParis\./], [{ 'web-search': own }, /The OpenAI provider has settings of its own/]] as const) {
+  const old = { provider: 'Expired', model: 'gpt-one' };
+  for (const [roles, told] of [[{}, /\nParis\./], [{ 'web-search': own }, /The OpenAI provider has settings of its own/], [{ 'web-search': old }, /OpenAI did not accept the sign-in\./]] as const) {
     const session = await world.session([ASK, 'Done.']);
-    await makeList(session, { models: [own, other], roles });
+    await makeList(session, { models: [own, old, other], roles });
     await world.send(session);
     assert.match((await world.finished(session))[0]!.text, told);
   }
