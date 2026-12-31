@@ -83,12 +83,15 @@ export function webSearchExtension({ name, checkQuestion, access, limitMs = LIMI
 async function wayFor(access: SearchAccess, api: Parameters<SearchAccess['offer']>[0], context: Context) {
   let offer = await access.offer(api, context);
   const named = offer.list !== undefined && Object.hasOwn(offer.list.roles, ROLE);
+  let why: Exclude<Awaited<ReturnType<SearchAccess['reach']>>, object> | undefined;
   for (;;) {
     const chosen = chooseModel(offer);
-    if (typeof chosen === 'string') return chosen;
+    // One passed over for its provider's settings says more than "no model".
+    if (typeof chosen === 'string') return why === 'own_settings' ? why : chosen;
     const way = await access.reach(chosen, api, context);
-    if (way !== 'chosen_model' || named) return way;
-    // Nobody chose this one for searches, and it is reached in a way without OpenAI's web search: the next one, then.
+    if (typeof way !== 'string' || named) return way;
+    why = way;
+    // Nobody chose this one for searches, and it cannot. Nothing was sent, so the next one may.
     offer = { ...offer, rows: offer.rows.map((row) => (row.provider === chosen.provider ? { ...row, models: row.models.filter(({ model }) => model !== chosen.model) } : row)) };
   }
 }

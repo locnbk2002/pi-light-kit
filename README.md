@@ -180,7 +180,8 @@ keep this order. Do not run `resume` while `withdraw` runs: it can still withdra
    archive it again. When somebody runs `resume` meanwhile, it stops: questions asked since then are for people.
 4. Restart Pi Roam, with calls still refused. A call that was just being checked is checked again then, and refused.
 5. `node hosts/roam/approvals/waiting-calls.mjs list <data folder>`: only looks. Again, go on only after "CHECKED".
-6. Update, roll back or remove the kit.
+6. Update, roll back or remove the kit. To remove it, first take it out of the device policy, and then delete its folder:
+   Pi Roam does not start while the policy names a folder that is missing.
 7. After an update, ask an agent to run `true`. The answer must be that every call is refused at the moment: that shows
    that the new version checks calls and knows the switch.
 8. `node hosts/roam/approvals/waiting-calls.mjs resume <data folder>`. Before a removal, or a rollback to a version
@@ -247,7 +248,7 @@ other sign-in and nothing to install.
   own web search.
 - No program runs for it, so it also works for an agent on another machine.
 - It uses that OpenAI account's limit, and Pi Roam counts each search for the session. A search ends after two minutes at
-  the latest.
+  the latest; finding the model before it takes at most 15 seconds more.
 - A Stop ends it. When the session's worker dies, the search ends too and is not repeated by itself: the agent reads that
   the call was interrupted and decides whether to ask again. The search that was cut off may have counted.
 - There is no tool that opens an address.
@@ -262,7 +263,7 @@ other sign-in and nothing to install.
 A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
 OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
 ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
-run on one of its models.
+run on one of its models. It is passed over in the list for the others, unless it was chosen for the role.
 
 ## Web search on the command line
 
@@ -270,6 +271,9 @@ run on one of its models.
 `codex login` once before. In Pi Roam a person is asked when an agent starts it with `bash`, and for `vet-codex.mjs` only
 the owner. Like every rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script,
 another name for it, or a script around it.
+
+Codex loads your own `~/.codex/AGENTS.md` at every start. The script hides it to save tokens. Where it cannot, for example
+because the file is a link, Codex sends it to your OpenAI account as in normal use, and the answer has a warning.
 
 A new version of Codex is not used before somebody checked it, because an option that keeps it from acting could have lost
 its effect. Run `node scripts/web-search/vet-codex.mjs`. It needs no sign-in and no network. When the version passes, it

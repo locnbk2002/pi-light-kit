@@ -13,7 +13,7 @@ import { posix } from 'node:path';
 import {
   COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, WGET_HOSTS,
 } from './command-rules.ts';
-import { inputOf, namesIn, readsAnything } from './operands.ts';
+import { inputOf, linesIn, namesIn, readsAnything } from './operands.ts';
 import type { Risk } from './risks.ts';
 import { type Command, COMPUTED, isComputed, parseShell, type Part, type Step, type Word } from './shell.ts';
 
@@ -494,7 +494,9 @@ class Check {
     if (REPARSE.has(name)) {
       if (inner.length === 0 && !LINE_RUNNERS.has(name)) return;
       this.#ask(`runs another command through ${name}`);
-      const names = LINE_RUNNERS.has(name) && input.fed !== undefined ? namesIn(input.fed).map(({ text }) => `'${text}'`) : [];
+      const fed = LINE_RUNNERS.has(name) ? input.fed ?? '' : '';
+      const names = [...new Set([...namesIn(fed).map(({ text }) => text), ...linesIn(fed)])].map((text) => `'${text.replaceAll("'", "'\\''")}'`);
+      if (LINE_RUNNERS.has(name) && inner.length > 0) this.#chosenByName(inner);
       // Without a command of its own, each line it reads is one.
       if (inner.length > 0) this.text([...inner.map(({ text }) => text), ...names].join(' ').replaceAll(COMPUTED, '$x'), from, depth + 1);
       else if (input.fed !== undefined) this.text(input.fed, from, depth + 1);
@@ -506,13 +508,22 @@ class Check {
       const fromFile = words.slice(1, words.length - inner.length).some(({ text }) => /^(?:-a|--arg-file)/.test(text));
       const command = [...inner, ...namesIn(input.fed ?? '')];
       if (input.fed === undefined || fromFile ? !readsAnything(command) : !isReader(command)) this.#ask(`runs another command through ${name}`);
-      // An unknown name may also choose what the program does: `xargs git` can push.
-      if (input.fed === undefined || fromFile) this.#rules([...inner, { text: COMPUTED, quoted: true }], inner[0]!.text.split('/').at(-1)!);
+      this.#chosenByName(inner);
       // The command itself gets an empty input.
       return void this.#words(command, NO_INPUT, from, depth + 1);
     }
     if (!isReader(inner)) this.#ask(`runs another command through ${name}`);
     this.#words(inner, input, from, depth + 1);
+  }
+
+  /**
+   * A name may choose what the program does, and each may start it anew: `xargs git` can push, also when the names are
+   * known and `push` is not the first. `parallel` has names after `:::` too.
+   */
+  #chosenByName(command: readonly Word[]): void {
+    const end = command.findIndex(({ text }) => /^:::/.test(text));
+    const fixed = end < 0 ? command : command.slice(0, end);
+    if (fixed.length > 0) this.#rules([...fixed, { text: COMPUTED, quoted: true }], fixed[0]!.text.split('/').at(-1)!);
   }
 
   /** `find … -exec` and `fd … -x`. */

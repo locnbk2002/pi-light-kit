@@ -24,9 +24,18 @@ function printedBy({ words, input }: Fed): string | undefined {
   return undefined;
 }
 
-/** The names in `text`, as `xargs` reads them. */
-export const namesIn = (text: string): readonly Word[] =>
-  text.replace(/["'\\]/g, '').split(/\s+/).filter((name) => name !== '').map((name) => ({ text: name, quoted: true }));
+const ONE_NAME = /(?:"[^"\n]*"|'[^'\n]*'|\\[^]|[^\s"'\\])+/g;
+
+/** The names in `text`, as `xargs` reads them: a quote or a `\` keeps a space in a name. */
+export function namesIn(text: string): readonly Word[] {
+  const names = (text.match(ONE_NAME) ?? []).map((name) => name.replace(/"([^"\n]*)"|'([^'\n]*)'|\\([^])/g, (_all, one = '', two = '', three = '') => `${one}${two}${three}`));
+  // Other programs take a whole line, or a quote as it stands. Where that makes a difference, each reading counts.
+  const others = /["'\\]/.test(text) ? text.replace(/["'\\]/g, '').split(/\s+/) : [];
+  return [...new Set([...names, ...others])].filter((name) => name !== '').map((name) => ({ text: name, quoted: true }));
+}
+
+/** The lines of `text`, as `parallel` reads them. */
+export const linesIn = (text: string): readonly string[] => text.split('\n').filter((line) => line.trim() !== '');
 
 /**
  * Programs that only read, whatever words they get: none has an option or a second name with which it writes a file or

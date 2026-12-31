@@ -250,6 +250,18 @@ test('a model of the list that is reached without web search is passed over when
   assert.equal(openai.searches.at(-1)!.body.model, 'gpt-one');
 });
 
+test('a provider that signs only for its own sessions is passed over when nobody chose it for searches', async () => {
+  await makeOpenai('Configured', { configured: true });
+  const other = { provider: 'OpenAI', model: 'gpt-one' };
+  const own = { provider: 'Configured', model: 'gpt-one' };
+  for (const [roles, told] of [[{}, /\nParis\./], [{ 'web-search': own }, /The OpenAI provider has settings of its own/]] as const) {
+    const session = await world.session([ASK, 'Done.']);
+    await makeList(session, { models: [own, other], roles });
+    await world.send(session);
+    assert.match((await world.finished(session))[0]!.text, told);
+  }
+});
+
 test('the role `web-search` of the nearest list chooses the model', async () => {
   const session = await world.session([ASK, 'Done.']);
   await makeList(session, { models: [], roles: { 'web-search': { provider: 'openai', model: 'gpt-one' } } });

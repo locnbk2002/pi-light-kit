@@ -1,6 +1,7 @@
 // Text that a program such as `xargs` makes operands of: it counts as if it stood in the command itself. Nothing runs.
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { namesIn } from '../rules/operands.ts';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1';
@@ -60,7 +61,7 @@ test('for operands that nobody can know the command itself decides who is asked'
       'ls | xargs rm', 'ls | xargs git add', 'ls | parallel touch', ...['-L1', '-L 2', '-n1', '-I{}', '-i'].map((option) => `ls | xargs ${option} touch`)],
     // These could be given an option, or a second name, with which they write or run something.
     ['ordinary', ...['sort', 'sort -o x', 'uniq', 'find', 'sed -n 1p', 'awk 1', 'file', 'rg --pre ./x y', 'rg --pre=./x y', 'rg --hostname-bin ./x y'].map((inner) => `ls | xargs ${inner}`)],
-    ['owner', 'ls | xargs git', 'xargs -a list /usr/bin/git', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
+    ['owner', "printf '%s\\n' status push | xargs -n1 git", 'parallel git ::: status push', 'parallel git < actions', 'echo a | xargs git', 'ls | xargs git', 'xargs -a list /usr/bin/git', 'ls | xargs git push', 'ls | xargs sudo touch', 'ls | xargs sh', 'ls | parallel git push', 'ls | parallel', 'parallel <<< $x'],
     ['deny', 'ls | xargs rm -rf /', `ls | xargs cat ${home}/.ssh/id_ed25519`, 'ls | parallel rm -rf /'],
     ['allow', ...['grep x', '-0 cat', 'wc -l', 'head -3', 'tail', 'ls -la', 'stat', 'du -s', 'basename', 'dirname', 'cksum', 'rg x', 'rg --pretty x', '-n1 cat', '-L1 cat'].map((inner) => `ls | xargs ${inner}`), 'echo a | xargs', 'ls | xargs'],
   ] as const) for (const command of commands) assert.equal(await asked(command), expected, command);
@@ -81,5 +82,21 @@ test('the same path in a message, a document or a printed line stays harmless', 
   ]) {
     assert.equal((await ruled(command)).verdict, 'allow', command);
     assert.ok(!(await refusedFor(command)), command);
+  }
+});
+
+test('a name in quotes or with an escaped space is one name', () => {
+  const names = (text: string) => namesIn(text).map(({ text: name }) => name);
+  // Names in pieces come after them, for programs that read quotes in another way.
+  assert.deepEqual(names(`a "b c" 'd "e' f\\ g h"i j"k`).slice(0, 5), ['a', 'b c', 'd "e', 'f g', 'hi jk']);
+  assert.deepEqual(names('a\nb'), ['a', 'b']);
+  // A quote that is never closed: every reading counts.
+  assert.ok(names("it's /x").includes('/x'));
+});
+
+test('a link with a space in its name is followed, however the list of names writes it', async () => {
+  await symlink(join(home, '.ssh/id_ed25519'), join(home, 'work/a signing key'));
+  for (const command of [`printf '%s\\n' '"./a signing key"' | xargs cat`, `printf '%s\\n' "'./a signing key'" | xargs cat`, `xargs cat <<'E'\n./a\\ signing\\ key\nE`, `printf '%s\\n' './a signing key' | parallel cat`]) {
+    assert.equal((await ruled(command)).verdict, 'deny', command);
   }
 });
