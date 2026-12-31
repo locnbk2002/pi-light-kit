@@ -18,7 +18,8 @@
 //
 // The owner's own words can answer a high-risk question too, when they plainly name the call: the approvals say so, and the
 // words are used up as the last thing before the run, after the look at the place: a call that is refused then or fails has
-// used them all the same. Only whether every call is switched off is asked after that.
+// used them all the same. Nothing but this machine is asked after the look at the refuse switch, so a message that comes
+// until then still counts.
 //
 // Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
 // call off. No answer from the server blocks.
