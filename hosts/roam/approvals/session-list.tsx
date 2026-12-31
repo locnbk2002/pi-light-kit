@@ -3,12 +3,12 @@
 
 import { Button, Text } from '@earendil-works/elanor-react';
 import type { Context, SessionId } from '@earendil-works/pi-roam/v1';
-import { ErrorLine, plugin, RowList, useAction, useHeld, useMessages, ValueRow } from '@earendil-works/pi-roam/v1/web';
+import { ErrorLine, plugin, RowList, SwitchRow, useAction, useHeld, useMessages, ValueRow } from '@earendil-works/pi-roam/v1/web';
 import { TimeAgo } from '@earendil-works/pi-roam/v1/web/sessions';
 import type { SidePartProps } from '@earendil-works/pi-roam/v1/web/transcript';
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import styles from './card.module.css';
-import { type Allowance, type Cover, SessionAllowances } from './contract.ts';
+import { type Allowance, AutomaticApprovals, type Cover, SessionAllowances } from './contract.ts';
 import { messages } from './messages.ts';
 
 /** The list, opened from the "+" menu of a session's views. */
@@ -84,7 +84,52 @@ function useLookAgain(list: Looks | undefined, count: number | undefined): void 
   }, []);
 }
 
-export function AllowedInSession({ session }: SidePartProps<undefined>) {
+const SWITCHES = ['here', 'everywhere'] as const;
+
+/** "Approve automatically", for this session and for all; only an owner can turn the switches. */
+function Automatic({ session }: { readonly session: SessionId }) {
+  const { t } = useMessages(messages);
+  const hold = useHeld(AutomaticApprovals, { session }, SWITCHES);
+  const held = hold.kind === 'ready' ? hold.held : undefined;
+  const change = held?.can.switch;
+  const action = useAction(change);
+  const plain = held?.plain;
+  const { overlap } = useAction(plain);
+  const [others, setOthers] = useState(false);
+  const on = held !== undefined && (held.data.here || held.data.everywhere);
+  const look = useEffectEvent(() => {
+    if (plain !== undefined) void overlap(async (ctx) => setOthers(await plain.others({}, ctx)));
+  });
+  useEffect(() => {
+    if (on) look();
+  }, [on]);
+  if (held === undefined) return null;
+  const turn = (everywhere: boolean) => (checked: boolean) => {
+    if (change !== undefined) void action.run((ctx) => change.set({ everywhere, on: checked }, ctx));
+  };
+  return (
+    <div data-kit-automatic={on ? 'on' : 'off'}>
+      <RowList>
+        <SwitchRow label={t('automaticHere')} checked={held.data.here} disabled={change === undefined || action.pending} onChange={turn(false)} />
+        <SwitchRow label={t('automaticEverywhere')} checked={held.data.everywhere} disabled={change === undefined || action.pending} onChange={turn(true)} />
+      </RowList>
+      <Text className={styles.hint}>{t('automaticNote')}</Text>
+      {on && others && <Text className={styles.warning}>{t('automaticOthers')}</Text>}
+      <ErrorLine text={action.error} />
+    </div>
+  );
+}
+
+export function ApprovalsOfSession(props: SidePartProps<undefined>) {
+  return (
+    <>
+      <Automatic session={props.session} />
+      <AllowedInSession {...props} />
+    </>
+  );
+}
+
+function AllowedInSession({ session }: SidePartProps<undefined>) {
   const { t } = useMessages(messages);
   const covers = useCoverText();
   const hold = useAllowances(session);

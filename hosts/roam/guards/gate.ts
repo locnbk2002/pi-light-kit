@@ -21,6 +21,9 @@
 // used them all the same. Nothing but this machine is asked after the look at the refuse switch, so a message that comes
 // until then still counts.
 //
+// Where the owner switched "Approve automatically" on, the approvals say yes without asking anybody. Every check stays, and
+// what is refused stays refused.
+//
 // Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
 // call off. No answer from the server blocks.
 
@@ -46,7 +49,7 @@ import { fullPath, openedPath } from './opened-path.ts';
 import { codeToRun, type ReadPluginList } from './plugin-code.ts';
 import { contentOf, isWithin, type Places, placeSeen, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
 import { checkRules } from './rules/check.ts';
-import { DOTENV, RISKS, toolRisks } from './rules/risks.ts';
+import { DOTENV, namesSecretFile, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
 import { mayCover, sessionCover } from './session-cover.ts';
 import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule } from './tool-rules.ts';
@@ -124,7 +127,7 @@ export type OpenCall = {
 };
 
 /** What a question says about a call, besides the call itself. */
-type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'folder' | 'code' | 'cover'>;
+type About = Pick<Question, 'reasons' | 'risks' | 'path' | 'target' | 'folder' | 'code' | 'cover' | 'secret'>;
 
 /** What the check of a guarded call found: it may not run, or it may, once a person allowed it if there are `reasons`. */
 type Checked =
@@ -149,6 +152,9 @@ const ASKED_ABOUT = 'locbt.kit.asked-about';
 
 /** The memo that keeps the start of the server which a person allowed to restart. */
 const ALLOWED_TO_RESTART = 'locbt.kit.allowed-to-restart';
+
+/** The reasons in a remark: the model reads it with every such result. */
+const shortened = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text);
 
 const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -193,11 +199,12 @@ export function gateExtension(options: GateOptions): Extension {
       const answer = understood(decision);
       // Only a whole decision that this gate knows lets a call run or wait.
       if (answer !== 'run') return answer ?? no('the answer was not understood');
-      const { session: lasting, spoken } = fieldsOf(decision);
+      const { session: lasting, spoken, automatic } = fieldsOf(decision);
       if (spoken !== undefined && (typeof spoken !== 'function' || !isGuarded(call.name))) return no('the answer was not understood');
       if (lasting !== undefined && (!isLasting(lasting) || about.cover === undefined)) return no('the answer was not understood');
       open.approved = lasting ?? 'once';
       if (spoken !== undefined) open.spoken = spoken as SpokenYes;
+      if (automatic === true) remark(open, [`Nobody was asked about this ${call.name}, because approvals are automatic here. It would have asked because ${shortened(reasons.join('; and because '))}.`]);
       return undefined;
     } catch (error) {
       context.abortSignal?.throwIfAborted();
@@ -296,6 +303,7 @@ export function gateExtension(options: GateOptions): Extension {
             ...(target === undefined ? {} : { target }),
             ...(folder === undefined ? {} : { folder }),
             ...(cover === undefined ? {} : { cover }),
+            ...(outcome.verdict === 'ask' || ruled.reasons.some(namesSecretFile) ? { secret: true } : {}),
           },
           remarks: outcome.warnings,
         };

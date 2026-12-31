@@ -11,7 +11,7 @@ import { isInKitSkills, placeSeen } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
-import { DOTENV, RISKS } from './risks.ts';
+import { DOTENV, KEY_FOLDER, MAY_MATCH_SECRETS, RISKS } from './risks.ts';
 
 /** `reasons` complete "because …"; `risks` are the texts of what makes it high-risk. */
 export type Ruled = {
@@ -163,7 +163,7 @@ const isWithin = (path: string, folder: string) => {
 function secretFinding(name: string, home: string, pattern: boolean, contents: boolean): readonly Finding[] {
   const path = fold(name);
   const at = (rule: string) => fold(rule.replace(/^~(?=\/)/, home));
-  for (const folder of SECRET_FOLDERS) if (contents && path === at(folder)) return [{ verdict: 'ask', reason: `names ${name}, a folder of keys`, risk: 'credentials' }];
+  for (const folder of SECRET_FOLDERS) if (contents && path === at(folder)) return [{ verdict: 'ask', reason: `names ${name}, ${KEY_FOLDER}`, risk: 'credentials' }];
   for (const { path: secret, except, deny } of SECRET_FILES) {
     if (!glob(at(secret)).test(path) || (except !== undefined && glob(at(except)).test(path))) continue;
     return deny
@@ -180,7 +180,7 @@ function secretFinding(name: string, home: string, pattern: boolean, contents: b
       const full = at(secret);
       return full.startsWith('*') ? (dotted ? [`${folder}.env`, `${folder}.env.local`, `${folder}.envrc`] : []) : [full.replace(/\*/g, 'x'), full.replace(/id_\*/, 'id_ed25519')];
     });
-    return samples.some((sample) => made.test(sample)) ? [{ verdict: 'ask', reason: `names ${name}, which may match files with secrets`, risk: 'credentials' }] : [];
+    return samples.some((sample) => made.test(sample)) ? [{ verdict: 'ask', reason: `names ${name}, ${MAY_MATCH_SECRETS}`, risk: 'credentials' }] : [];
   }
   return [];
 }

@@ -53,6 +53,12 @@ export const messages = kitPlugin.messages({
     youAllowed: 'You allowed it.',
     youRefused: 'You refused it.',
     failed: 'Your answer did not arrive. Try again.',
+    // The view of a session with both lists.
+    approvals: 'Approvals',
+    automaticHere: 'Approve automatically in this session',
+    automaticEverywhere: 'Approve automatically in every session',
+    automaticNote: 'Nothing asks any more: commands, pushes, merges, deployments, and changes to Pi Roam itself run at once, also those of subagents. Files with secrets and what the guards refuse stay blocked. Questions that wait already still need an answer.',
+    automaticOthers: 'Somebody other than the owner can send messages in this session, so it does not count here and calls ask.',
     // The switch for the tool of the workflow, in Settings.
     workflow: 'Workflow',
     workflowNote: 'The main agent of a session says how it understands each request, and follows the skill for that stage. Off: it gets neither, and every push, merge, release or deployment asks, also one you typed yourself.',

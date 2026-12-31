@@ -10,6 +10,7 @@ import { Answers } from './hosts/roam/approvals/contract.ts';
 import { refusal, serveWaitingCalls, withdrawUnrecorded } from './hosts/roam/approvals/worker-part.ts';
 import { askPeople } from './hosts/roam/guards/approvals.ts';
 import { logEarlierYes } from './hosts/roam/guards/earlier-yes-log.ts';
+import { withAutomaticYes } from './hosts/roam/guards/automatic-approvals.ts';
 import { gateExtension } from './hosts/roam/guards/gate.ts';
 import { identify } from './hosts/roam/guards/identify.ts';
 import { ownInstallation } from './hosts/roam/guards/installation.ts';
@@ -50,11 +51,11 @@ export default defineFacet((host, facet) => {
         serverStart: readServerStart(session),
         refusal: (context) => refusal(session, context),
         logEarlier: (tool) => logEarlierYes(homedir(), tool),
-        approvals: withSpokenYes({
+        approvals: withAutomaticYes((context) => chord(async (ctx) => (await ctx.get(Answers, { session })).automatic({}, ctx), context), withSpokenYes({
           on: () => workflowIsOn(held.value),
           commit: async (run, context) => harness.value?.durable.commit(run, context),
           ownerSaid: ({ person, at }, context) => chord(async (ctx) => (await ctx.get(Answers, { session })).ownerSaid({ person: person as PersonId, at: at as EpochMs }, ctx), context),
-        }, askPeople(session, leftovers)),
+        }, askPeople(session, leftovers))),
       }),
       webSearchExtension({ name: kitPlugin.id('web-search'), checkQuestion: questionCheck(own.kit), access: searchAccess(self) }),
     ]);

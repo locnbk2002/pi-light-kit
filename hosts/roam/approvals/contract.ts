@@ -6,6 +6,7 @@
 // - `Answers`: the server's record of what was asked for which call, and who answered. A session's worker reaches its
 //   own session's part only.
 // - `SessionAllowances`: what people allowed for a whole session, for the page. No worker reaches it.
+// - `AutomaticApprovals`: the switch that lets everything run that would ask, for the page. No worker reaches it.
 // - `WaitingCalls`: a session's worker, asked by the server to withdraw every question of that session.
 
 import {
@@ -221,6 +222,8 @@ export const Answers = kitPlugin.remote('answers', {
     /** Whether `person` is the owner, and nothing was archived since they said something at `at`: then a session goes on with it. */
     ownerSaid: method(obj({ person: PersonId, at: EpochMs }), bool()),
     refusing: method(obj({}), Refusing),
+    /** Whether calls that would ask run without a question in this session now. */
+    automatic: method(obj({}), bool()),
     /** The calls of this session written down as waiting. */
     waiting: method(obj({}), arr(obj({ request: RequestIdText, task: str() }))),
   },
@@ -246,6 +249,24 @@ export const SessionAllowances = kitPlugin.remote('session-allowances', {
     look: method(obj({})),
   },
   ticks: { answer: { gives: ['takeBack'] } },
+});
+
+/**
+ * "Approve automatically" as it is set for session `session` and for every session: for everybody who is in the session.
+ * Only an owner can switch it.
+ */
+export const AutomaticApprovals = kitPlugin.remote('automatic-approvals', {
+  version: 1,
+  params: { session: SessionId },
+  hostAddress: () => Server(),
+  admission: obj({}),
+  state: { here: bool(), everywhere: bool() },
+  methods: {
+    set: method(obj({ everywhere: bool(), on: bool() })),
+    /** Whether somebody other than the owner can send messages here: then it does not count. */
+    others: method(obj({}), bool()),
+  },
+  ticks: { switch: { gives: ['set'] } },
 });
 
 export const WaitingCalls = kitPlugin.remote('waiting-calls', {
