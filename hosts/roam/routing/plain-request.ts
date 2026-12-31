@@ -16,7 +16,7 @@ export type CheckedCall = {
 const NAME = '[A-Za-z0-9_](?:[A-Za-z0-9_./-]*[A-Za-z0-9_/-])?';
 const COMMIT_FIRST = '(?:commit(?: (?:this|it|everything|the changes))?,? (?:and then |and |then ))?';
 const PUSH = new RegExp(`^${COMMIT_FIRST}push (?:to )?(?:the )?(?:branch )?(${NAME})(?: branch)?(?: to (?:the remote )?(${NAME}))?$`, 'i');
-const PUSHES = new RegExp(`^git push(?: (?:-u|--set-upstream))? (${NAME}) (${NAME})$`);
+const PUSHES = new RegExp(`^git push (${NAME}) (${NAME})$`);
 /** The remote of a push that names none: the name Git itself gives to the one a repository comes from. */
 const USUAL_REMOTE = 'origin';
 
@@ -49,12 +49,6 @@ export function asksFor(words: string, { tool, arguments: args, path, target }: 
   // How to merge counts too: a squash nobody named is not what was asked for.
   return merged === number && (by === 'merge' ? undefined : by) === how?.toLowerCase();
 }
-
-/**
- * Whether the answer to a question plainly allows exactly this call. It has to name the action itself, after a "Yes, " at
- * most: what a bare yes means stands in the question, which nobody can look up any more.
- */
-export const answerAllows = (answer: string, call: CheckedCall): boolean => asksFor(answer.trim().replace(/^yes, /i, ''), call);
 
 const LONGEST = 500;
 

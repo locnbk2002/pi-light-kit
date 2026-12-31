@@ -55,7 +55,7 @@ export const messages = kitPlugin.messages({
     failed: 'Your answer did not arrive. Try again.',
     // The switch for the tool of the workflow, in Settings.
     workflow: 'Workflow',
-    workflowNote: 'Agents say how they understand each request, and follow the skill for that stage. Without it every push, merge, release or deployment asks, also one you typed yourself.',
+    workflowNote: 'The main agent of a session says how it understands each request, and follows the skill for that stage. Off: it gets neither, and every push, merge, release or deployment asks, also one you typed yourself.',
     workflowHidden: 'Disabled here: agents here and below get no workflow.',
     workflowRoute: 'Route each request to a stage',
   },

@@ -17,7 +17,8 @@
 // while the server says that it covers this call: asked here, and again directly before the run.
 //
 // The owner's own words can answer a high-risk question too, when they plainly name the call: the approvals say so, and the
-// words are used up directly before the run.
+// words are used up as the last thing before the run, after the look at the place: a call that is refused then or fails has
+// used them all the same. Only whether every call is switched off is asked after that.
 //
 // Before all of that, and again directly before any of these tools runs, the gate asks whether the owner switched every
 // call off. No answer from the server blocks.
@@ -450,19 +451,16 @@ export function gateExtension(options: GateOptions): Extension {
             ]);
             if (basis !== undefined && basisNow !== basis.digest) throw changed();
             // After that, so that it is no older than the code: a call that passes here counts as started.
-            const refused = await refusalNow(limits.runMs, context);
-            if (refused !== undefined) throw new Error(refusedNow(name, refused));
+            const lookRefused = async () => {
+              const refused = await refusalNow(limits.runMs, context);
+              if (refused !== undefined) throw new Error(refusedNow(name, refused));
+            };
+            if (spoken === undefined) await lookRefused();
             // Then, as the last of the server's answers, whether the very yes that lets this call run was taken back.
             const covered = lasting === undefined ? undefined
               : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
             if (lasting !== undefined && covered === undefined) {
               throw no('what a person allowed in this session has ended. Make the call again, which asks a new question.');
-            }
-            if (spoken !== undefined) {
-              if (!(await within(limits.runMs, context, spoken, `${name} did not run: the last look at the request it runs on`))) {
-                throw no('the request that named it does not count any more: another message came, or a call ran on it already. Make the call again, which asks a question.');
-              }
-              remark(open, [`${name} ran without a question, because the owner's own words named exactly this. They count for one call: the next one asks.`]);
             }
             // Last what only this machine says: the folder and the file.
             await within(limits.runMs, context, async (limited) => {
@@ -483,6 +481,14 @@ export function gateExtension(options: GateOptions): Extension {
                 if ((await folderOf(name, env, limited)) !== folder) throw no('the folder it works in leads elsewhere than when it was checked. Make it again.');
               }
             }, `${name} did not run: the last look at its place`);
+            if (spoken !== undefined) {
+              context.abortSignal?.throwIfAborted();
+              if (!(await within(limits.runMs, context, spoken, `${name} did not run: the last look at the request it runs on`))) {
+                throw no('the request that named it does not count any more: another message came, or a call used it already. Make the call again, which asks a question.');
+              }
+              await lookRefused();
+              remark(open, [`${name} ran without a question, because the owner's own words named exactly this. They count for one call: the next one asks.`]);
+            }
             // A person's Stop counts until the very start.
             context.abortSignal?.throwIfAborted();
             for (const folder of folders) allowedFolders.add(folder);

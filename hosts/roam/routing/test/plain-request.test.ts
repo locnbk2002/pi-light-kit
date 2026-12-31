@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerAllows, asksFor, type CheckedCall } from '../plain-request.ts';
+import { asksFor, type CheckedCall } from '../plain-request.ts';
 
 const bash = (command: string): CheckedCall => ({ tool: 'bash', arguments: { command } });
 const read = (path: string, target = `/work/${path}`): CheckedCall => ({ tool: 'read', arguments: { path }, path: `/work/${path}`, target });
@@ -10,7 +10,8 @@ test('a request that is nothing but the action and its target counts for exactly
     ['push main', 'git push origin main'],
     ['Push main to origin.', 'git push origin main'],
     ['Please push to main', 'git push origin main'],
-    ['push the branch feat/login to origin please', 'git push -u origin feat/login'],
+    ['push the branch feat/login to origin please', 'git push origin feat/login'],
+    ['git push -u origin feat/login', 'git push -u origin feat/login'],
     ['Commit and push feat/login', 'git push origin feat/login'],
     ['push main to upstream', 'git push upstream main'],
     ['git push origin main', 'git push origin main'],
@@ -41,6 +42,8 @@ test('anything that is not plain asks', () => {
     // Another action, target or option.
     ['push main', 'git push origin dev'],
     ['push main', 'git push --force origin main'],
+    ['push main', 'git push -u origin main'],
+    ['push main', 'git push --set-upstream origin main'],
     ['push main', 'git push origin +main'],
     ['push main', 'git push origin main:prod'],
     ['push main', 'git push upstream main'],
@@ -62,12 +65,4 @@ test('anything that is not plain asks', () => {
   assert.ok(!asksFor('read .env', read('.env.production')));
   assert.ok(!asksFor('read .env', { tool: 'write', arguments: { path: '.env', content: '' } }));
   assert.ok(!asksFor('', bash('')));
-});
-
-test('an answer allows only what it names itself', () => {
-  const push = bash('git push origin main');
-  for (const answer of ['Push main to origin', 'Yes, push main']) assert.ok(answerAllows(answer, push), answer);
-  for (const answer of ['Yes', 'No', 'Later', '', 'No, push main later', 'Yes, but run the tests first', 'Yes, push dev', "Don't push main"]) {
-    assert.ok(!answerAllows(answer, push), answer);
-  }
 });

@@ -144,24 +144,26 @@ Pi Roam. A program it starts could therefore ask Pi Roam for a sign-in link; the
 
 ### The owner's own words
 
-A high-risk question is left out for one call when the owner named exactly that call. This holds for pushing, merging,
-releases, publishing, deploying and reading a dotenv file, and only when all of this is true:
+A high-risk question is left out for one call when the owner typed exactly that call. This holds for pushing, merging,
+releases, publishing, deploying and reading a dotenv file. Whenever one of these is not certain, the card asks:
 
-- The newest message in the session is the owner's, typed in the chat, and the agent routed it as work to do. Or the owner
-  answered a question of the agent after that message.
-- The message or answer is nothing but the request: `push main`, `push feat/login to origin`, `squash and merge PR 12`,
-  or the command itself. "Fix it, then push main" asks, and so does any option the words do not name. A push that names no
-  remote means `origin`. "Yes" alone asks, because the kit cannot look up what the question was.
-- For a message: prompt templates were off for the agents of this session when Pi Roam accepted it, and had been for a
-  minute. A filled-in template reads like typed words, so nobody can tell later. The kit writes this down at that moment;
-  a message without that note asks, also after templates are switched off.
-- Nobody else and no widget has a message in that run, no newer message waits, nobody stopped the work, and nothing in this
-  Pi was archived since.
+- The message is nothing but the request: `push main`, `push feat/login to origin`, `squash and merge PR 12`, or the
+  command itself. "Fix it, then push main" asks, and so does any option the words do not name, also `-u`. A push that names
+  no remote means `origin`.
+- The message started the agent's turn, the agent routed it as work, and nothing else came in since, whoever it is from.
+  So send it when the agent is idle. Later turns, a report of a subagent and a Stop end it.
+- The main agent makes the call itself, in the folder the session worked in when the message came. Subagents always ask.
+- Prompt templates were known to be off for the session's agents for a minute without a break when Pi Roam accepted the
+  message. A filled-in template reads like typed words, so nobody can tell later. Nothing is known before the session's
+  worker runs. It stops after about five idle minutes, so the first minute of a new or sleeping session asks.
+- The workflow is switched on, and nothing in this Pi was archived since the message.
 
-The call's result says that it ran this way. The next one asks again, also when the first failed. What the guards refuse
-stays refused, and changes to Pi Roam itself ask each time.
+The words count for one call, also when it fails, and its result says that it ran this way. An answer to an agent's
+question never replaces the card. What the guards refuse stays refused, and changes to Pi Roam itself ask each time.
 
-Limit: code in Pi Roam is trusted. Another plugin that rewrites messages as they are sent would not be noticed.
+Limits: Git's own configuration can send a push elsewhere or add tags (`remote.<name>.push`, `push.followTags`), and a tag
+with the branch's name can be meant instead; the kit does not look at that. Code in Pi Roam is trusted: another plugin that
+rewrites messages as they are sent would not be noticed.
 
 ### Command rules
 
@@ -188,6 +190,7 @@ ordinary one if it would ask none; a few programs that can only read, such as `c
 ### Before an update, a rollback or a removal
 
 While the kit is off, a call that waits can run unchecked as soon as its session wakes, and agents at work go on unchecked.
+In tests with Pi Roam 1.12.0, a call that waited in a running session was refused instead. That was observed, not promised.
 So before you change the kit, on the machine Pi Roam runs on and as its user (`pi-roam status` names the data folder),
 keep this order. Do not run `resume` while `withdraw` runs: it can still withdraw a question that was asked after that.
 
@@ -270,7 +273,7 @@ it, until the agent routes that message and says that it leaves the task running
 a question or work is the agent's judgement, and nothing stops an edit that nobody asked for.
 
 The tool is a switch in Settings, "Workflow". Where it is off, agents get no workflow, and the owner's messages allow no
-high-risk call.
+high-risk call, also one that was routed already.
 
 ## Web search in Pi Roam
 

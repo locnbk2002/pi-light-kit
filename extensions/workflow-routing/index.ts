@@ -12,9 +12,8 @@ import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_RECEIVED, parseInputSignal, piLigh
 import { bindingMessage, routeResultText, deliveredSkill, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
 import { isChildRun } from './run-mode.ts';
 
-// The routing policy is part of this extension, not a catalog skill: it is injected as locbt_workflow. The file is a link
-// to the text both hosts share, core/routing/workflow.md.
-const POLICY_URL = new URL('./locbt-workflow.md', import.meta.url);
+// The routing policy is no catalog skill: it is injected as locbt_workflow. Both hosts share the file.
+const POLICY_URL = new URL('../../core/routing/workflow.md', import.meta.url);
 
 export default function workflowRouting(pi: ExtensionAPI): void {
   // Children keep their own policy and the parent's route; nothing is installed there.

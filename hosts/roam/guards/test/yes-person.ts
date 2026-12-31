@@ -22,7 +22,7 @@ export class YesPerson {
       return existsSync(${no}) ? { kind: 'block', reason: 'The person said no.' } : { kind: 'run' };
     } },`;
     const text = await readFile(worker, 'utf8');
-    const changed = `import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';\n${text.replace('approvals: withSpokenYes(session, () => harness.value, askPeople(session, leftovers)),', () => allows)}`;
+    const changed = `import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';\n${text.replace(/approvals: withSpokenYes\([\s\S]*?askPeople\(session, leftovers\)\),/, () => allows)}`;
     assert.ok(changed.includes(allows));
     await writeFile(worker, changed);
   };

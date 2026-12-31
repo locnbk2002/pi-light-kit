@@ -2,7 +2,8 @@
 // remote is a bare repository in a folder of the test.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { idOf, Request, type RequestId, type SessionId, ThingsList, until, uuidv7, withAbortSignal, withTicks } from '@earendil-works/pi-roam/v1';
 import { TemplatesKind } from '@earendil-works/pi-roam/v1/prompt';
@@ -11,8 +12,8 @@ import { AgentConversation } from '@earendil-works/pi-roam/v1/sessions';
 import { Things } from '@earendil-works/pi-roam/v1/server';
 import type { PagePerson } from '@earendil-works/pi-roam/v1/testing';
 import { people } from '../../approvals/test/people.ts';
-import { callAnswer, context, type Result, script, World } from '../../guards/test/world.ts';
-import { ROUTE_TOOL } from '../contract.ts';
+import { callAnswer, context, eventually, type Result, script, World } from '../../guards/test/world.ts';
+import { ROUTE_TOOL, RoutingToolsKind } from '../contract.ts';
 
 type Entry = { readonly id: number; readonly kind: string; readonly model?: readonly { role: string; content?: unknown; sections?: Record<string, string> }[] };
 
@@ -26,8 +27,41 @@ export const route = (quote: string, more: object = {}) => script(`for (;;) {
 }`);
 const key = (text: string) => Buffer.from(text).toString('hex').slice(0, 80);
 
+/**
+ * The clock of the kit's copy under test, by which templates have to be off for a minute: `ahead` milliseconds before the
+ * real one. Each look at it leaves a mark, and the kit looks when it learns that templates are off.
+ */
+class Clock {
+  #ahead = '';
+  #looks = '';
+  readonly prepare = async (world: World): Promise<void> => {
+    const folder = await world.newFolder('clock');
+    [this.#ahead, this.#looks] = [join(folder, 'ahead'), join(folder, 'looks')];
+    writeFileSync(this.#ahead, '0');
+    writeFileSync(this.#looks, '');
+    const worker = join(world.kit, 'worker.ts');
+    const text = await readFile(worker, 'utf8');
+    const clock = `() => { appendFileSync(${JSON.stringify(this.#looks)}, '.'); return performance.now() + Number(readFileSync(${JSON.stringify(this.#ahead)}, 'utf8')); }`;
+    const changed = `import { appendFileSync, readFileSync } from 'node:fs';\n${text.replace('noteTypedMessages(self)', () => `noteTypedMessages(self, ${clock})`)}`;
+    assert.ok(changed.includes(clock));
+    await writeFile(worker, changed);
+  };
+  pass(ms: number): void {
+    writeFileSync(this.#ahead, String(Number(readFileSync(this.#ahead, 'utf8')) + ms));
+  }
+  /** Runs `change` and waits until the kit looked at the clock because of it. */
+  async seen<T>(change: () => Promise<T>): Promise<T> {
+    const looks = () => readFileSync(this.#looks, 'utf8').length;
+    const before = looks();
+    const result = await change();
+    await eventually('the kit looked at the clock', () => looks() > before);
+    return result;
+  }
+}
+
 export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: World; talk: ReturnType<typeof talkIn> }> {
-  const world = await World.start({ questions: 'open' });
+  const clock = new Clock();
+  const world = await World.start({ questions: 'open', prepare: clock.prepare });
   try {
     await world.proveFolders();
     const remote = await world.newFolder('remote');
@@ -39,7 +73,7 @@ export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: Wo
     await mkdir(join(world.folder, 'ids'));
     await mkdir(join(world.folder, '.pi/prompts'), { recursive: true });
     await writeFile(join(world.folder, '.pi/prompts/ship.md'), 'push main\n');
-    const talk = talkIn(world);
+    const talk = talkIn(world, clock);
     if (templates === 'off') await talk.templates(false);
     return { world, talk };
   } catch (error) {
@@ -48,7 +82,10 @@ export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: Wo
   }
 }
 
-export function talkIn(world: World) {
+/** A little more than the minute templates have to be off. */
+export const MINUTE = 61_000;
+
+export function talkIn(world: World, clock: Clock) {
   const { as, ...others } = people(world);
   const entries = (session: SessionId, enough: (all: readonly Entry[]) => boolean, conversation?: ConversationKey): Promise<readonly Entry[]> => world.asOwner(async (ctx) => {
     const read = withTicks(await (conversation === undefined ? world.main(session, ctx) : ctx.get(AgentConversation, { session, conversation })), 'read')!;
@@ -63,6 +100,17 @@ export function talkIn(world: World) {
     ...others,
     as,
     entries,
+    clock,
+    /** A session whose worker has known for a minute that templates are off. */
+    session: async (answers: readonly string[]): Promise<SessionId> => {
+      const session = await clock.seen(async () => {
+        const made = await world.session(answers);
+        await world.asOwner(async (ctx) => { await world.main(made, ctx); });
+        return made;
+      });
+      clock.pass(MINUTE);
+      return session;
+    },
     /** Sends a message as a person types it. The agent learns its ID as soon as it is in the conversation. */
     say: async (session: SessionId, text: string, { who = world.owner, whenBusy = 'steer' as 'steer' | 'followUp', stands = text } = {}): Promise<void> => {
       await as(who, async (ctx) => {
@@ -105,6 +153,14 @@ export function talkIn(world: World) {
       const [row] = (await until(list, ({ rows }) => rows.length > 0, ctx)).rows;
       const thing = await ctx.get(TemplatesKind.contract, { workspace, thing: idOf(TemplatesKind, row!)! });
       await withTicks(thing, 'edit')!.set({ user: on, project: on }, ctx);
+    }),
+    /** Switches the workflow on or off for all of Pi. */
+    workflow: (on: boolean) => world.asOwner(async (ctx) => {
+      const workspace = await world.asServer(async (own) => (await own.get(Things, {})).pi({}, own));
+      const { list } = await ctx.get(ThingsList, { workspace, kind: RoutingToolsKind.name, from: '' });
+      const [row] = (await until(list, ({ rows }) => rows.length > 0, ctx)).rows;
+      const thing = await ctx.get(RoutingToolsKind.contract, { workspace, thing: idOf(RoutingToolsKind, row!)! });
+      await withTicks(thing, 'edit')!.switchTool({ tool: 'route', on }, ctx);
     }),
     /** What the agent got back for its last push. */
     lastPush: (results: readonly Result[]): string => results.findLast(({ tool }) => tool === 'bash')?.text ?? 'no push',

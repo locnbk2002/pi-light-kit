@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { callAnswer } from '../../guards/test/world.ts';
-import { PUSH, PUSHED, route, talkingWorld } from './talk.ts';
+import { MINUTE, PUSH, PUSHED, route, talkingWorld } from './talk.ts';
 
 const TYPED = 'push main';
 /** What the template /ship says. */
@@ -29,19 +30,36 @@ test('while templates are on, a filled-in one and the same words typed both ask'
   await talk.refusePush(session, 'Over.');
 }));
 
-test('switched off just now, or while the message waits, they do not count yet; in a new session they do', () => talking('on', async ({ world, talk }) => {
+test('switched off just now in a session that had them on for long, words count only a minute later', () => talking('on', async ({ world, talk }) => {
+  const session = await world.session([route(TYPED), PUSH, 'Done.', route('Push main'), PUSH, 'Over.']);
+  await world.asOwner(async (ctx) => { await world.main(session, ctx); });
+  talk.clock.pass(10 * MINUTE);
+  await talk.clock.seen(() => talk.templates(false));
+  await talk.say(session, TYPED);
+  await talk.refusePush(session);
+  talk.clock.pass(MINUTE);
+  await talk.say(session, 'Push main');
+  assert.match(talk.lastPush(await talk.heard(session, 'Over.')), PUSHED);
+}));
+
+test('switched on for a moment, the minute starts again', () => talking('off', async ({ world, talk }) => {
+  const session = await talk.session([route(TYPED), PUSH, 'Done.']);
+  await talk.templates(true);
+  // Two changes at once would reach the session as none.
+  await setTimeout(1000);
+  await talk.clock.seen(() => talk.templates(false));
+  await talk.say(session, TYPED);
+  await talk.refusePush(session);
+}));
+
+test('switched off while the message waits, it asks', () => talking('on', async ({ world, talk }) => {
   const hold = callAnswer('bash', { command: 'sleep 3' });
-  const session = await world.session([hold, 'First.', route(FILLED_IN), PUSH, 'Done.', route(TYPED), PUSH, 'Over.']);
+  const session = await world.session([hold, 'First.', route(FILLED_IN), PUSH, 'Done.']);
   await talk.say(session, 'Look around');
   await talk.say(session, '/ship', { whenBusy: 'followUp', stands: FILLED_IN });
-  await talk.templates(false);
+  await talk.clock.seen(() => talk.templates(false));
+  talk.clock.pass(MINUTE);
   await talk.refusePush(session);
-  await talk.say(session, TYPED);
-  await talk.refusePush(session, 'Over.');
-
-  const later = await world.session([route(TYPED), PUSH, 'Done.']);
-  await talk.say(later, TYPED);
-  assert.match(talk.lastPush(await talk.heard(later, 'Done.')), PUSHED);
 }));
 
 test('switched off before a restart, a message from before does not count after it', () => talking('on', async ({ world, talk }) => {
@@ -60,7 +78,7 @@ test('switched off before a restart, a message from before does not count after 
 
 test('switched on later, a message accepted while they were off still counts', () => talking('off', async ({ world, talk }) => {
   const hold = callAnswer('bash', { command: 'sleep 3' });
-  const session = await world.session([route(TYPED), hold, PUSH, 'Done.']);
+  const session = await talk.session([route(TYPED), hold, PUSH, 'Done.']);
   await talk.say(session, TYPED);
   await talk.entries(session, (all) => all.some(({ kind }) => kind === 'pi.tool-result'));
   await talk.templates(true);
