@@ -218,6 +218,8 @@ export const Answers = kitPlugin.remote('answers', {
     ),
     /** The call ended, or never waited: nothing waits for this request any more. */
     ended: method(obj({ request: RequestIdText })),
+    /** Whether `person` is the owner, and nothing was archived since they said something at `at`: then a session goes on with it. */
+    ownerSaid: method(obj({ person: PersonId, at: EpochMs }), bool()),
     refusing: method(obj({}), Refusing),
     /** The calls of this session written down as waiting. */
     waiting: method(obj({}), arr(obj({ request: RequestIdText, task: str() }))),

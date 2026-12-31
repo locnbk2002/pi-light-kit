@@ -40,7 +40,10 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
     const things = own.get(Things, {});
     const runtime = own.registry(ServerRuntime);
     const { give, covering } = allowances({ questions, runtime });
+    /** When something was archived last; never told: then nothing said before counts. */
+    const archived = async (ctx: Parameters<typeof lastArchive>[1]) => (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
     return {
+      ownerSaid: async ({ person, at }, ctx) => person === (await things.owner({}, ctx)) && at > (await archived(ctx)),
       owner: async (_args, ctx) => ({ person: await things.owner({}, ctx) }),
       record: async ({ request, shown, ...about }, ctx) => {
         // As the calling worker: Pi Roam refuses a request that another session raised.
@@ -68,7 +71,7 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
           return until(held.outcome, () => true, root);
         }, ctx);
         // Read after the answer, so an archive that came between the two is seen.
-        const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
+        const archivedAt = await archived(ctx);
         const said = answerOf(outcome, { card: known.card, ownerOnly: known.type === OwnerApproval.name, archivedAt }, owner);
         if (said.kind !== 'allowed' || !said.session) return said;
         if (stillOffered !== true) {

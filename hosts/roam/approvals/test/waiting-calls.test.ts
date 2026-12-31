@@ -79,12 +79,14 @@ async function toolOf(world: World, limit = 2) {
 const switchKit = (world: World, on: boolean) =>
   world.asOwner(async (ctx) => (await ctx.get(ControlPlugins, {})).switch!({ plugins: ['locbt.kit'], on }, ctx));
 
-test('switching the kit off while a call waits would run it: the hazard the steps are for', async () => {
+// Refusing the waiting call is what Pi Roam was seen to do, not something the kit does: the steps in the README do not rely on it.
+test('switching the kit off while a call waits refuses that call, and the next ones run without a question', async () => {
   await inWorld({ kitFrom: 'plugin folder' }, async (world) => {
-    const session = await started(world, ordinary('hazard.txt'));
+    const session = await started(world, ordinary('waiting.txt'), ordinary('hazard.txt'));
     await people(world).asked(session);
     assert.equal((await switchKit(world, false)).kind, 'delivered');
-    await eventually('the unanswered call ran', () => world.made('hazard.txt'));
+    await eventually('the next call ran', () => world.made('hazard.txt'));
+    assert.ok(!world.made('waiting.txt'));
   });
 });
 

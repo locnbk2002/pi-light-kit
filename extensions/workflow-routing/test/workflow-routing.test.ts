@@ -779,9 +779,9 @@ test('models answer validation: malformed or oversized answers count as no answe
   assert.equal(queryModels(first, {})?.controllerModel, OPUS, 'the first valid reply wins');
 });
 
-test('the routing policy ships inside the extension, not as a catalog skill', async () => {
+test('the routing policy ships as a plain file, not as a catalog skill', async () => {
   const { existsSync, readFileSync } = await import('node:fs');
-  const policy = new URL('../locbt-workflow.md', import.meta.url);
+  const policy = new URL('../../../core/routing/workflow.md', import.meta.url);
   assert.ok(readFileSync(policy, 'utf8').startsWith('# Automatic web-development workflow'), 'policy body without frontmatter');
   assert.equal(existsSync(new URL('../../../skills/locbt-router', import.meta.url)), false, 'no locbt-router skill in the package catalog');
 });

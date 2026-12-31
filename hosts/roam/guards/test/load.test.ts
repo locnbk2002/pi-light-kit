@@ -61,7 +61,7 @@ test('the probe tells a gate that is not there, and one that is not whole, from 
     // Pi Roam loads both of these without a word.
     [() => "import { defineFacet } from '@earendil-works/pi-roam/v1';\nexport default defineFacet(() => {});\n", 'command not found'],
     [
-      (code: string) => code.replace('gateExtension({', '((gate) => ({ ...gate, wraps: gate.wraps!.slice(3, -1) }))(gateExtension({').replace('approvals: askPeople(session, leftovers),\n      })', '$&)'),
+      (code: string) => code.replace('gateExtension({', '((gate) => ({ ...gate, wraps: gate.wraps!.slice(3, -1) }))(gateExtension({').replace('askPeople(session, leftovers)),\n      })', '$&)'),
       probeAnswer(version, ['the lock on read', 'the lock on write', 'the lock on edit', 'the lock on 1 other tools']),
     ],
   ] as const) {

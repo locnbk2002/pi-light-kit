@@ -22,6 +22,10 @@ The kit's skills, rules and roles describe tools abstractly. Here, map them onto
 - Ask one decision per call. `choices` takes 2 to 10 texts, and the person can pick only one of them or decline: there is no "Other". Leave `choices` out for a written reply. Word each choice so that its action and target are clear.
 - When a question no longer matters, close it with `pi__things__workspace__withdraw({ request })`.
 
+## Calls that need approval
+- Pushing, merging, releasing, publishing, deploying and reading secrets ask the owner by themselves: make the call, and do not ask in words first.
+- An answer to a question of yours does not replace that approval.
+
 ## Searching the web
 "WebSearch" and "search the web" mean:
 

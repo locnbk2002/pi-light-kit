@@ -53,5 +53,10 @@ export const messages = kitPlugin.messages({
     youAllowed: 'You allowed it.',
     youRefused: 'You refused it.',
     failed: 'Your answer did not arrive. Try again.',
+    // The switch for the tool of the workflow, in Settings.
+    workflow: 'Workflow',
+    workflowNote: 'The main agent of a session says how it understands each request, and follows the skill for that stage. Off: it gets neither, and every push, merge, release or deployment asks, also one you typed yourself.',
+    workflowHidden: 'Disabled here: agents here and below get no workflow.',
+    workflowRoute: 'Route each request to a stage',
   },
 });

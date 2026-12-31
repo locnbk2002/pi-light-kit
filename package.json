@@ -1,8 +1,8 @@
 {
   "name": "pi-light-kit",
   "private": true,
-  "version": "0.13.0",
-  "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them a web search.",
+  "version": "0.14.0",
+  "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them a web search and the kit's workflow.",
   "license": "UNLICENSED",
   "type": "module",
   "keywords": [
@@ -22,8 +22,8 @@
     "test": "pnpm run test:sandbox && pnpm run test:kit && pnpm run test:roam && pnpm run test:policy",
     "test:sandbox": "node --test scripts/test/test-sandbox.test.mjs",
     "test:policy": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-name-pattern=\"by its real rules\" hosts/roam/guards/test/device-policy.test.ts",
-    "test:kit": "scripts/test-sandbox.sh node --import tsx --test extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs scripts/web-search/test/*.test.mjs",
-    "test:roam": "scripts/test-sandbox.sh node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=180000 --test-concurrency=3 \"hosts/roam/guards/test/*.test.ts\" \"hosts/roam/approvals/test/*.test.ts\" \"hosts/roam/web-search/test/*.test.ts\"",
+    "test:kit": "scripts/test-sandbox.sh node --import tsx --test core/routing/test/*.test.ts extensions/workflow-routing/test/*.test.ts extensions/kit-runtime/test/*.test.* skills/*/scripts/*.test.cjs skills/*/scripts/*.test.mjs skills/*/scripts/tests/render-check-browser.test.mjs scripts/test/*.test.mjs scripts/web-search/test/*.test.mjs",
+    "test:roam": "scripts/test-sandbox.sh node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=180000 --test-concurrency=3 \"hosts/roam/guards/test/*.test.ts\" \"hosts/roam/approvals/test/*.test.ts\" \"hosts/roam/web-search/test/*.test.ts\" \"hosts/roam/routing/test/*.test.ts\"",
     "test:rules": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test hosts/roam/guards/test/rules.test.ts hosts/roam/guards/test/calls.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit-runtime.json && tsc -p tsconfig.roam.json"
   },

@@ -23,7 +23,8 @@
     "pi__things__workspace__withdraw": ["request"],
     "pi__sessions__session__config": ["session"],
     "pi__providers__model_provider__models": ["query"],
-    "locbt__kit__web_search": ["question"]
+    "locbt__kit__web_search": ["question"],
+    "locbt__kit__routing__route": ["intent", "requestId", "requestQuote", "scope", "keepApprovedTask"]
   },
-  "namespaces": ["pi__subagents__tools", "pi__terminals__tools", "locbt__kit"]
+  "namespaces": ["pi__subagents__tools", "pi__terminals__tools", "locbt__kit", "locbt__kit__routing"]
 }
