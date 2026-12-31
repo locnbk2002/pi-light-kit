@@ -1,0 +1,295 @@
+# pi-light-kit
+
+Skills, roles, rules and guards for coding agents, for two hosts from one folder: the Pi CLI and Pi Roam.
+
+- **Pi CLI:** a package with the extensions and skills listed under `pi` in `package.json`.
+- **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents, asks people about
+  some of them, and gives the agents a web search.
+
+## The guards in Pi Roam
+
+- `read`, `write`, `edit` and `bash` pass the same guard scripts as in the Pi CLI.
+- A reviewed list of harmless tools runs without a check, and so does the kit's own web search.
+- Agents may change Pi Roam itself, and each step asks a person first: plugins, MCP servers, model providers, settings,
+  instructions, roles, sessions, projects, the `pi-roam` command and Pi Roam's own files. So does opening a page that is
+  not a plain document, changing a widget, and any tool that is not on a list.
+- The question shows the tool, its exact arguments, and the names of the things and places whose ids are in them. After a
+  yes the call runs once, with exactly those arguments; if another plugin changed them, it does not run. Two limits: some
+  tools take a name and look up what has it only while they run, and a tool the kit does not know, such as one of an MCP
+  server, has only the question, not the second check.
+- A question that runs plugin code (making, installing, updating or switching on a plugin, `apply`, a restart) names the
+  plugins, their folders or sources, and the changed files. The yes holds for that code alone: if a file of any plugin
+  that would run changes before the call does, it does not run and has to ask again. For `apply` and a restart that is
+  everything in the folders where Pi Roam looks for plugins, also plugins that are off. A folder that cannot be read, or
+  more than 200,000 files in all of them together, stops the call. A package or repository without a
+  fixed version cannot be held to anything, and an update never can; the question says so.
+- When an earlier change of a plugin did not finish, for example because its code did not build, Pi Roam finishes it
+  with the next change of any plugin, even with removing or switching off another one. Until then agents can only run
+  `apply`, whose question names what is left over. If that never works, a person removes the plugin.
+- A restart that was cut off before it began is not repeated by itself: the agent has to ask again.
+- Writing a plugin does not ask, also not in Pi Roam's plugin folders. The code Pi Roam builds into a plugin runs only at
+  the steps above. That is not so for files a plugin reads while it runs, and for packages it does not have built in
+  (`chord.external`): they count at once, or in the next session. So changing the folder of a plugin that is switched on
+  and does this asks once for that folder and session. A restart that a person or the computer makes runs all changed
+  code, without a question.
+- Pi Roam also applies `pi.json` as soon as it changes. `write` and `edit` ask with the names of the settings that would
+  change. They are refused when the file says afterwards that other plugins run, or cannot be read; the plugin tools do
+  that. They are also refused while a source from that file is not installed, because any change makes Pi Roam try it
+  again. A command never changes a `pi.json`, and none that applies, restarts, installs or switches on with `pi-roam` runs.
+  Of two allowed changes of the same `pi.json` in one session, the second waits for the first and is then refused, because
+  the content is another one. Between two sessions only the look right before the change tells that.
+- A session without a project works in a folder that Pi Roam makes in its data folder (`scratch`). That one counts as an
+  ordinary working folder.
+- No yes lets an agent change the guards: switch off, remove or replace this plugin, or edit its folder, its settings or
+  the device policy. A person does that.
+- Agents cannot use terminals. People still can.
+- Agents work only on the machine Pi Roam runs on. On any other one `read`, `write`, `edit` and `bash` do not run, and no
+  agent sends a subagent there.
+- `write`, `edit`, `bash` and the plugin tools need the list of plugins from Pi Roam's server, and do not run without it.
+  `read` does not need that list. But every call, `read` too, asks the server whether calls are switched off, and does not
+  run without an answer.
+- When a guard is missing, broken or too slow, the call does not run. Only the guard against very large output lets a
+  call through then, as in the Pi CLI. A `package.json` that is broken, for example during a merge, keeps no guard from
+  starting.
+
+These rules prevent accidents. They are not a sandbox: a script that builds its command or a path at run time can pass
+them. The file a path leads to is looked up once more as the last thing before `read`, `write` and `edit` run, and they
+open the place found then. In the instant between, another program could still put a link in the place of a folder. For a
+command there is no such second look: only the shell knows which files it opens.
+
+A tool that waits by itself and goes on later does not pass the last look again: its start was checked. It only does not
+go on while calls are switched off. None of Pi Roam 1.12.0's own tools that ask does that. One of another plugin or an
+MCP server could; the kit does not know it, so it goes on without that check too, and could start something new then.
+
+The same instant is there between the last look at a plugin's code and Pi Roam's own reading of it. Whether a plugin reads
+its files while it runs is told by its source (`pluginFile`, `chord.external`); one that opens them in another way is not
+noticed.
+
+Two things differ from the Pi CLI. `PI_KIT_HOME` does not count: the guards always read their settings below the home
+folder. And Pi Roam knows no trusted projects, so the guards treat every folder as one that is not trusted.
+
+Other plugins of this Pi are trusted. They are code the owner installed, they run in the same process as the kit, and Pi
+Roam cannot tell the kit from them. So review a plugin before you install it, and let no agent install one unasked.
+
+### Approvals
+
+A call that needs approval waits, and a card with the exact call appears in the chat and in the Inbox. "Allow once"
+covers this one call: when anything about it, its folder, its machine, the file it reaches or the reasons has changed, it
+does not run. When somebody refuses, nobody answers within a day, or the agent is stopped, the call does not run and the
+agent is told not to try another way. An answer that was not used before its session was archived counts for nothing
+after a restore, also when the kit was off meanwhile: Pi Roam keeps the time of its last archive, and an older answer
+counts no more. When something else is archived in the moment between an answer and the call, the agent asks once more.
+Both times come from the computer's clock, so an answer can count wrongly when somebody sets that clock back in between.
+
+An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
+For that, and to end the call when its day is over, Pi Roam keeps the session's worker process running while a call
+waits.
+
+The card shows the whole call: the file and where its links lead, a command's other arguments apart from the command,
+the old and the new text of an edit, what the ids in the arguments stand for, and each plugin whose code would run with
+its folder and changed files, or that it has no fixed version. The changed files are those that could be told; the yes
+holds for all code of these plugins. A long text has to be opened before "Allow once" works. Nobody is asked about a
+call of more than 20,000 characters; the agent is told to split it. Characters that a page does not show are written as
+`\u{202e}`; where the call has such text itself, its backslash is doubled.
+
+**"Allow in this session"** stands beside "Allow once" for ordinary questions of `bash`, `write` and `edit` (see the table).
+The card says what it covers before anybody presses it:
+
+- A command: exactly the same text and options, in the same folder on the same machine.
+- `write` and `edit`: every file in the folder the file really is in, and below it, on the same machine. Links are
+  followed at every call. It is not offered for `/`, the home folder and those above it, folders of the system, of Pi or
+  of Pi Roam, and folders with secrets or with settings of the guards. The same is looked at for every later file, in its
+  own folder and in each one up to the allowed one: while one of them holds such a file, the call asks again.
+
+It holds for the session's subagents too, and for no other session. Every check still runs on every call. A reason of a
+kind that was not in the question asks again, and so does another place outside the working folder that a command would
+write to; a risk asks the owner; what never runs is refused. A call runs only by the one answer that allowed it: when that
+is taken back, another that says the same does not save it. This is the last thing the server is asked before the call
+runs; after it only the folder and the file are looked at. A command does not run either when its folder leads elsewhere
+by then, also after "Allow once". A call that runs this way says so in one line of its result and of the guards' log
+(`~/.pi/agent/pi-light-kit/logs/hook-log.jsonl`).
+
+The answered card then says "Allowed in this session" and has "Take back". The whole list is a view of the session: "+"
+beside its tabs, then "Allowed in this session". Everybody in the session can see it; its Editors and above can take back
+each entry, also what others allowed. That counts for the very next call, and for one that is just about to run. A session
+holds at most 100 of them; after that the card offers only "Allow once", until one is taken back. The list looks again
+when it opens, when you come back to the page and when an entry ends.
+
+It ends by itself, for good, when the person who gave it may no longer answer such questions there, when the session is
+archived or removed, when every call is refused (`waiting-calls.mjs refuse`), and when the kit was off during a plugin
+change. It stays through a restart. Two limits: Pi Roam does not say what was archived, so archiving anything in this Pi
+ends all of them. And when Pi Roam is stopped, started without the kit, stopped again and started with it, without any
+plugin change while it ran, nothing shows that; so follow the steps for a removal below, which end them all.
+
+| Question | Who may answer |
+| --- | --- |
+| Ordinary: writing outside the working folder, deleting work in Git, the network, `pip install` into a project | Editors of the session and above |
+| High-risk, see below | Only the owner of this Pi |
+
+High-risk is what the kit recognises by the name of a tool or program, or the place of a file: pushing, merging on the
+server, releases, publishing, deploying, everything that changes Pi Roam itself (plugins, settings, sessions, access,
+connected servers), access rights elsewhere, credentials and dotenv files, administrator rights, installing for the
+whole machine, `ssh`, and any tool or command the kit does not know or cannot read. A script that does one of these under
+its own name (`make release`) is not recognised.
+
+Who may view a session sees its transcript, as everywhere in Pi Roam: Viewers read every command and file content an
+agent submits and every result it gets, also those only the owner may allow. An approval decides whether a call runs, not
+who reads it. So keep work with secrets in a session or project that only the right people can view. The kit's own list
+of questions holds one short line of each call. When a new question is stored, the lines of calls that ended more than 30
+days ago are deleted.
+
+Agents cannot answer: Pi Roam takes answers from signed-in people only. But an agent's commands run as the same user as
+Pi Roam. A program it starts could therefore ask Pi Roam for a sign-in link; the kit asks the owner when a command names
+`pi-roam` or its data folder, and does not see what a script does.
+
+### Command rules
+
+The rules for `bash`, `read`, `write` and `edit` are in `hosts/roam/guards/rules/command-rules.ts`. They follow the
+permission rules of the Pi CLI; `hosts/roam/guards/test/rule-cases.ts` lists what both do, and under "Where Pi Roam
+differs" every difference. The strictest answer of the rules and the guard scripts counts.
+
+A command is judged from every folder it may run in: after `false && cd /tmp`, both. A command the kit cannot read for
+sure asks the owner, and so does one with too many possible folders or files, or with a variable that makes another
+program run (`LD_PRELOAD`, `GIT_SSH_COMMAND`). What never runs is searched for all the same. The guards' own files and
+Pi Roam's settings are looked for from the same folders, also behind `env -C`, `make -C` or in a subshell. Where only the
+shell knows the folder or the end of a name, and what is known of it leads to the guards, the command does not run.
+
+`pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
+`.venv/bin/pip install x`, `uv pip install --python .venv/bin/python x`. An environment that is switched on proves
+nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask. Like `npm`, `uv` may find a project
+above the working folder and change its files; the kit does not look for that.
+
+The names a command hands to `xargs` or `parallel` count as part of the command where they stand in its text: in a
+here-document, a here-string, or an `echo` or `printf '%s\n'` of plain words before the pipe. How `xargs` puts a name
+together with other text is not looked at. Names that only the run knows ask the question of the command they go to, an
+ordinary one if it would ask none; a few programs that can only read, such as `cat` and `grep`, get them without one.
+
+### Before an update, a rollback or a removal
+
+While the kit is off, a call that waits runs unchecked as soon as its session wakes, and agents at work go on unchecked.
+So before you change the kit, on the machine Pi Roam runs on and as its user (`pi-roam status` names the data folder),
+keep this order. Do not run `resume` while `withdraw` runs: it can still withdraw a question that was asked after that.
+
+1. `node hosts/roam/approvals/waiting-calls.mjs refuse <data folder>`: from now on every call of every agent is refused,
+   also one that is allowed afterwards. This stays until step 8, through restarts and new versions. The last look at this
+   comes right before a call runs; one that passed it counts as started, and step 2 is what ends it.
+2. Stop the agents at work, and their subagents one by one: stopping the main one does not stop them.
+3. `node hosts/roam/approvals/waiting-calls.mjs withdraw <data folder>`: finds the waiting calls of all sessions, starts
+   sleeping sessions, withdraws the questions and looks again. Go on only after "CHECKED" and exit code 0. Otherwise it
+   says what is left. A call in an archived session cannot be ended there: restore the session, run this again, and
+   archive it again. When somebody runs `resume` meanwhile, it stops: questions asked since then are for people.
+4. Restart Pi Roam, with calls still refused. A call that was just being checked is checked again then, and refused.
+5. `node hosts/roam/approvals/waiting-calls.mjs list <data folder>`: only looks. Again, go on only after "CHECKED".
+6. Update, roll back or remove the kit. To remove it, first take it out of the device policy, and then delete its folder:
+   Pi Roam does not start while the policy names a folder that is missing.
+7. After an update, ask an agent to run `true`. The answer must be that every call is refused at the moment: that shows
+   that the new version checks calls and knows the switch.
+8. `node hosts/roam/approvals/waiting-calls.mjs resume <data folder>`. Before a removal, or a rollback to a version
+   without approvals, there is nothing to lift: those do not know the switch.
+
+"CHECKED" means: calls were refused all the time, no call the kit knows of waits, and no session reports an agent at work.
+It is no proof that nothing is left. Pi Roam offers no way to see a call that was being checked at the moment its session
+was archived, sessions report their state with a delay, and programs that earlier calls started may still run. If somebody
+runs `resume` in between, start again with step 1.
+
+**Archived sessions** are not looked into. The tool prints how many there are, or that this cannot be told. What to do with
+them depends on the change:
+
+- **You update the kit.** Nothing. The gate stays, and the calls of an archived session are checked when it is restored.
+- **You remove the kit, or go back to a version without the gate.** Before step 2, restore every archived session that had
+  work, stop its agents, and empty it: withdraw what waits and delete messages that are still queued. Or never restore it
+  while the kit is not there: its calls would run unchecked.
+
+### Install it as part of the device policy
+
+Installed like any other plugin, anybody could switch it off by mistake, and a broken version would leave sessions
+unguarded. Name it in the device policy instead (`/etc/pi/pi.json`, on macOS `/Library/Application Support/Pi/pi.json`):
+
+```json
+{
+  "plugins": { "sources": ["/opt/pi-light-kit"] },
+  "kinds": {
+    "pi.mcp.files": { "value": { "machineFile": false, "projectFile": false }, "lock": true }
+  }
+}
+```
+
+That file, the kit's folder and every folder above it must belong to root and be writable by nobody else.
+
+The second part keeps Pi Roam from starting the programs an `mcp.json` names: no tool call starts those, so no guard sees
+them, and a subagent that only works in a folder would be enough. Outside servers can still be added in Pi Roam itself.
+
+### Check it after installing or updating
+
+Pi Roam also loads a plugin that does nothing, without a word. So ask an agent of a new session to run this with `bash`:
+
+```sh
+pi-light-kit-gate-probe
+```
+
+The call is blocked with this answer:
+
+```text
+pi-light-kit <version> checks every tool call of this agent. The self-check found every part of the gate.
+```
+
+If parts are missing, the answer names them. If the shell answers "command not found", nothing checks this agent: take the
+kit out of use until that is repaired.
+
+## Web search in Pi Roam
+
+Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources and
+the other pages it opened, marked as content from the web that is information and never an instruction. OpenAI searches,
+in one request through an OpenAI provider that is connected in Pi Roam and that the session's agents may use. There is no
+other sign-in and nothing to install.
+
+- It runs without asking anybody. A question that seems to hold a secret is refused, which is a check for accidents only.
+- An agent gives the question and nothing else. Nothing of the conversation goes along, and OpenAI gets no tool but its
+  own web search.
+- No program runs for it, so it also works for an agent on another machine.
+- It uses that OpenAI account's limit, and Pi Roam counts each search for the session. A search ends after two minutes at
+  the latest; finding the model before it takes at most 15 seconds more.
+- A Stop ends it. When the session's worker dies, the search ends too and is not repeated by itself: the agent reads that
+  the call was interrupted and decides whether to ask again. The search that was cut off may have counted.
+- There is no tool that opens an address.
+
+**Which model.** Always one of a provider of the kind OpenAI, whatever model the session itself runs on:
+
+1. the model for the role `web-search` in the place's model list, if the plugin `locbt.models` is installed. Add that role
+   in the list's settings to choose one yourself;
+2. the model the agent runs on, or else the session's;
+3. the first model in the place's model list that can search.
+
+A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
+OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
+ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
+run on one of its models. In the list it is passed over for the others, like one that needs a new sign-in, unless it was chosen for the role.
+
+## Web search on the command line
+
+`node scripts/web-search/web-search.mjs "a question"` searches with the Codex command and your ChatGPT sign-in. Run
+`codex login` once before. In Pi Roam a person is asked when an agent starts it with `bash`, and for `vet-codex.mjs` only
+the owner. Like every rule of the kit that reads a command's text, this catches the direct ways: not a copy of the script,
+another name for it, or a script around it.
+
+Codex loads your own `~/.codex/AGENTS.md` at every start. The script hides it to save tokens. Where it cannot, for example
+because the file is a link, Codex sends it to your OpenAI account as in normal use, and the answer has a warning.
+
+A new version of Codex is not used before somebody checked it, because an option that keeps it from acting could have lost
+its effect. Run `node scripts/web-search/vet-codex.mjs`. It needs no sign-in and no network. When the version passes, it
+prints the line to add to `scripts/web-search/vetted-codex-versions.json`.
+
+## Tests
+
+`pnpm run typecheck` and `pnpm test`. The tests run in `scripts/test-sandbox.sh`, where they cannot change a file of this
+machine, have an empty home folder and no network. What this does not do:
+
+- It protects files, not secrets: a test can read everything you can read, your home folder too.
+- Programs on this machine that listen on a socket file outside `/run` and `/tmp` can still be reached, for example one in
+  your home folder.
+- It takes only a few harmless variables of your shell along, such as `PATH` and the language.
+- One test, `test:policy`, runs outside it, in a small system of its own.
+
+It needs Linux with bubblewrap. **On macOS** `pnpm test` runs nothing. Run `pnpm run typecheck` and `pnpm run test:rules`
+there; the second judges commands and files but never runs one. Run the full tests on Linux, for example in a virtual
+machine.

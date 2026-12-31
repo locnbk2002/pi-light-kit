@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { getAgentDir, hasTrustRequiringProjectResources, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { isProjectExplicitlyTrusted } from "./project-trust.mjs";
 
@@ -416,6 +416,17 @@ function executeCommand(handler, encodedPayload, options, budget) {
     if (signal?.aborted) return Promise.reject(new Error("hook execution aborted"));
   }
   const env = childEnvironment(handler, options.sessionId, options.projectTrusted === true);
+  // With `--require`, Node reads the package.json of the folder it starts in and gives up when that file is broken, for
+  // example during a merge. So a guard starts in the kit's folder, and the preload changes to the project's folder.
+  const startsInKit = handler.failureMode === "closed";
+  if (startsInKit) {
+    // Handed over as it is: tidying a path with `..` can lead to another folder than the one the system would open.
+    const folder = options.cwd ?? process.cwd();
+    // On Windows `\\project` is absolute too, but which drive it means depends on the folder a process starts in.
+    const namesDrive = process.platform !== "win32" || parse(folder).root.length > 1;
+    if (!isAbsolute(folder) || !namesDrive) return Promise.reject(new Error("the working folder is not a full path"));
+    env.PI_KIT_HOOK_CWD = folder;
+  }
   return new Promise((resolveResult, reject) => {
     let stdout = "";
     let stderr = "";
@@ -434,7 +445,7 @@ function executeCommand(handler, encodedPayload, options, budget) {
     // that value is never used as a command — process.execPath is always the spawn target.
     const child = spawn(process.execPath, args, {
       shell: false,
-      cwd: options.cwd,
+      cwd: startsInKit ? options.root : options.cwd,
       env,
       detached: process.platform !== "win32",
       windowsHide: true,
