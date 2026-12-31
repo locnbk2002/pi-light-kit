@@ -60,7 +60,7 @@ Always name the role file, model, thinking level and tools. Pi Roam does not rea
   4. your own model, which `pi__sessions__session__config({})` answers.
 
   Reviews of your own work follow the rule under "Roles" instead.
-- **Thinking level:** the list's level stands, unless its line says that none is set. Otherwise judge how open the problem is, not how much work it is. Between two levels, take the lower one.
+- **Thinking level:** when your prompt has a section `<effort-judge>`, a small model sets the level as the subagent starts: do what that section says, and skip the rest of this point. Without that section the list's level stands, unless its line says that none is set. Otherwise judge how open the problem is, not how much work it is. Between two levels, take the lower one.
   - `low`: one obvious solution; the target or fix is given.
   - `medium`: a few candidates in one area, or one small trap. Use it when unsure.
   - `high`: several viable designs or causes.
