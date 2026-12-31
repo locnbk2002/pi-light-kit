@@ -6,12 +6,14 @@
 import { readFileSync } from 'node:fs';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { taskAfterRoute } from '../../core/routing/policy.ts';
 import { ControllerPolicy } from './controller-policy.ts';
 import { INPUT_ACCEPTED, INPUT_HANDLED, INPUT_RECEIVED, parseInputSignal, piLightDrivesInput, queryModels, type InputSignal } from './pi-light-events.ts';
 import { bindingMessage, routeResultText, deliveredSkill, skillBody, STAGE_SKILLS, STATUS_KEY, statusText, workflowSection } from './routing-text.ts';
 import { isChildRun } from './run-mode.ts';
 
-// The routing policy is part of this extension, not a catalog skill: it is injected as locbt_workflow.
+// The routing policy is part of this extension, not a catalog skill: it is injected as locbt_workflow. The file is a link
+// to the text both hosts share, core/routing/workflow.md.
 const POLICY_URL = new URL('./locbt-workflow.md', import.meta.url);
 
 export default function workflowRouting(pi: ExtensionAPI): void {
@@ -79,9 +81,9 @@ export default function workflowRouting(pi: ExtensionAPI): void {
       if (signal?.aborted) throw new Error('Routing cancelled.');
       try {
         policy.routeTask(params);
-        const resumed = params.keepApprovedTask ? approvedTask ?? suspendedTask : undefined;
+        const before = approvedTask ?? suspendedTask;
         endTask();
-        approvedTask = params.intent === 'implement' ? params.scope : resumed;
+        approvedTask = taskAfterRoute(params.intent, params.keepApprovedTask, before, params.scope);
         return { content: [{ type: 'text', text: routeResultText(params.intent, params.scope, loadedSkills) }],
           details: { intent: params.intent, scope: params.scope, skill: STAGE_SKILLS[params.intent] } };
       } finally { update(ctx); }
