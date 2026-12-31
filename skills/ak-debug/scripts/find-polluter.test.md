@@ -3,6 +3,11 @@
 ## Purpose
 Bisection script to find which test creates unwanted files or state pollution.
 
+## Automated Test
+```bash
+node --test scripts/tests/find-polluter.test.cjs
+```
+
 ## Manual Test Procedure
 
 ### Setup Test Scenario
@@ -31,7 +36,7 @@ EOF
 ### Run Script
 ```bash
 # For projects with npm test
-/path/to/find-polluter.sh '.git' 'src/**/*.test.ts'
+/path/to/find-polluter.sh 'packages/core/.git' './packages/core/src/*.test.ts'
 
 # For node-only tests (modify script to use 'node' instead of 'npm test')
 ./find-polluter.sh '.git' '*.test.js'
@@ -68,32 +73,35 @@ rm -rf /tmp/polluter-test
 ## Usage Notes
 
 **Prerequisites:**
-- Test runner (npm test) must be configured in project
-- Test pattern must match actual test files
-- Pollution path must be accurate
+- Test runner (npm test) must be configured in project; the script exits 2 if it fails for every file
+- Test pattern must match actual test files; the script exits 2 if none match
+- Pollution path must be accurate and must not exist yet; the script exits 2 if it does
 
 **Customization:**
-If your project doesn't use `npm test`, modify line 42:
+If your project doesn't use `npm test`, modify the `npm test` line:
 ```bash
 # Replace
-npm test "$TEST_FILE" > /dev/null 2>&1 || true
+npm test "$TEST_FILE" > /dev/null 2>&1 || FAILED=$((FAILED + 1))
 
 # With your test command
-node "$TEST_FILE" > /dev/null 2>&1 || true
+node "$TEST_FILE" > /dev/null 2>&1 || FAILED=$((FAILED + 1))
 # Or
-jest "$TEST_FILE" > /dev/null 2>&1 || true
+jest "$TEST_FILE" > /dev/null 2>&1 || FAILED=$((FAILED + 1))
 ```
 
 ## Common Use Cases
 
+The unwanted path must be absent at the start, so check a subfolder when the project root already
+has one.
+
 1. **Find test creating .git directory:**
    ```bash
-   ./find-polluter.sh '.git' 'src/**/*.test.ts'
+   ./find-polluter.sh 'packages/core/.git' './packages/core/src/*.test.ts'
    ```
 
 2. **Find test creating node_modules:**
    ```bash
-   ./find-polluter.sh 'node_modules' 'test/**/*.spec.js'
+   ./find-polluter.sh 'packages/core/node_modules' './packages/core/test/*.spec.js'
    ```
 
 3. **Find test creating specific file:**

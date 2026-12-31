@@ -6,7 +6,7 @@ Supervisor identity, host detection and model routing live in
 
 Spawn `kongming` at these checkpoints:
 
-- **After each phase or step completes** (Steps 1-6) — pass the goal, what
+- **After each phase or step of the active route completes** — pass the goal, what
   changed, and the evidence; ask for an advisory verdict (GO / CONDITIONAL /
   NO-GO) and the next risk to watch.
 - **When stuck** — the 3+ failed-attempt gate, a blocked step, or contradictory

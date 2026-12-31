@@ -44,10 +44,19 @@ and a repeated parameter.
 
 ## Finding Which Test Causes Pollution
 
-If something appears during tests but you do not know which test creates it, bisect with
-`scripts/find-polluter.sh` (a bash script for macOS and Linux; use WSL on Windows), which runs
-tests one by one and stops at the first polluter:
+If something appears during tests but you do not know which test creates it, use
+`scripts/find-polluter.sh` from this skill's directory (a bash script for macOS and Linux; use WSL
+on Windows). It runs `npm test` on one test file at a time and stops at the first polluter. Run it
+from the project root:
 
 ```bash
-./scripts/find-polluter.sh '.git' 'src/**/*.test.ts'
+bash <skill-dir>/scripts/find-polluter.sh 'packages/core/.git' './packages/core/src/*.test.ts'
 ```
+
+- **First argument**: the unwanted path. It must not exist before the run
+- **Second argument**: a `find -path` pattern, not a shell glob. Start it with `./`; `*` also
+  matches `/`, so one `*` covers nested folders
+
+Exit code 1 means a polluter was found. Exit code 2 means the search proves nothing: the path
+already exists, no file matches, or `npm test` failed for every file. A warning about some failed
+files means those files may not have run.

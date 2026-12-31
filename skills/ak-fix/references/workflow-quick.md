@@ -4,7 +4,8 @@ Reuse the opening contract. Locate the failing file and direct dependencies, rec
 pre-fix error/command, and identify the concrete cause. If multiple meaningful repairs or
 architecture decisions remain, route to standard/deep before editing.
 
-Implement the direct repair. Rerun the failing command and the smallest related check.
+Implement the direct repair. Rerun the failing command, then verify against the
+no-side-effects gate in `references/diagnosis-gates.md`.
 For a type/lint error its checker is regression evidence; for behavior add a test that fails
 without the fix when useful. Inspect the diff and affected caller contracts. Independent
 review is risk-based; direct execution is sufficient for low-risk one-file repairs.

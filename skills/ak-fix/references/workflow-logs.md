@@ -5,9 +5,10 @@ equivalent.
 
 ## Setup When Logs Are Missing
 
-Add persistent log piping to project configuration:
+Add persistent log piping to project configuration. `pipefail` keeps the exit status of a
+failing command, which `tee` would otherwise replace with 0:
 
-- **Bash/Unix:** `command 2>&1 | tee logs.txt`
+- **Bash:** `set -o pipefail; command 2>&1 | tee logs.txt`
 - **PowerShell:** `command *>&1 | Tee-Object logs.txt`
 
 ## Workflow

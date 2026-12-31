@@ -7,7 +7,7 @@ keywords: [bugfix, error, test-failure, CI, lint]
 argument-hint: "[issue] --auto|--review|--quick|--parallel [--ultra] [--advice] [--skip-journal]"
 metadata:
   author: agentkit
-  version: "2.6.1"
+  version: "2.6.4"
   workflow:
     precedes: [ak-test]
 ---
@@ -20,7 +20,8 @@ command or observed behavior before editing; it is the before/after evidence.
 
 ## Modes
 
-- `--auto`: default; continue within authorized scope through repair and verification.
+- `--auto`: default, also used when no mode flag is given; continue within authorized scope
+  through repair and verification.
 - `--review`: explicit human review at each major step.
 - `--quick`: a bounded cause-aligned repair using `references/workflow-quick.md`.
 - `--parallel`: independent issues with disjoint ownership and available delegation.
@@ -37,7 +38,8 @@ defined by `../ak-brainstorm/references/advisory-supervision.md`. Load
 ## Diagnose, repair and finish
 
 Choose quick for a clear local cause, standard for multi-file work, and deep for architecture
-or competing fixes (`references/complexity-assessment.md`). Read only that route.
+or competing fixes (`references/complexity-assessment.md`). Read only the route
+in force, and switch when diagnosis changes it.
 `references/diagnosis-gates.md` owns required cause and verification evidence. Use a
 discriminating test for uncertainty; reasoning helpers are optional, never an automatic chain.
 
@@ -81,7 +83,7 @@ rubric, finalizer and conflict handling.
 ## References
 
 Load as needed:
-- `references/mode-selection.md` - asking for a mode when no flag was given
+- `references/mode-selection.md` - the no-flag default and its one exception
 - `references/complexity-assessment.md` - quick, standard, deep or parallel route
 - `references/workflow-quick.md`, `references/workflow-standard.md`, `references/workflow-deep.md` - the routes
 - `references/review-cycle.md` - review loop for `--auto` and `--review`

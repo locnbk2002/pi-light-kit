@@ -23,7 +23,8 @@ depends on.
 
 Form one specific hypothesis ("X is the cause because Y") and test it with the smallest
 change, one variable at a time. If it fails, form a new hypothesis instead of stacking more
-fixes. When you do not understand something, say so and ask.
+fixes. When you do not understand something, check it first (code, logs, docs, a small probe).
+Ask the user only about what no check can settle, such as intended behavior or scope.
 
 ## Phase 4: Implementation
 

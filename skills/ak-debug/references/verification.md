@@ -1,17 +1,13 @@
 # Verification Before Completion
 
-```
-NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
-```
-
-If you have not run the verification command in this message, you cannot claim it passes.
-This applies to any wording that implies success, and before committing, opening a PR,
-completing a task or delegating.
+Claim that something passes, is fixed or is done only with output from the command that proves
+it, run after the last change that could affect the result. This applies to any wording that
+implies success, and before committing, opening a PR, completing a task or delegating.
 
 ## The Gate
 
 1. Identify the command that proves the claim.
-2. Run the full command fresh.
+2. Run it in full, unless you already have its output from after the last relevant change.
 3. Read the full output, the exit code and the failure count.
 4. If the output confirms the claim, state it with the evidence; otherwise state the actual
    status with the evidence.
@@ -20,7 +16,7 @@ completing a task or delegating.
 
 | Claim | Requires | Not sufficient |
 |-------|----------|----------------|
-| Tests pass | Test command output: 0 failures | Previous run, "should pass" |
+| Tests pass | Test command output: 0 failures | Run from before the last relevant change, "should pass" |
 | Linter clean | Linter output: 0 errors | Partial check, extrapolation |
 | Build succeeds | Build command: exit 0 | Linter passing, logs look good |
 | Bug fixed | Original symptom retested: passes | Code changed, assumed fixed |

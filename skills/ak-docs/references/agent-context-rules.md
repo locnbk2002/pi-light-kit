@@ -74,7 +74,16 @@ Routine maintenance preserves these principles without starting that interview.
 ## Audit procedure
 
 1. Read the current file. Report its line count; if it is long, recommend an
-   activation-scope split (below).
+   activation-scope split (below). Then run the cross-file checks, because a
+   single-file read cannot see these faults:
+   - resolve every import, path, and command the file names, and confirm a miss
+     (tracked files, alternate roots) before reporting it, since docs often
+     abbreviate paths;
+   - compare `CLAUDE.md` with `AGENTS.md`, project and global, for a rule only
+     one of them has or a contradiction; a stub pointing to the other is fine;
+   - find text loaded twice through a parent directory, global, or imported file;
+   - compare each rule with the runtime's actual approval, sandbox, and hook
+     settings, without printing credentials from those files.
 2. Classify each block: **keep** (imperative, passes the filter), **cut**
    (discoverable, vague, or duplicates the README), or **migrate** (an absolute
    rule that belongs in enforcement).

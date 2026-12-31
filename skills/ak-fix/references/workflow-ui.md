@@ -2,9 +2,10 @@
 
 For fixing visual and interaction issues.
 
-## Required Skills
+## Optional Helpers
 
-Activate `ak-frontend-design` for design guidance and implementation patterns.
+Load `ak-frontend-design` for design guidance and implementation patterns only when the fix
+needs it.
 
 ## Workflow
 

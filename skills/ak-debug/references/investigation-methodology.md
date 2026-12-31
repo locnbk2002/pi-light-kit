@@ -9,7 +9,7 @@ stages in order, because analysis without collected evidence turns into guessing
    ```bash
    gh run list --limit 10
    git log --oneline -20 --since="2 days ago"
-   git diff HEAD~5 -- '*.env*' '*.config*' '*.yml' '*.yaml' '*.json'
+   git diff --stat HEAD~5   # names first; then diff only config files that hold no secrets
    ```
 2. **Collect** server and application logs for the window, CI/CD logs (see
    `log-and-ci-analysis.md`), database state and recent migrations, system metrics, and

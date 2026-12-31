@@ -17,8 +17,8 @@ the delegation; every later phase starts only after the ones before it have thei
    a `counsel` subagent.
 3. **Research** current docs, similar issues and relevant security advisories.
 4. **Brainstorm** approaches with `ak-brainstorm`, comparing each against the opening
-   constraints, non-goals and acceptance criteria. Explicit auto mode may take the documented
-   recommendation without a routine pause.
+   constraints, non-goals and acceptance criteria. In `--auto`, passed or defaulted, take the
+   documented recommendation without a routine pause.
 5. **Plan** the phases, dependencies, success criteria and prevention measures in a durable
    plan.
 6. **Implement** the root-cause fix phase by phase with minimal changes.

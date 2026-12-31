@@ -1,13 +1,9 @@
 # Mode Selection
 
-Ask with the `ask_user` capability at the start only when the user gave no mode flag, no
-earlier context set the mode, and the issue is not clearly trivial (a type or lint error
-defaults to quick). Offer "Autonomous (Recommended)" (`--auto`), "Human-in-the-loop"
-(`--review`) and "Quick fix" (`--quick`).
+With no mode flag and no mode set by earlier context, use `--auto` without asking.
+`references/complexity-assessment.md` picks the route (quick, standard or deep).
 
-| Issue type | Recommended mode |
-|------------|------------------|
-| Type or lint errors | Quick |
-| Single-file bug | Quick or Autonomous |
-| Multi-file, unclear root cause | Autonomous |
-| Production-critical, system-wide or security issue | Human-in-the-loop |
+One exception: when the issue is production-critical, system-wide or security-related, ask
+once with the `ask_user` capability before editing. Offer "Human-in-the-loop (Recommended)"
+(`--review`) and "Autonomous" (`--auto`). If `ask_user` is unavailable, continue in `--auto`
+and name that choice in the report.

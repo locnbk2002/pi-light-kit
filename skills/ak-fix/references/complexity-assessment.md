@@ -3,8 +3,8 @@
 <!-- pi-light-kit: ak-optional -->
 `ak eval` is optional; skip it when `ak` is not on PATH.
 
-Classify after scouting and diagnosis, so the route follows the confirmed cause, not the
-wording of the request.
+Pick a route from the evidence at hand. Classify again once scouting and diagnosis confirm the
+cause, so the final route follows that cause, not the wording of the request.
 
 | Route | Indicators | Progress tracking |
 |---|---|---|
