@@ -110,7 +110,7 @@ by then, also after "Allow once". A call that runs this way says so in one line 
 (`~/.pi/agent/pi-light-kit/logs/hook-log.jsonl`).
 
 The answered card then says "Allowed in this session" and has "Take back". The whole list is a view of the session: "+"
-beside its tabs, then "Allowed in this session". Everybody in the session can see it; its Editors and above can take back
+beside its tabs, then "Approvals". Everybody in the session can see it; its Editors and above can take back
 each entry, also what others allowed. That counts for the very next call, and for one that is just about to run. A session
 holds at most 100 of them; after that the card offers only "Allow once", until one is taken back. The list looks again
 when it opens, when you come back to the page and when an entry ends.
@@ -141,6 +141,29 @@ days ago are deleted.
 Agents cannot answer: Pi Roam takes answers from signed-in people only. But an agent's commands run as the same user as
 Pi Roam. A program it starts could therefore ask Pi Roam for a sign-in link; the kit asks the owner when a command names
 `pi-roam` or its data folder, and does not see what a script does.
+
+### Approve automatically
+
+The owner can switch all questions off, for one session or for every session: "+" beside the session's tabs, then
+"Approvals". It is off at first. While it is on, everything that would ask runs at once, also for subagents:
+
+| Call | Off | On |
+| --- | --- | --- |
+| Ordinary questions | asks | runs |
+| High-risk ones: pushes, merges, releases, deployments, changes to Pi Roam itself, tools nobody reviewed | asks the owner | runs |
+| Files with secrets: dotenv files, folders of keys | asks the owner | refused |
+| What the guards and rules refuse | refused | refused |
+
+The result of such a call says that nobody was asked, and what would have asked. **No card then stops a mistaken push, a
+deployment or a change of who has access, only the agent's instructions do.** A page or an issue an agent reads can lead it
+to such a call, and code of a plugin that it installs can work around the guards. This is how the Pi CLI works with
+`--auto-approve`.
+
+- It counts only while nobody but this Pi's owner can send messages in the session. Once somebody else is a Participant there
+  or more, the next call asks again. Viewers change nothing.
+- Only an owner can switch it, on the page. No tool of an agent can.
+- Off counts from the next call on. A question that waits already still needs its answer, also after switching it on.
+- When the server does not say whether it is on, the call asks. While every call is refused, it changes nothing.
 
 ### The owner's own words
 

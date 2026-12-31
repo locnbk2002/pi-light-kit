@@ -26,6 +26,11 @@ export type Risk = keyof typeof RISKS;
 
 /** Why a dotenv file asks; the gate leaves it out where the privacy guard asked already. */
 export const DOTENV = 'it names a dotenv file, which may hold secrets';
+/** How the other questions about secret files end. */
+export const KEY_FOLDER = 'a folder of keys';
+export const MAY_MATCH_SECRETS = 'which may match files with secrets';
+/** Whether a reason of the rules says that a call names a file with secrets. Those are denied in the Pi CLI. */
+export const namesSecretFile = (reason: string): boolean => reason === DOTENV || reason.endsWith(`, ${KEY_FOLDER}`) || reason.endsWith(`, ${MAY_MATCH_SECRETS}`);
 
 /**
  * Tools whose questions are ordinary: they change content in this place, or cost a little money. Every other tool that

@@ -6,14 +6,14 @@ import { switchesPage } from '@earendil-works/pi-roam/v1/web/harness';
 import { SessionParts, sidePart } from '@earendil-works/pi-roam/v1/web/transcript';
 import { ApprovalForm } from './hosts/roam/approvals/card.tsx';
 import { EditorApproval, OwnerApproval } from './hosts/roam/approvals/contract.ts';
-import { AllowancesView, AllowedInSession } from './hosts/roam/approvals/session-list.tsx';
+import { AllowancesView, ApprovalsOfSession } from './hosts/roam/approvals/session-list.tsx';
 import { messages } from './hosts/roam/approvals/messages.ts';
 import { ROUTING_SWITCHES, RoutingToolsKind } from './hosts/roam/routing/contract.ts';
 
 export default defineFacet((_host, self) => {
   requestForm(self, EditorApproval, ApprovalForm, { icon: LockIcon });
   requestForm(self, OwnerApproval, ApprovalForm, { icon: LockIcon });
-  self.contribute(SessionParts, [sidePart({ token: AllowancesView, title: messages.message('allowedInSession'), icon: LockIcon, component: AllowedInSession })]);
+  self.contribute(SessionParts, [sidePart({ token: AllowancesView, title: messages.message('approvals'), icon: LockIcon, component: ApprovalsOfSession })]);
   switchesPage(self, RoutingToolsKind, {
     makeRow: CheckRow,
     title: messages.message('workflow'),

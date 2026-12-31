@@ -64,6 +64,8 @@ export type Question = {
   readonly risks: readonly string[];
   /** For an ordinary question of the four guarded tools: what a yes for the whole session would cover, and has to. */
   readonly cover?: SessionCover | undefined;
+  /** Whether it names a file with secrets. */
+  readonly secret?: boolean;
 };
 
 /** What a person allowed in this session: the request they answered, who, when, and for files the folder. */
@@ -79,11 +81,11 @@ export type Lasting = { readonly given: 'now' | 'earlier'; readonly request: Req
 export type SpokenYes = (context: Context) => Promise<((context: Context) => Promise<boolean>) | undefined>;
 
 /**
- * `run`: a person allowed exactly this. With `spoken` the owner's own words named it, and it runs only once they are used up for it. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
+ * `run`: a person allowed exactly this. With `spoken` the owner's own words named it, and it runs only once they are used up for it. With `automatic` nobody was asked, because the owner wants no questions here. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
  * answered yet; it needs a time, signals or both. The gate blocks on anything else, also on a `block` without a reason.
  */
 export type Decision =
-  | { readonly kind: 'run'; readonly session?: Lasting; readonly spoken?: SpokenYes }
+  | { readonly kind: 'run'; readonly session?: Lasting; readonly spoken?: SpokenYes; readonly automatic?: boolean }
   | { readonly kind: 'block'; readonly reason: string }
   | { readonly kind: 'sleep'; readonly sleep: NonNullable<NonNullable<HookAnswer>['sleep']> };
 

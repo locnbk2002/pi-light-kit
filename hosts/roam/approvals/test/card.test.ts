@@ -175,11 +175,21 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       await world.finished(session);
 
       await browser.click('[data-coding-add]');
-      const entry = `Array.from(document.querySelectorAll('[role="menuitem"], [role="dialog"] button')).find((each) => each.textContent.includes('Allowed in this session'))`;
+      const entry = `Array.from(document.querySelectorAll('[role="menuitem"], [role="dialog"] button')).find((each) => each.textContent.includes('Approvals'))`;
       await browser.wait(`${entry}?.checkVisibility() === true`);
       await browser.evaluate(`${entry}.setAttribute('data-open-list', '')`);
       await browser.click('[data-open-list]');
       await browser.wait(`document.querySelector('[data-kit-allowances="2"]')?.checkVisibility() === true`);
+      // The switches stand above the list, and the owner can turn them.
+      await browser.wait(`document.querySelector('[data-kit-automatic="off"]')?.checkVisibility() === true`);
+      const first = `document.querySelector('[data-kit-automatic] [role="switch"], [data-kit-automatic] input')`;
+      await browser.evaluate(`${first}.setAttribute('data-first-switch', '')`);
+      await browser.click('[data-first-switch]');
+      await browser.wait(`document.querySelector('[data-kit-automatic="on"]') !== null`);
+      await browser.settled('[data-kit-automatic]');
+      await browser.screenshot(join(SHOTS, `automatic-${name}.png`));
+      await browser.click('[data-first-switch]');
+      await browser.wait(`document.querySelector('[data-kit-automatic="off"]') !== null`);
       const list = await browser.text('[data-kit-allowances]');
       for (const part of [command, shelf, `Allowed by ${world.owner.name}`]) assert.ok(list.includes(part), list);
       assert.equal(await fits(browser), true);

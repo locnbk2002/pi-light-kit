@@ -14,6 +14,7 @@ import {
 import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveRequestTypes, Things } from '@earendil-works/pi-roam/v1/server';
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
 import { kitPlugin } from '../../../plugin.ts';
+import { AutomaticStore, serveAutomatic } from './automatic.ts';
 import { ALLOWED_MAX, type Answer, Answers, approvalRequests, EditorApproval, OwnerApproval, QUESTIONS, type ShownCall, Verdict } from './contract.ts';
 import { cardDigest } from './digest.ts';
 import { lastArchive } from './pi-roam-store.ts';
@@ -34,10 +35,12 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
   serveQuestions(host);
   serveLiveSessions(host);
   const allowances = serveAllowances(host);
+  const automaticNow = serveAutomatic(host);
 
   host.serve(Answers, ({ session }, _principal, _admitted, own) => {
     const questions = own.get(QuestionStore, {});
     const things = own.get(Things, {});
+    const store = own.get(AutomaticStore, {});
     const runtime = own.registry(ServerRuntime);
     const { give, covering } = allowances({ questions, runtime });
     /** When something was archived last; never told: then nothing said before counts. */
@@ -96,6 +99,7 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         return null;
       },
       refusing: (_args, ctx) => questions.refusing({}, ctx),
+      automatic: async (_args, ctx) => automaticNow({ store, runtime: runtime.value, owner: await things.owner({}, ctx) }, session, ctx),
       waiting: async (_args, ctx) => (await questions.waitingOf({ session }, ctx)).map(({ request, task }) => ({ request, task })),
     };
   }, {

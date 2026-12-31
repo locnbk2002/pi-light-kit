@@ -5,7 +5,7 @@ import {
   withAbortSignal, Workspace, type WorkspaceId,
 } from '@earendil-works/pi-roam/v1';
 import { context, type World } from '../../guards/test/world.ts';
-import { SessionAllowances, type ShownCall } from '../contract.ts';
+import { AutomaticApprovals, SessionAllowances, type ShownCall } from '../contract.ts';
 
 export type Asked = RequestView & { readonly input: ShownCall };
 
@@ -51,6 +51,9 @@ export const people = (world: World) => {
         const held = await ctx.get(SessionAllowances, { session });
         return until(held.allowed, () => true, ctx);
       }),
+    /** Turns "Approve automatically" on or off, as `who` can on the page. */
+    automatic: (session: SessionId, on: boolean, everywhere = false, who = world.owner) =>
+      as(who, async (ctx) => (await ctx.get(AutomaticApprovals, { session })).set!({ everywhere, on }, ctx)),
     takeBack: (session: SessionId, request: RequestId, who = world.owner) =>
       as(who, async (ctx) => (await ctx.get(SessionAllowances, { session })).takeBack!({ request }, ctx)),
     decline: (request: RequestId, who = world.owner) =>
