@@ -58,7 +58,8 @@
     "ak-code-review-shards",
     "ak-git-dir",
     "ak-commit-scope",
-    "ak-playwright"
+    "ak-playwright",
+    "ak-find-polluter"
   ],
   "pathMap": [
     [
