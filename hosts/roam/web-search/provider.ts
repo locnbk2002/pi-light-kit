@@ -89,9 +89,11 @@ export function searchAccess(self: StoreSelf<PiRoamPrincipal>): SearchAccess {
     },
 
     reach: async ({ provider, model: id }, api, context) => {
+      const thing = providers.find((one) => one.thing === provider);
+      // Pi Roam may still have a model the session ran on before.
+      if (thing?.ref.info.value.status === 'signInAgain') return 'not_connected';
       const known = api.models.getModel(provider, id);
       if (known !== undefined) return canSearch(known) ? { model: known, send: (messages, options) => api.models.complete(known, messages, options) } : 'chosen_model';
-      const thing = providers.find((one) => one.thing === provider);
       const authorize = thing?.ref.authorize;
       const requests = thing === undefined ? undefined : code.value.get(thing.kind)?.value;
       if (authorize === undefined || requests === undefined) return 'chosen_model';

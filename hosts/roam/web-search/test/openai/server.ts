@@ -7,7 +7,7 @@ import { openaiPlugin } from './plugin.ts';
 
 const Made = openaiPlugin.document('made', { schema: Input, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: () => ({ address: '' }) });
 
-const Store = openaiPlugin.local('store', {
+export const Store = openaiPlugin.local('store', {
   version: 1,
   params: {},
   members: { made: keyed(Input), put: method(obj({ thing: ThingId, input: Input })), rows: ModelRows },
@@ -33,7 +33,7 @@ export default defineFacet((host, self) => {
           providerType: input.other === true ? OTHER : OPENAI,
           providerName: 'OpenAI',
           method: 'api_key' as const,
-          status: 'signedIn' as const,
+          status: input.expired === true ? 'signInAgain' as const : 'signedIn' as const,
           catalog: { kind: 'listed' as const },
         })),
         models: object.list('models', store.rows).value,

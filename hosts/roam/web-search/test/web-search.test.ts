@@ -14,6 +14,7 @@ import { ids } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, KIT, script, scriptValue, World } from '../../guards/test/world.ts';
 import { ModelListKind } from './model-list/contract.ts';
 import { HOLD, OpenaiKind, TOKEN } from './openai/contract.ts';
+import { Store } from './openai/server.ts';
 import { opened, page, PARIS, type Reply, says, searched, type StandIn, standIn } from './stand-in.ts';
 
 const TOOL = 'locbt__kit__web_search';
@@ -262,6 +263,30 @@ test('a provider that cannot sign the search is passed over when nobody chose it
     await world.send(session);
     assert.match((await world.finished(session))[0]!.text, told);
   }
+});
+
+test('a model the session ran on before is passed over once its provider needs a new sign-in', async () => {
+  const thing = await makeOpenai('Earlier');
+  const used = { provider: thing as never, model: ids.model('gpt-one'), thinking: 'low' } as const;
+  openai.script(code({ question: QUESTION }));
+  const session = await world.sessionOn(used);
+  await makeList(session, { models: [{ provider: 'Earlier', model: 'gpt-one' }, { provider: 'OpenAI', model: 'gpt-two' }], roles: {} });
+  await world.send(session);
+  assert.match((await world.finished(session))[0]!.text, /\nParis\./);
+  assert.equal(openai.searches.at(-1)!.body.model, 'gpt-one');
+
+  await world.asServer(async (ctx) => (await ctx.get(Store, {})).put({ thing: thing as never, input: { address: openai.address, expired: true } }, ctx));
+  // Its script goes on after the two answers that are there.
+  const next = await world.model(['', '', ASK, 'Done.']);
+  await world.asOwner(async (ctx) => {
+    const agent = await world.agent(session, ctx);
+    const conversation = (await until(agent.main!, (key) => key !== null, ctx))!;
+    await agent.setModel!({ conversation, model: next }, ctx);
+  });
+  await world.send(session);
+  await eventually('the second search ended', async () => (await world.results(session)).length === 2);
+  assert.match((await world.results(session))[1]!.text, /\nParis\./);
+  assert.equal(openai.searches.at(-1)!.body.model, 'gpt-two');
 });
 
 test('the role `web-search` of the nearest list chooses the model', async () => {
