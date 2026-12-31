@@ -1,10 +1,13 @@
 // Whose words let a push run without a question, in sessions of a real Pi Roam server with prompt templates off.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { type SessionId, uuidv7 } from '@earendil-works/pi-roam/v1';
 import { SessionControl } from '@earendil-works/pi-roam/v1/sessions';
-import { callAnswer, script, type World } from '../../guards/test/world.ts';
+import { callAnswer, KIT, script, type World } from '../../guards/test/world.ts';
+import { ROUTE_TOOL } from '../contract.ts';
 import { ask, PUSH, PUSHED, route, talkingWorld } from './talk.ts';
 
 let world: World;
@@ -152,6 +155,14 @@ test('after a restart a new message still has to name it', async () => {
   await world.restart();
   await talk.say(session, 'go on');
   await talk.refusePush(session);
+});
+
+test('the list of checked tools says what the route takes', async () => {
+  const { script: listed } = JSON.parse(readFileSync(join(KIT, 'hosts/roam/verified-tools.json'), 'utf8'));
+  const session = await world.session([script('return await api("locbt__kit__routing")'), 'Done.']);
+  await talk.say(session, 'Go');
+  const [api] = await talk.heard(session, 'Done.');
+  for (const name of listed[ROUTE_TOOL]) assert.match(api!.text, new RegExp(`\\b${name}\\??:`));
 });
 
 test('two sessions keep two tasks apart', async () => {

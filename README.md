@@ -4,7 +4,7 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
 
 - **Pi CLI:** a package with the extensions and skills listed under `pi` in `package.json`.
 - **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents, asks people about
-  some of them, and gives the agents a web search.
+  some of them, gives the agents a web search, and has them follow the kit's workflow.
 
 ## The guards in Pi Roam
 
@@ -142,6 +142,27 @@ Agents cannot answer: Pi Roam takes answers from signed-in people only. But an a
 Pi Roam. A program it starts could therefore ask Pi Roam for a sign-in link; the kit asks the owner when a command names
 `pi-roam` or its data folder, and does not see what a script does.
 
+### The owner's own words
+
+A high-risk question is left out for one call when the owner named exactly that call. This holds for pushing, merging,
+releases, publishing, deploying and reading a dotenv file, and only when all of this is true:
+
+- The newest message in the session is the owner's, typed in the chat, and the agent routed it as work to do. Or the owner
+  answered a question of the agent after that message.
+- The message or answer is nothing but the request: `push main`, `push feat/login to origin`, `squash and merge PR 12`,
+  or the command itself. "Fix it, then push main" asks, and so does any option the words do not name. A push that names no
+  remote means `origin`. "Yes" alone asks, because the kit cannot look up what the question was.
+- For a message: prompt templates were off for the agents of this session when Pi Roam accepted it, and had been for a
+  minute. A filled-in template reads like typed words, so nobody can tell later. The kit writes this down at that moment;
+  a message without that note asks, also after templates are switched off.
+- Nobody else and no widget has a message in that run, no newer message waits, nobody stopped the work, and nothing in this
+  Pi was archived since.
+
+The call's result says that it ran this way. The next one asks again, also when the first failed. What the guards refuse
+stays refused, and changes to Pi Roam itself ask each time.
+
+Limit: code in Pi Roam is trusted. Another plugin that rewrites messages as they are sent would not be noticed.
+
 ### Command rules
 
 The rules for `bash`, `read`, `write` and `edit` are in `hosts/roam/guards/rules/command-rules.ts`. They follow the
@@ -166,7 +187,7 @@ ordinary one if it would ask none; a few programs that can only read, such as `c
 
 ### Before an update, a rollback or a removal
 
-While the kit is off, a call that waits runs unchecked as soon as its session wakes, and agents at work go on unchecked.
+While the kit is off, a call that waits can run unchecked as soon as its session wakes, and agents at work go on unchecked.
 So before you change the kit, on the machine Pi Roam runs on and as its user (`pi-roam status` names the data folder),
 keep this order. Do not run `resume` while `withdraw` runs: it can still withdraw a question that was asked after that.
 
@@ -235,6 +256,21 @@ pi-light-kit <version> checks every tool call of this agent. The self-check foun
 
 If parts are missing, the answer names them. If the shell answers "command not found", nothing checks this agent: take the
 kit out of use until that is repaired.
+
+## The workflow in Pi Roam
+
+Agents get the same workflow as in the Pi CLI (`core/routing`), as sections of their prompt: the tool map and rules, the
+day and the paths for plans and reports, the workflow, and the ID of the request they work on. Only that last, short one
+changes with a message, so the provider's prompt cache keeps the rest. Subagents get the first two.
+
+The main agent says with `locbt__kit__routing__route` how it understands a request, and learns which skill to read. The
+kit checks that it names the newest message a person typed, by its ID and exact text; a subagent's report, a plugin, a
+widget or another session cannot be routed. An approved task goes on after a subagent's report. A new message suspends
+it, until the agent routes that message and says that it leaves the task running. As in the Pi CLI, whether a request is
+a question or work is the agent's judgement, and nothing stops an edit that nobody asked for.
+
+The tool is a switch in Settings, "Workflow". Where it is off, agents get no workflow, and the owner's messages allow no
+high-risk call.
 
 ## Web search in Pi Roam
 
