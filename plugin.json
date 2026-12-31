@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "locbt.kit",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "title": "pi-light-kit",
   "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them a web search and the kit's workflow.",
   "icon": "lock",
