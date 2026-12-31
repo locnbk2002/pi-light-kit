@@ -30,9 +30,9 @@ const starts = (at: (path: string) => string) => [
 
 /** The same, with a sign that the script did its work. */
 const works = (at: (path: string) => string): readonly Expected[] => [
-  { command: `node ${at('docs-seeker/scripts/detect-topic.js')} "How does DNS work?"`, says: /topic/i },
-  { command: `cd ${at('docs-seeker/scripts')} && node detect-topic.js "How does DNS work?"`, says: /topic/i },
-  { command: `cd ${at('docs-seeker/scripts')} && node ./detect-topic.js "How does DNS work?"`, says: /topic/i },
+  { command: `node ${at('docs-seeker/scripts/detect-topic.js')} "How does DNS work?"`, says: /"isTopicSpecific"/ },
+  { command: `cd ${at('docs-seeker/scripts')} && node detect-topic.js "How does DNS work?"`, says: /"isTopicSpecific"/ },
+  { command: `cd ${at('docs-seeker/scripts')} && node ./detect-topic.js "How does DNS work?"`, says: /"isTopicSpecific"/ },
   { command: `python3 ${at(PYTHON)} --help`, says: /usage/i },
   { command: `bash ${at(BASH)}`, says: /usage/i },
 ].map((one) => ({ ...one, outcome: 'runs' }));
@@ -55,7 +55,7 @@ const others = (at: (path: string) => string) => {
     `cd ${at('worktree')} && node scripts/worktree.cjs info --output=${at('x.json')}`, `node -e "1" ${script}`, `node --eval=1 ${script}`, `node -p 1 ${script}`, `node -r ${script} own.cjs`, `python3 -c 1 ${at(PYTHON)}`, `node own.cjs ${script}`,
     `cp own.cjs ${at('x.cjs')}`, `mv ${script} x.cjs`, `rm -f ${script}`, `chmod +x ${script}`, `mkdir ${at('x')}`, `sed -i s/a/b/ ${script}`, `tee ${script} < /dev/null`, `echo ${script} | xargs touch`, `echo ${script} | sh`,
     // These do more than start it, or may.
-    `env A=1 node ${script} info`, `/usr/bin/time -o ~/timing.txt node ${script} info`, `nohup node ${script} info`,
+    `env A=1 node ${script} info`, `/usr/bin/time -o ~/timing.txt node ${script} info`, `/usr/bin/time -ao"$HOME/timing.txt" node ${script} info`, `nohup node ${script} info`, `npx tsx ${script} info`, `pnpm exec node ${script} info`,
     // Only the shell knows them, or they are not there, or somebody else could have changed them.
     `node ${at('worktree/scripts/$X.cjs')}`, `node ${at('no-such/scripts/x.cjs')}`, `node ${at('for-everyone.cjs')}`, `node ${at('leads-away.cjs')}`,
   ];

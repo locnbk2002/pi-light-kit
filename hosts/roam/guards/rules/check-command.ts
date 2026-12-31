@@ -246,10 +246,13 @@ class Check {
     for (const [key, run] of search.runs) this.runs.set(key, run);
   }
 
+  /** Whether what is looked at runs behind another program, which may do more than start it: `npx` fetches one. */
+  #behindOther = false;
+
   /** Notes a program with its words. `works`: where its options make it work, if it is not `from`. */
   #run(words: readonly Word[], { assignments, input = '' }: Input, from: Places, { works = from, targets = [] }: { readonly works?: Places; readonly targets?: readonly Word[] } = {}): void {
     const texts = (all: readonly Word[]) => all.map(({ text }) => text);
-    const script = scriptAt(words);
+    const script = this.#behindOther ? undefined : scriptAt(words);
     const run: Run = {
       program: words[0] === undefined ? '' : nameOf(words[0]), words: texts(words), variables: texts(assignments), targets: texts(targets), input,
       uses: [...words, ...assignments, ...targets].flatMap(({ uses = [] }) => uses),
@@ -393,15 +396,14 @@ class Check {
         this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
         return stays;
       }
-      if (name === 'time') {
-        // It writes its result there.
-        for (const [index, { text }] of words.slice(0, words.length - inner.length).entries()) {
-          const file = /^(?:-o|--output)$/.test(text) ? words[index + 1]?.text : /^(?:-o|--output=)(.+)$/.exec(text)?.[1];
-          if (file !== undefined) this.#touch(file, from, { writes: true, sure: true, contents: false });
-        }
+      if (name === 'time' && words.slice(1, words.length - inner.length).some(({ text }) => /^-(?:[A-Za-z]*o|-o)/.test(text))) {
+        this.#ask('writes the measured time to a file', 'unknown');
       }
       if (inner.length > 0) {
+        const wasBehind = this.#behindOther;
+        this.#behindOther ||= name !== 'timeout';
         const after = this.#words(inner, input, from, depth + 1);
+        this.#behindOther = wasBehind;
         // The others start a process of their own.
         return /^(?:command|builtin|time)$/.test(name) ? after : stays;
       }
@@ -785,7 +787,7 @@ class Check {
     const writes = !isReader(words);
     const files = FILE_WRITERS.has(name);
     const contents = !NAMERS.has(name);
-    const script = scriptAt(words);
+    const script = this.#behindOther ? undefined : scriptAt(words);
     for (const [index, { text }] of words.entries()) {
       if (index === 0 || text === '' || text.includes('://') || /[\n(){};|<>]/.test(text)) continue;
       const value = /^--?[\w-]+=(.+)$/.exec(text)?.[1] ?? /^-[A-Za-z]((?:\/|~|\.\.\/).*)$/.exec(text)?.[1] ?? (text.startsWith('-') ? undefined : text);
@@ -881,8 +883,7 @@ function behind(words: readonly Word[], { valued, skip = 0 }: { readonly valued:
 }
 
 /**
- * Which of `words` names the script that runs, also behind `timeout`; `undefined` without one or in doubt. Other programs in
- * front of it may do more than start it, as `time -o` writes a file.
+ * Which of `words` names the script that runs, also behind `timeout`; `undefined` without one or in doubt.
  */
 function scriptAt(words: readonly Word[]): number | undefined {
   const [program] = words;
