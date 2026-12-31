@@ -14,12 +14,12 @@ export type CheckedCall = {
 
 /** A branch, tag or remote. No sign in it means anything to Git or a shell, and it never ends in a full stop. */
 const NAME = '[A-Za-z0-9_](?:[A-Za-z0-9_./-]*[A-Za-z0-9_/-])?';
-const COMMIT_FIRST = '(?:commit(?: (?:this|it|everything|the changes))?,? (?:and then |and |then ))?';
-const PUSH = new RegExp(`^${COMMIT_FIRST}push (?:to )?(?:the )?(?:branch )?(${NAME})(?: branch)?(?: to (?:the remote )?(${NAME}))?$`, 'i');
+const PUSH = new RegExp(`^push (?:to )?(?:the )?(?:branch )?(${NAME})(?: branch)?(?: to (?:the remote )?(${NAME}))?$`, 'i');
 const PUSHES = new RegExp(`^git push (${NAME}) (${NAME})$`);
 /** The remote of a push that names none: the name Git itself gives to the one a repository comes from. */
 const USUAL_REMOTE = 'origin';
 
+/** Without a way to merge in the words, a plain merge is meant: `--merge` or no option. */
 const MERGE = /^(?:(squash|rebase)(?: and |-))?merge (?:the )?(pr|mr|pull request|merge request) ?[#!]?(\d+)$/i;
 const MERGES_PR = /^gh pr merge (\d+)(?: --(merge|squash|rebase))?$/;
 const MERGES_MR = /^glab mr merge (\d+)(?: --(squash|rebase))?(?: (?:-y|--yes))?$/;

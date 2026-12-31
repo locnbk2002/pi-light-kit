@@ -148,8 +148,8 @@ A high-risk question is left out for one call when the owner typed exactly that 
 releases, publishing, deploying and reading a dotenv file. Whenever one of these is not certain, the card asks:
 
 - The message is nothing but the request: `push main`, `push feat/login to origin`, `squash and merge PR 12`, or the
-  command itself. "Fix it, then push main" asks, and so does any option the words do not name, also `-u`. A push that names
-  no remote means `origin`.
+  command itself. "Commit and push main" asks, because the commit may fail, and so does any option the words do not name, also `-u`. A push that names
+  no remote means `origin`, and a merge that names no way means a plain merge.
 - The message started the agent's turn, the agent routed it as work, and nothing else came in since, whoever it is from.
   So send it when the agent is idle. Later turns, a report of a subagent and a Stop end it.
 - The main agent makes the call itself, in the folder the session worked in when the message came. Subagents always ask.

@@ -2,7 +2,7 @@
 // remote is a bare repository in a folder of the test.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { idOf, Request, type RequestId, type SessionId, ThingsList, until, uuidv7, withAbortSignal, withTicks } from '@earendil-works/pi-roam/v1';
@@ -59,9 +59,50 @@ class Clock {
   }
 }
 
-export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: World; talk: ReturnType<typeof talkIn> }> {
+/**
+ * Holds the server's last look at the refuse switch before a push that runs on the owner's words: the one after the second
+ * look at whose words they are.
+ */
+class LastLook {
+  #folder = '';
+  #file = (name: string) => join(this.#folder, name);
+  readonly prepare = async (world: World): Promise<void> => {
+    this.#folder = await world.newFolder('last-look');
+    const path = join(world.kit, 'hosts/roam/approvals/server-part.ts');
+    const text = await readFile(path, 'utf8');
+    const said = 'ownerSaid: async ({ person, at }, ctx) => ';
+    const refusing = 'refusing: (_args, ctx) => questions.refusing({}, ctx),';
+    for (const part of [said, refusing]) assert.equal(text.split(part).length, 2, part);
+    await writeFile(path, `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';\n${text
+      .replace(said, () => `${said}(existsSync(${JSON.stringify(this.#file('hold'))}) ? appendFileSync(${JSON.stringify(this.#file('hold'))}, '.') : undefined, true) && `)
+      .replace(refusing, () => `refusing: async (_args, ctx) => {
+        while (existsSync(${JSON.stringify(this.#file('hold'))}) && readFileSync(${JSON.stringify(this.#file('hold'))}, 'utf8').length > 1) {
+          writeFileSync(${JSON.stringify(this.#file('held'))}, '');
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return questions.refusing({}, ctx);
+      },`)}`);
+  };
+  /** Runs `during` while that look is held. */
+  async held(start: () => Promise<void>, during: () => Promise<void>): Promise<void> {
+    writeFileSync(this.#file('hold'), '');
+    try {
+      await start();
+      await eventually('the last look is held', () => existsSync(this.#file('held')));
+      await during();
+    } finally {
+      rmSync(this.#file('hold'), { force: true });
+    }
+  }
+}
+
+export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: World; talk: ReturnType<typeof talkIn> & { readonly lastLook: LastLook } }> {
   const clock = new Clock();
-  const world = await World.start({ questions: 'open', prepare: clock.prepare });
+  const lastLook = new LastLook();
+  const world = await World.start({ questions: 'open', prepare: async (made) => {
+    await clock.prepare(made);
+    await lastLook.prepare(made);
+  } });
   try {
     await world.proveFolders();
     const remote = await world.newFolder('remote');
@@ -73,7 +114,7 @@ export async function talkingWorld(templates: 'on' | 'off'): Promise<{ world: Wo
     await mkdir(join(world.folder, 'ids'));
     await mkdir(join(world.folder, '.pi/prompts'), { recursive: true });
     await writeFile(join(world.folder, '.pi/prompts/ship.md'), 'push main\n');
-    const talk = talkIn(world, clock);
+    const talk = { ...talkIn(world, clock), lastLook };
     if (templates === 'off') await talk.templates(false);
     return { world, talk };
   } catch (error) {
@@ -123,8 +164,10 @@ export function talkIn(world: World, clock: Clock) {
       const isIt = (entry: Entry) => entry.model?.[0]?.role === 'user' && textOf(entry).some((part) => part.trim() === text.trim());
       const { id } = (await entries(session, (all) => all.some(isIt))).findLast(isIt)!;
       const file = join(world.folder, 'ids', key(text));
-      await writeFile(`${file}.new`, `${id}\n`);
-      await rename(`${file}.new`, file);
+      // Two may tell the same at once.
+      const own = `${file}.${uuidv7()}`;
+      await writeFile(own, `${id}\n`);
+      await rename(own, file);
       return id;
     },
     /** Waits until the agent answered with `text`: every tool result so far. */

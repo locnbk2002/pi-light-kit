@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Approvals, Question, SpokenYes } from '../../guards/approvals.ts';
 import { RISKS } from '../../guards/rules/risks.ts';
+import { TemplatesKind } from '@earendil-works/pi-roam/v1/prompt';
 import type { Words } from '../authority.ts';
+import { RoutingToolsKind } from '../contract.ts';
+import { templatesAreOff, workflowIsOn } from '../held-switches.ts';
 import { type SpokenSources, withSpokenYes } from '../spoken-approvals.ts';
 
 const HERE = { machine: 'm', folder: '/work' };
@@ -38,10 +41,22 @@ test('it asks for other risks, after a question, without the workflow and when t
 });
 
 test('directly before the run the workflow and the owner are looked at again', async () => {
-  const last = async (sources: Partial<SpokenSources>) => (await decided({ sources }) as SpokenYes)({} as never);
+  const last = async (sources: Partial<SpokenSources>) => {
+    const claim = await (await decided({ sources }) as SpokenYes)({} as never);
+    return claim === undefined ? false : claim({} as never);
+  };
   assert.equal(await last({}), true);
   let on = 0;
   assert.equal(await last({ on: () => on++ === 0 }), false);
   let owner = 0;
   assert.equal(await last({ ownerSaid: async () => owner++ === 0 }), false);
+});
+
+test('switches count only while their connection is live', () => {
+  const held = (kind: string, name: string, tick: object) => ({ things: new Map([[name, [{ ref: { state: { value: { kind } }, granted: new Set(['read', 'use']), ...tick } }]]]) }) as unknown as Parameters<typeof workflowIsOn>[0];
+  const off = { user: { value: false }, project: { value: false } };
+  for (const [kind, counts] of [['live', true], ['loading', false], ['failed', false], ['ended', false]] as const) {
+    assert.equal(workflowIsOn(held(kind, RoutingToolsKind.name, { disabled: { value: [] } })), counts, kind);
+    assert.equal(templatesAreOff(held(kind, TemplatesKind.name, off)), counts, kind);
+  }
 });

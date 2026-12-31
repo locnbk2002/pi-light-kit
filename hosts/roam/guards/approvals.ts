@@ -72,11 +72,14 @@ export type Allowed = { readonly request: RequestId; readonly by: string; readon
 /** The very yes for a whole session that lets a call run: given `now`, with the answer to its own question, or `earlier`. */
 export type Lasting = { readonly given: 'now' | 'earlier'; readonly request: RequestId };
 
-/** Uses up the owner's words that allow a call, directly before it runs; `false` when they do not count any more. */
-export type SpokenYes = (context: Context) => Promise<boolean>;
+/**
+ * Looks on the server whether the owner's words that allow a call still count. Then gives what uses them up, which asks
+ * only this machine and comes directly before the run: `false` when they do not count any more.
+ */
+export type SpokenYes = (context: Context) => Promise<((context: Context) => Promise<boolean>) | undefined>;
 
 /**
- * `run`: a person allowed exactly this. With `spoken` the owner's own words named it, and it runs only when that answers `true`. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
+ * `run`: a person allowed exactly this. With `spoken` the owner's own words named it, and it runs only once they are used up for it. With `session` it runs only as long as that very yes still covers it. `sleep`: nobody
  * answered yet; it needs a time, signals or both. The gate blocks on anything else, also on a `block` without a reason.
  */
 export type Decision =

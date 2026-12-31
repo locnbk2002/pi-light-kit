@@ -37,7 +37,9 @@ export function withSpokenYes({ on, commit, ownerSaid }: SpokenSources, approval
       return {
         kind: 'run',
         // Uses the words up, so that no second call runs on them.
-        spoken: async (soon) => (await ownerSaid(words, soon)) && on() && (await commit((tx) => useIn(tx, api.conversationId, words.submission), soon)) === true,
+        spoken: async (before) => ((await ownerSaid(words, before))
+          ? async (soon) => on() && (await commit((tx) => useIn(tx, api.conversationId, words.submission), soon)) === true
+          : undefined),
       };
     },
   };

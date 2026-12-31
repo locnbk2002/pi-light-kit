@@ -7,7 +7,7 @@ import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import type { SubmissionId } from '@earendil-works/pi-roam/v1/worker';
 import { HeldThings, type OpenHarness, SessionHarness, SessionSettings } from '@earendil-works/pi-roam/v1/worker/harness';
 import { noteIn } from './authority.ts';
-import { templatesIn } from './held-switches.ts';
+import { switchesOf, templatesAreOff, templatesIn } from './held-switches.ts';
 
 /**
  * How long templates have to be known as off already. A message is filled in before it is accepted, and Pi Roam gives
@@ -23,24 +23,30 @@ export function noteTypedMessages(self: StoreSelf<PiRoamPrincipal>, clock: () =>
   /** Since when templates are known to be off, without a break. */
   let offSince: number | undefined;
   const look = () => {
-    const switches = templatesIn(held.value);
-    if (switches?.user.value === false && switches.project.value === false) offSince ??= clock();
+    if (templatesAreOff(held.value)) offSince ??= clock();
     else offSince = undefined;
   };
 
   self.onLive(async (ctx) => {
     let watches: { stop(): Promise<unknown> }[] = [];
-    let watched: unknown;
+    let watched: { readonly ref: unknown; readonly user: unknown } | undefined;
     const follow = async (): Promise<void> => {
-      const switches = templatesIn(held.value);
-      if (switches?.user === watched) return look();
-      watched = switches?.user;
+      const ref = templatesIn(held.value);
+      const switches = switchesOf(ref);
+      if (watched?.ref === ref && watched?.user === switches?.user) return look();
+      watched = { ref, user: switches?.user };
       // Other switches: what was known of the ones before says nothing about these.
       offSince = undefined;
       await Promise.all(watches.map((watch) => watch.stop()));
-      const started = switches === undefined ? [] : await Promise.all([switches.user.watch(ctx), switches.project.watch(ctx)]);
-      for (const watch of started) watch.start(async () => look());
-      watches = started;
+      const values = switches === undefined ? [] : await Promise.all([switches.user.watch(ctx), switches.project.watch(ctx)]);
+      for (const watch of values) watch.start(async () => look());
+      const state = await ref?.state.watch(ctx);
+      // The connection was lost or came back: what the switches were in between is not known.
+      state?.start(async () => {
+        offSince = undefined;
+        look();
+      });
+      watches = state === undefined ? values : [...values, state];
       look();
     };
     const holdings = await held.watch(ctx);
@@ -55,7 +61,11 @@ export function noteTypedMessages(self: StoreSelf<PiRoamPrincipal>, clock: () =>
       detach = open === undefined ? undefined : await observe(open, () => {
         look();
         if (offSince === undefined || clock() - offSince <= OFF_FOR_MS) return undefined;
-        return settings.value?.known === true ? settings.value.location ?? undefined : undefined;
+        const now = settings.value;
+        if (now?.known !== true) return undefined;
+        // The main conversation's own place goes before the session's.
+        const own = now.conversations.get(now.main)?.location;
+        return (own === undefined ? now.location : own) ?? undefined;
       }, ctx);
     };
     const opened = await harnesses.watch(ctx);

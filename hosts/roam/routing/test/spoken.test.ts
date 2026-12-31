@@ -117,6 +117,12 @@ test('a correction during the run ends what was allowed', async () => {
   await talk.refusePush(session);
 });
 
+test('a correction in the very last moment still counts', async () => {
+  const session = await talk.session([route(TYPED), PUSH, 'Done.']);
+  await talk.lastLook.held(() => talk.say(session, TYPED), () => talk.say(session, 'wait, not yet'));
+  assert.match(talk.lastPush(await talk.heard(session, 'Done.')), /does not count any more: another message came/);
+});
+
 test('words of a plugin, a widget or another session ask, and none of them can be routed', async () => {
   const send = (session: SessionId, author: object, more: object = {}) =>
     world.asServer(async (ctx) => (await ctx.get(SessionControl, { session })).send({ text: TYPED, author, requestId: uuidv7(), whenBusy: 'followUp', ...more } as never, ctx));

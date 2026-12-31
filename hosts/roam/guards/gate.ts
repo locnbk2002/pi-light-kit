@@ -450,12 +450,10 @@ export function gateExtension(options: GateOptions): Extension {
               lasting === undefined || place === undefined ? undefined : within(limits.runMs, context, place.protects, `${name} did not run: the last look at protected folders`),
             ]);
             if (basis !== undefined && basisNow !== basis.digest) throw changed();
+            const claim = spoken === undefined ? undefined : await within(limits.runMs, context, spoken, `${name} did not run: the last look at who asked for it`);
             // After that, so that it is no older than the code: a call that passes here counts as started.
-            const lookRefused = async () => {
-              const refused = await refusalNow(limits.runMs, context);
-              if (refused !== undefined) throw new Error(refusedNow(name, refused));
-            };
-            if (spoken === undefined) await lookRefused();
+            const refused = await refusalNow(limits.runMs, context);
+            if (refused !== undefined) throw new Error(refusedNow(name, refused));
             // Then, as the last of the server's answers, whether the very yes that lets this call run was taken back.
             const covered = lasting === undefined ? undefined
               : await within(limits.runMs, context, (limited) => options.approvals.covered(lasting.call, lasting.request, limited), `${name} did not run: the last look at what is allowed in this session`);
@@ -481,12 +479,12 @@ export function gateExtension(options: GateOptions): Extension {
                 if ((await folderOf(name, env, limited)) !== folder) throw no('the folder it works in leads elsewhere than when it was checked. Make it again.');
               }
             }, `${name} did not run: the last look at its place`);
+            // Nothing but this machine is asked between here and the start, so a message that came meanwhile still counts.
             if (spoken !== undefined) {
               context.abortSignal?.throwIfAborted();
-              if (!(await within(limits.runMs, context, spoken, `${name} did not run: the last look at the request it runs on`))) {
+              if (claim === undefined || !(await within(limits.runMs, context, claim, `${name} did not run: the last look at the request it runs on`))) {
                 throw no('the request that named it does not count any more: another message came, or a call used it already. Make the call again, which asks a question.');
               }
-              await lookRefused();
               remark(open, [`${name} ran without a question, because the owner's own words named exactly this. They count for one call: the next one asks.`]);
             }
             // A person's Stop counts until the very start.
