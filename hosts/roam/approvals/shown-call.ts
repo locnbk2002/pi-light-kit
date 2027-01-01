@@ -7,7 +7,7 @@
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
 import type { Identified } from '../guards/identify.ts';
 import type { NamedPlugin } from '../guards/plugin-code.ts';
-import { type Cover, PLUGINS_MAX, REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
+import { type Cover, offersSession, PLUGINS_MAX, REASON_MAX, REASONS_MAX, type ShownCall, TEXT_MAX } from './contract.ts';
 import { cardDigest } from './digest.ts';
 
 type Given = {
@@ -49,7 +49,7 @@ export function shownCall({ tool, arguments: args, path, target, location, reaso
   const why = reasons.slice(0, REASONS_MAX).map((reason) => cut(visibleLine(reason), REASON_MAX));
   // Only what the person can read in full may count for later calls.
   const whole = why.length === reasons.length && why.every((reason, index) => reason === reasons[index]);
-  const offered = cover !== undefined && risks.length === 0 && whole && visibleLine(cover.files?.folder ?? '') === (cover.files?.folder ?? '');
+  const offered = cover !== undefined && offersSession({ cover, risks, kind }) && whole && visibleLine(cover.files?.folder ?? '') === (cover.files?.folder ?? '');
   const card = {
     ...shown,
     characters: text.length,

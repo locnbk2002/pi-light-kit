@@ -62,7 +62,7 @@ export type Question = {
   readonly basis?: string | undefined;
   /** What makes it high-risk, in a few words each: only the owner may answer then. */
   readonly risks: readonly string[];
-  /** For an ordinary question of the four guarded tools: what a yes for the whole session would cover, and has to. */
+  /** For a question of the four guarded tools that may be allowed for the whole session: what such a yes would cover, and has to. */
   readonly cover?: SessionCover | undefined;
   /** Whether it names a file with secrets. */
   readonly secret?: boolean;

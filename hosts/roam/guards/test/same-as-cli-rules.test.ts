@@ -79,7 +79,7 @@ test('what only the owner may allow is told apart, however it is put', async () 
   const cases: readonly (readonly [command: string, risk: keyof typeof RISKS | undefined])[] = [
     ['git push', 'push'], ['env A=1 git push', 'push'], ['sh -c "git push"', 'push'], ['echo main | xargs git push', 'push'], ['gh pr merge 3', 'merge'],
     ['gh release create v1', 'release'], ['npm publish', 'publish'], ['kubectl delete pod x', 'deploy'], ['gh auth token', 'credentials'], ['cat .env', 'credentials'],
-    ['sudo ls', 'root'], ['gh api -X PUT repos/a/b/pulls/3/merge', 'unknown'], ['ssh build-host git push', 'unknown'], ['$X push', 'unknown'],
+    ['sudo ls', 'root'], ['gh api -X PUT repos/a/b/pulls/3/merge', 'unknown'], ['ssh build-host git push', 'unknown'], ['$X push', 'unclear'], ['git $X', 'unknown'], ['gh "$X"', 'unknown'],
     ['git reset --hard', undefined], ['echo x > /opt/x', undefined], ['curl https://example.com', undefined],
     // The kit's scripts for people: one searches, the other starts a Codex that nobody has checked.
     ['node scripts/web-search/web-search.mjs q', undefined], ['node scripts/web-search/vet-codex.mjs', 'unknown'], ['./vet-codex.mjs', 'unknown'],
@@ -87,9 +87,9 @@ test('what only the owner may allow is told apart, however it is put', async () 
     ['npm install -g x', 'machine'], ['pnpm add --global x', 'machine'], ['yarn global add x', 'machine'], ['brew install x', 'machine'], ['pip install x', 'machine'],
     ['pip install --user x', 'machine'], ['python3 -m pip install x', 'machine'], ['.venv/bin/pip install x', undefined], ['pip install -t lib x', undefined],
     // Nobody can read these for sure.
-    ['case $x in a) ls;; esac', 'unknown'], ['echo "unfinished', 'unknown'], ['cd $DIR && ls', 'unknown'], ['rm -rf $DIR', 'unknown'], ['git -C $DIR status', 'unknown'],
+    ['case $x in a) ls;; esac', 'unclear'], ['echo "unfinished', 'unclear'], ['cd $DIR && ls', 'unclear'], ['rm -rf $DIR', 'unclear'], ['git -C $DIR status', 'unclear'],
     // Another program through a variable.
-    ['GIT_SSH_COMMAND=./x git fetch', 'unknown'], ['LD_PRELOAD=./x.so ls', 'unknown'], ['env BASH_ENV=./x bash script.sh', 'unknown'], ['export GIT_EDITOR=./x', 'unknown'],
+    ['GIT_SSH_COMMAND=./x git fetch', 'unclear'], ['LD_PRELOAD=./x.so ls', 'unclear'], ['env BASH_ENV=./x bash script.sh', 'unclear'], ['export GIT_EDITOR=./x', 'unclear'],
     // A text that can be read is judged by what it says.
     ['sh -c "ls"', undefined], ['eval ls', undefined],
   ];
@@ -132,7 +132,7 @@ test('a file is judged from every folder the command may be in by then', () => {
 
 test('a folder that changes again and again, or in too many ways, is for the owner', () => {
   for (const command of ['while true; do cd sub; npm test; done', `${wander(40)}; npm test`]) {
-    assert.ok(asksAs(command).some(({ risk, reason }) => risk === 'unknown' && /folder/.test(reason)), command);
+    assert.ok(asksAs(command).some(({ risk, reason }) => risk === 'unclear' && /folder/.test(reason)), command);
     assert.ok(!asksAs(command).some(({ verdict }) => verdict === 'deny'), command);
   }
 });
@@ -181,7 +181,7 @@ test('links before `..` lead where the shell and the program really go', async (
   for (const command of ['cd -P near && cd a && cd .. && rm x', 'set -P; cd near/.. && rm x', 'set -o physical; cd near/..', 'find . -execdir rm ./x \;', 'find . -name x -okdir sh -c "rm x" \;', 'find . -execdir ls \;']) {
     const { verdict, risks } = await inRoam([command, 'ask']);
     assert.equal(verdict, 'ask', command);
-    assert.ok(risks.includes(RISKS.unknown), command);
+    assert.ok(risks.includes(RISKS.unclear), command);
   }
   // What never runs is found behind the link, too.
   for (const command of ['cd -P keys/.. && rm -rf *', 'cd -P keys/.. && rm -rf ./*', 'cd ../to-home && rm -rf ./*', 'rm -rf ../to-home/*', 'cd keys && cat id_ed25519', 'cd -P keys && cat ./id_*']) {
@@ -284,7 +284,7 @@ test('no limit hides what never runs', async () => {
   for (const [command, expected] of commands) {
     const { verdict, risks, reasons } = await inRoam([command, expected]);
     assert.equal(verdict, expected, `${command.slice(0, 40)}: ${reasons.join('; ')}`);
-    if (expected === 'ask') assert.ok(risks.includes(RISKS.unknown), command.slice(0, 40));
+    if (expected === 'ask') assert.ok(risks.includes(RISKS.unclear), command.slice(0, 40));
   }
 });
 

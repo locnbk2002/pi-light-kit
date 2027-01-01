@@ -22,14 +22,14 @@ export const useAllowances = (session: SessionId | undefined) => useHeld(Session
 /** What `cover` allows, in plain words. */
 export function useCoverText(): (cover: Cover) => string {
   const { t } = useMessages(messages);
-  return ({ files }) => (files === undefined ? t('coversCommand') : t(files.changes ? 'coversChanges' : 'coversReads', files.folder));
+  return ({ files, ownerOnly }) => (files === undefined ? `${t('coversCommand')}${ownerOnly === true ? ` ${t('unclearEachTime')}` : ''}` : t(files.changes ? 'coversChanges' : 'coversReads', files.folder));
 }
 
 /** What the button on a question offers, in one sentence, and what else there is to know of it. */
 export function useOfferText(): (cover: Cover) => { readonly offers: string; readonly more: string } {
   const { t } = useMessages(messages);
-  return ({ files }) => ({
-    offers: files === undefined ? t('offersCommand') : t(files.changes ? 'offersChanges' : 'offersReads', files.folder),
+  return ({ files, ownerOnly }) => ({
+    offers: files === undefined ? `${t('offersCommand')}${ownerOnly === true ? ` ${t('unclearEachTime')}` : ''}` : t(files.changes ? 'offersChanges' : 'offersReads', files.folder),
     more: `${t(files === undefined ? 'moreCommand' : 'moreFiles')} ${t('moreChecks')}`,
   });
 }

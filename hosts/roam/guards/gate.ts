@@ -14,7 +14,8 @@
 // the one guarded tool that does without the server's list of plugins.
 //
 // What a person allowed for the whole session answers an ordinary question of a guarded tool, after every check, and only
-// while the server says that it covers this call: asked here, and again directly before the run.
+// while the server says that it covers this call: asked here, and again directly before the run. For a command that is
+// high-risk only because nobody can tell what it does, the owner can allow exactly that command.
 //
 // The owner's own words can answer a high-risk question too, when they plainly name the call: the approvals say so, and the
 // words are used up as the last thing before the run, after the look at the place: a call that is refused then or fails has
@@ -53,6 +54,7 @@ import { contentOf, isWithin, type Places, placeSeen, pluginFolders, realPlace, 
 import { checkRules } from './rules/check.ts';
 import { DOTENV, namesSecretFile, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
+import { onlyUnclear } from './rules/unclear.ts';
 import { mayCover, sessionCover } from './session-cover.ts';
 import { BROWSER_UPLOAD, FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule, WEB_SEARCH } from './tool-rules.ts';
 
@@ -287,10 +289,10 @@ export function gateExtension(options: GateOptions): Extension {
           // A source from that file that waits by now would run through the change: no digest, and a new call says why.
           now: async (soon: Context) => ((await placesOf(at, soon)).waiting?.length ? '' : digestOf(await contentOf(target))),
         };
-        // Only a question of the rules alone, without any risk: what the guards or Pi Roam's settings ask is asked each time.
-        const ordinary = ruled.verdict === 'ask' && ruled.risks.length === 0 && outcome.verdict === 'allow' && findings.length === 0 && basis === undefined;
-        const cover = !ordinary || ruled.kinds === undefined ? undefined
-          : await sessionCover({ tool, arguments: args, folder: folder ?? env.cwd, location, target, kinds: ruled.kinds }, placesNow, limited);
+        // Only a question of the rules alone, without any risk but doubt: what the guards or Pi Roam's settings ask is asked each time.
+        const mayLast = ruled.verdict === 'ask' && onlyUnclear(ruled.risks) && outcome.verdict === 'allow' && findings.length === 0 && basis === undefined;
+        const cover = !mayLast || ruled.kinds === undefined ? undefined
+          : await sessionCover({ tool, arguments: args, folder: folder ?? env.cwd, location, target, kinds: ruled.kinds, ownerOnly: ruled.risks.length > 0 }, placesNow, limited);
         return {
           permit: { arguments: args, location, folders: asks.flatMap(({ folder }) => folder ?? []), place: { env, target, folder, protects }, ...(basis === undefined ? {} : { basis }) },
           changed: !isDeepStrictEqual(args, called),

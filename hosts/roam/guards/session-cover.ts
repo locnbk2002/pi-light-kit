@@ -1,6 +1,6 @@
 // What a yes for a whole session would cover ("Allow in this session"), and what tells of a later call whether one covers
-// it. Only for ordinary questions of `bash`, `read`, `write` and `edit`: gate.ts decides that. Nothing here lets a call
-// run: the server keeps what people allowed and compares (../approvals).
+// it. For ordinary questions of `bash`, `read`, `write` and `edit`, and for a command that is the owner's question only
+// because nobody can tell what it does: gate.ts decides that. Nothing here lets a call run: the server keeps what people allowed and compares (../approvals).
 
 import { readdir } from 'node:fs/promises';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
@@ -26,16 +26,18 @@ type Call = {
   readonly target: string | undefined;
   /** The kinds of the reasons it asks for. */
   readonly kinds: readonly string[];
+  /** Only the owner may allow it. */
+  readonly ownerOnly?: boolean;
 };
 
 export async function sessionCover(
-  { tool, arguments: args, folder: real, location, target, kinds: given }: Call, places: () => Promise<Places>, context: Context,
+  { tool, arguments: args, folder: real, location, target, kinds: given, ownerOnly = false }: Call, places: () => Promise<Places>, context: Context,
 ): Promise<SessionCover> {
   const machine = String(location.machine);
   const kinds = [...given];
   if (tool === 'bash' || target === undefined) {
     // The folder by its name and by where that leads: a link on the way may be turned.
-    const call = { key: digestOf({ tool, arguments: args, machine, folder: location.folder, real }), kinds };
+    const call = { key: digestOf({ tool, arguments: args, machine, folder: location.folder, real }), kinds, ...(ownerOnly ? { ownerOnly } : {}) };
     return { call, offered: call };
   }
   const changes = tool !== 'read';

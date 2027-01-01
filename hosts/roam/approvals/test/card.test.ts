@@ -201,6 +201,27 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
     }
   });
 
+  test(`${name}: the owner can allow a command nobody can read for sure, and a card without the button says why`, { skip: BROWSER_SKIP }, async () => {
+    const session = await asking(callAnswer('bash', { command: `cd $(pwd) && touch unclear-${name}.txt` }), callAnswer('bash', { command: 'cd $(pwd) && git push nowhere main' }), callAnswer('bash', { command: '$NOTHING push' }));
+    const browser = await page(at(session), viewport);
+    await browser.wait(`document.querySelector('${CARD} [data-kit-cover]') !== null`);
+    const text = await browser.text(CARD);
+    for (const part of ['Only the owner may answer: nobody can tell beforehand what this command does.', 'covers exactly this command', 'It may do something else each time it runs']) assert.ok(text.includes(part), text);
+    assert.ok(await oneRow(browser));
+    assert.equal(await fits(browser), true);
+    await shot(browser, `unclear-question-${name}`);
+    await press(browser, 'Allow in this session');
+    await eventually('the command ran', () => world.made(`unclear-${name}.txt`));
+    for (const why of ['such a call is asked about every time', 'such as a push or a sign-in']) {
+      await browser.wait(`document.querySelector('${CARD} [data-kit-once]')?.textContent.includes(${JSON.stringify(why)}) === true`);
+      assert.equal(await browser.evaluate(`${button('Allow in this session')} === undefined`), true);
+      assert.equal(await fits(browser), true);
+      await shot(browser, `once-${why.includes('push') ? 'unclear' : 'push'}-${name}`, `${CARD} [data-kit-once]`);
+      await press(browser, 'Refuse');
+    }
+    await world.finished(session);
+  });
+
   test(`${name}: an owner's question in the Inbox names the risk, and an Editor sees only that there is one`, { skip: BROWSER_SKIP }, async () => {
     const session = await asking(callAnswer('bash', { command: 'git push origin main' }));
     const [asked] = await who.asked(session);

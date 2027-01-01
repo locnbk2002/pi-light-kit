@@ -15,7 +15,7 @@ import { checkValue, RequestOutcomeOf, ServerCommands, ServerRuntime, serveReque
 import { SessionRemoved } from '@earendil-works/pi-roam/v1/server/sessions';
 import { kitPlugin } from '../../../plugin.ts';
 import { AutomaticStore, serveAutomatic } from './automatic.ts';
-import { ALLOWED_MAX, type Answer, Answers, approvalRequests, EditorApproval, OwnerApproval, QUESTIONS, type ShownCall, Verdict } from './contract.ts';
+import { ALLOWED_MAX, type Answer, Answers, approvalRequests, EditorApproval, offersSession, OwnerApproval, QUESTIONS, Verdict } from './contract.ts';
 import { cardDigest } from './digest.ts';
 import { lastArchive } from './pi-roam-store.ts';
 import { coverOf, serveAllowances } from './session-allowances.ts';
@@ -24,11 +24,8 @@ import { serveLiveSessions, WAITING_COMMAND, waitingCommand } from './waiting-co
 
 const requests = approvalRequests((card, answer) => {
   if (answer.card !== cardDigest(card)) throw invalid('args', 'locbt.kit: this answer is for another card');
-  if (answer.session === true && !mayLast(card, answer)) throw invalid('args', 'locbt.kit: this can only be allowed once');
+  if (answer.session === true && !(answer.allow && offersSession(card))) throw invalid('args', 'locbt.kit: this can only be allowed once');
 });
-
-/** Whether `answer` may count for the whole session: only a yes to a card that offered it, and never to a high-risk one. */
-const mayLast = ({ cover, risks }: ShownCall, { allow }: Verdict): boolean => allow && cover !== undefined && risks.length === 0;
 
 export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
   serveRequestTypes(self, Object.values(requests));
@@ -42,7 +39,7 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
     const things = own.get(Things, {});
     const store = own.get(AutomaticStore, {});
     const runtime = own.registry(ServerRuntime);
-    const { give, covering } = allowances({ questions, runtime });
+    const { give, covering } = allowances({ questions, runtime, things });
     /** When something was archived last; never told: then nothing said before counts. */
     const archived = async (ctx: Parameters<typeof lastArchive>[1]) => (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
     return {
@@ -56,7 +53,9 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
         if ((await lastArchive(runtime.value.store, ctx)) === undefined) throw forbidden('locbt.kit: this version of Pi Roam does not say when a session was archived');
         // The answer names the card Pi Roam stored with the request, so what it offers counts only when it is this one.
         if (shown !== undefined && cardDigest(shown) !== about.card) throw forbidden('locbt.kit: this is another card');
-        const cover = type === EditorApproval.name && shown?.risks.length === 0 ? shown.cover : undefined;
+        // What only the owner may allow counts only when the owner alone was asked.
+        const asked = shown?.risks.length === 0 ? EditorApproval : OwnerApproval;
+        const cover = shown !== undefined && type === asked.name && offersSession(shown) ? shown.cover : undefined;
         await questions.add({ request, session, type, ...about, ...(cover === undefined ? {} : { cover }) }, ctx);
         return null;
       },

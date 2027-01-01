@@ -109,14 +109,23 @@ holds for all code of these plugins. A long text has to be opened before "Allow 
 call of more than 20,000 characters; the agent is told to split it. Characters that a page does not show are written as
 `\u{202e}`; where the call has such text itself, its backslash is doubled.
 
-**"Allow in this session"** stands beside "Allow once" for ordinary questions of `bash`, `write` and `edit` (see the table).
-The card says what it covers before anybody presses it:
+**"Allow in this session"** stands beside "Allow once" for ordinary questions of `bash`, `write` and `edit` (see the table),
+and for a command that is high-risk only because nobody can tell what it does. The card says what it covers before anybody
+presses it, and a card without the button says why:
 
 - A command: exactly the same text and options, in the same folder on the same machine.
 - `write` and `edit`: every file in the folder the file really is in, and below it, on the same machine. Links are
   followed at every call. It is not offered for `/`, the home folder and those above it, folders of the system, of Pi or
   of Pi Roam, and folders with secrets or with settings of the guards. The same is looked at for every later file, in its
   own folder and in each one up to the allowed one: while one of them holds such a file, the call asks again.
+
+A command that nobody can read for sure, such as `cd $1` or `rm "$X"`, stays the owner's question: only the owner can
+allow it for the session, and only that very text. The same text can do something else each time, because files and
+programs decide it, and the kit cannot check that. So the button is left out when the command names anything that is asked
+about every time (a push, a merge, a release, publishing, deploying, `ssh`, sign-ins, files with secrets, administrator
+rights, `pi-roam`), when a part of a known program is unknown (`git $X` may be a push), and for every other risk. A push
+that a script or a variable hides under another name is not recognised, as everywhere in the kit. Such a yes ends when who
+gave it is not the owner any more.
 
 It holds for the session's subagents too, and for no other session. Every check still runs on every call. A reason of a
 kind that was not in the question asks again, and so does another place outside the working folder that a command would

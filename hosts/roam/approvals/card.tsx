@@ -9,6 +9,7 @@ import { type RequestFormProps, useMessages, useTargetNames } from '@earendil-wo
 import type { ThingId } from '@earendil-works/pi-roam/v1';
 import { type ReactNode, useMemo, useState } from 'react';
 import styles from './card.module.css';
+import { onlyUnclear } from '../guards/rules/unclear.ts';
 import { ALLOWED_MAX, type ShownCall, type Verdict } from './contract.ts';
 import { messages } from './messages.ts';
 import { TakeBack, useAllowances, useCoverText, useOfferText } from './session-list.tsx';
@@ -73,6 +74,7 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
         <div className={styles.actions}>
           <div className={styles.hints}>
             {(forSession === undefined || (long && !opened)) && <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>}
+            {cover === undefined && <Text className={styles.hint} data-kit-once="">{t(whyOnce(input))}</Text>}
             {full && <Text className={styles.hint} data-kit-full="">{t('sessionFull', ALLOWED_MAX)}</Text>}
             {forSession !== undefined && (
               <div data-kit-cover="">
@@ -104,6 +106,13 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
       )}
     </Stack>
   );
+}
+
+/** Why the card offers nothing for the whole session, as the name of its text. */
+function whyOnce({ kind, risks }: ShownCall) {
+  if (!onlyUnclear(risks)) return 'onceRisk';
+  if (kind === 'command') return risks.length > 0 ? 'onceUnclear' : 'oncePlaces';
+  return kind === 'file' ? 'onceFile' : 'onceTool';
 }
 
 function Fact({ name, children }: { readonly name: string; readonly children: ReactNode }) {

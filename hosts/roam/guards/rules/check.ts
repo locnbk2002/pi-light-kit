@@ -9,7 +9,7 @@ import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { isInKitSkills, placeSeen } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
-import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
+import { checkCommand, type Finding, glob, type Local, namesRisk, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
 import { DOTENV, KEY_FOLDER, MAY_MATCH_SECRETS, RISKS } from './risks.ts';
 
@@ -21,7 +21,8 @@ export type Ruled = {
   /**
    * The kinds of the reasons, to tell whether a person knew of them when they allowed something for a whole session. A
    * file tool writes outside the working folder, wherever that is; a command writes to the places its question named.
-   * `undefined` when the question could not name them all.
+   * `undefined` when the question could not name them all, and for a command nobody can read for sure that names
+   * something which is asked about each time.
    */
   readonly kinds: readonly string[] | undefined;
 };
@@ -59,7 +60,8 @@ export async function checkRules({ tool, arguments: args, path, env, home, kit, 
   const { findings, touches, locals } = checkCommand(String(args.command), cwd, home, work.at(-1));
   const used = await inTurn(touches, async (touch) =>
     (touch.script === true && touch.writes && kit !== undefined && (await isInKitSkills(touch.named, kit, context)) ? { ...touch, writes: false } : touch));
-  return ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(used, mayWrite, env, home, context))]);
+  const all = ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(used, mayWrite, env, home, context))]);
+  return all.risks.includes(RISKS.unclear) && namesRisk(String(args.command)) ? { ...all, kinds: undefined } : all;
 }
 
 /** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */
@@ -134,7 +136,7 @@ async function fileFindings(
     const more = outside.length > MAX_NAMED ? ` and ${outside.length - MAX_NAMED} more` : '';
     findings.push({ verdict: 'ask', reason: `can write to ${outside.slice(0, MAX_NAMED).join(', ')}${more}, outside the folder it works in`, places: [...new Set(looked.flatMap((each) => each.leads ?? []))] });
   }
-  if (seen.size > MAX_FILES) findings.push({ verdict: 'ask', reason: 'names more files than a person can check', risk: 'unknown' });
+  if (seen.size > MAX_FILES) findings.push({ verdict: 'ask', reason: 'names more files than a person can check', risk: 'unclear' });
   return findings;
 }
 
