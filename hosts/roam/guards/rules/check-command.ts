@@ -969,7 +969,7 @@ function follow(words: readonly Word[], at: number, path: readonly string[], val
 }
 
 /** Whether one of the options is among `words`: whole, with a value, shortened, or in a group of letters. */
-function withOption(options: readonly string[], words: readonly Word[]): 'yes' | 'doubt' | undefined {
+export function withOption(options: readonly string[], words: readonly Word[]): 'yes' | 'doubt' | undefined {
   let doubt = false;
   for (const word of words) {
     const { text } = word;
