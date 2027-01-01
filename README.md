@@ -12,6 +12,8 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
 - A reviewed list of harmless tools runs without a check.
 - The web search of the optional plugin `locbt.web-search` runs without a question to a person, after the gate has checked
   what it sends. See [Web search in Pi Roam](#web-search-in-pi-roam).
+- The questions agents ask you with the optional plugin `locbt.ask-user` need no approval. Without that plugin, agents are
+  told to use Pi Roam's own tool, which takes no other answer once it has options.
 - Agents may change Pi Roam itself, and each step asks a person first: plugins, MCP servers, model providers, settings,
   instructions, roles, sessions, projects, the `pi-roam` command and Pi Roam's own files. So does opening a page that is
   not a plain document, changing a widget, and any tool that is not on a list.

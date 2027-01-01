@@ -3,16 +3,17 @@
 import type { HostWords } from '../../../core/routing/texts.ts';
 import { ROUTE_TOOL } from './contract.ts';
 
-const ASK = 'pi__things__workspace__ask';
+/** The plugin's tool, and Pi Roam's own where that plugin is off. */
+const ASK = '`locbt__ask_user__ask` or `pi__things__workspace__ask`';
 
 export const ROAM_WORDS: HostWords = {
   routeTool: `\`${ROUTE_TOOL}\``,
   addOn: 'plugin',
-  askTool: `a question asked with \`${ASK}\``,
-  askAnswers: `answers to questions asked with \`${ASK}\``,
+  askTool: `a question asked with ${ASK}`,
+  askAnswers: `answers to questions asked with ${ASK}`,
   askAnswer: 'an answer to your question',
   answer: 'answer to a question',
-  askPlace: `a resolved answer to a question you asked with \`${ASK}\``,
+  askPlace: `a resolved answer to a question you asked with ${ASK}`,
   answersTitle: 'Answers to your questions',
   noCommands: 'No command or routine plan approval is required.',
   whoControls: 'The main agent of this session is the controller, on whatever model a person chose for it.',

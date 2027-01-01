@@ -59,6 +59,9 @@ export const HARMLESS: Readonly<Record<string, string>> = {
   pi__things__workspace__groups: 'reads the groups of a place',
   pi__things__workspace__group: 'reads the members of a group',
   pi__things__workspace__ask: 'asks a person a question; the answer changes nothing by itself',
+  // Of the optional plugin `locbt.ask-user`.
+  locbt__ask_user__ask: 'asks a person questions; the answer changes nothing by itself',
+  locbt__ask_user__answer: "reads the answer to this session's own question; it can never give one",
   pi__things__workspace__requests: "reads this session's own questions",
   pi__things__workspace__withdraw: "closes this session's own question; it can never answer one",
   pi__things__workspace__request_schema: 'reads the form of a request',
