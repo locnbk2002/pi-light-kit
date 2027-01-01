@@ -75,9 +75,12 @@ export function tellOfSubagentQuestions(host: FacetHost<PiRoamPrincipal>, bell: 
           let wait = LOOK_MS;
           try {
             const now = settings.value;
-            more = now?.known === true && !now.ended && (await look(runtime.value.session, open, now, () => settings.value?.known === true && !settings.value.ended && settings.value.main === now.main, ctx));
+            more = now?.known === true && !now.ended && (await look(runtime.value.session, open, now, () => {
+              const latest = settings.value;
+              return latest?.known === true && !latest.ended ? latest : undefined;
+            }, ctx));
           } catch {
-            // The server restarts, or the session ends: the questions themselves do not depend on this.
+            // The server restarts, the session ends or changed meanwhile: the questions themselves do not depend on this.
             wait = RETRY_MS;
           }
           if (more) await pause(wait, ctx);
@@ -90,13 +93,14 @@ export function tellOfSubagentQuestions(host: FacetHost<PiRoamPrincipal>, bell: 
 type Settings = { readonly main: ConversationKey; readonly conversations: ReadonlyMap<ConversationKey, { readonly name?: string; readonly archived?: true }> };
 
 /** Tells what is due, if the main agent is idle; whether there is more to tell later without a new question. */
-async function look(session: SessionId, open: OpenHarness, { main, conversations }: Settings, isStillMain: () => boolean, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {
+async function look(session: SessionId, open: OpenHarness, { main, conversations }: Settings, latest: () => Settings | undefined, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {
   const at = Number(main) as ConversationId;
   // Asked first, on this machine alone: a long run costs the server nothing.
   if (!(await open.durable.commit((tx) => isIdle(tx, at), ctx))) return true;
   const requests = await ctx.get(SessionRequests, { session });
+  const waiting = await (await ctx.get(Answers, { session })).waiting({}, ctx);
   const questions: WaitingQuestion[] = [];
-  for (const question of await (await ctx.get(Answers, { session })).waiting({}, ctx)) {
+  for (const question of waiting) {
     // Only of a subagent that still is one. An answered question counts no more, also when its call has not gone on yet.
     const { name, archived } = conversations.get(question.conversation as ConversationKey) ?? {};
     if (question.conversation === main || name === undefined || archived === true) continue;
@@ -107,20 +111,23 @@ async function look(session: SessionId, open: OpenHarness, { main, conversations
   const old = (question: WaitingQuestion) => question.askedAt + TELL_AFTER_MS <= Date.now();
   // One subagent at a time: its note starts a run, and the next one waits for the end of that.
   return open.durable.commit(async (tx) => {
-    // Another conversation can be the main one by now.
-    if (!isStillMain() || !(await isIdle(tx, at))) return true;
+    if (!(await isIdle(tx, at))) return true;
     const doc = await tx.doc(ToldDoc);
     const told = new Set(doc.told);
     const untold = questions.filter(({ request }) => !told.has(request));
     const from = untold.find(old)?.conversation as ConversationKey | undefined;
     const own = untold.filter((question) => question.conversation === from);
-    const kept = questions.filter((question) => told.has(question.request) || own.includes(question)).map(({ request }) => request as string);
+    // As long as its call waits, also while its subagent is archived: that can be undone, and the question stays open.
+    const kept = waiting.filter((question) => told.has(question.request) || own.includes(question)).map(({ request }) => request as string);
     if (from !== undefined) {
       const name = conversations.get(from)!.name!;
-      // Without `whenBusy`, so that it is refused, and nothing is written, should the agent work after all.
-      await conversation.admit(tx, { ...inputDraft({ kind: 'conversation', conversation: from, name }, noteText(name, own), []), requestId: `${kitPlugin.id('subagent-questions')}:${uuidv7()}` });
+      await conversation.admit(tx, { ...inputDraft({ kind: 'conversation', conversation: from, name }, noteText(name, own), []), whenBusy: 'reject', requestId: `${kitPlugin.id('subagent-questions')}:${uuidv7()}` });
     }
     if (kept.length !== doc.told.length || own.length > 0) doc.told = kept;
+    // Last, after all that was waited for: a throw undoes the commit, and the next look goes by the settings of then.
+    const { main: mainNow, conversations: all } = latest() ?? {};
+    const source = from && all?.get(from);
+    if (from !== undefined && (mainNow !== main || source?.name === undefined || source.archived === true)) throw new Error('The session changed meanwhile.');
     return untold.length > own.length;
   }, ctx);
 }
