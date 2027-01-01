@@ -1,5 +1,6 @@
 // The kit on Pi Roam's page: the card of a question, in the chat and in the Inbox, and the list of what is allowed for a
-// whole session, among the session's views, the questions of subagents beside the main conversation, and the switch for the tool of the workflow.
+// whole session, among the session's views, the questions of subagents beside the main conversation, and the switch for
+// the tool of the workflow.
 import { defineFacet, Translations } from '@earendil-works/pi-roam/v1';
 import { CheckRow, LockIcon, requestForm } from '@earendil-works/pi-roam/v1/web';
 import { switchesPage } from '@earendil-works/pi-roam/v1/web/harness';

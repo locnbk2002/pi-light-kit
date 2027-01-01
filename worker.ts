@@ -18,10 +18,8 @@ import { ownInstallation } from './hosts/roam/guards/installation.ts';
 import { readPluginList, readServerStart } from './hosts/roam/guards/plugin-code.ts';
 import { questionCheck } from './hosts/roam/guards/question-check.ts';
 import { runningPi } from './hosts/roam/guards/roam-settings.ts';
-import { standingWords } from './hosts/roam/routing/authority.ts';
 import { RoutingToolsKind } from './hosts/roam/routing/contract.ts';
 import { workflowIsOn } from './hosts/roam/routing/held-switches.ts';
-import { mayNameCall } from './hosts/roam/routing/nameable.ts';
 import { routingSections } from './hosts/roam/routing/sections.ts';
 import { withSpokenYes } from './hosts/roam/routing/spoken-approvals.ts';
 import { routeTool } from './hosts/roam/routing/tool.ts';
@@ -63,7 +61,7 @@ export default defineFacet((host, facet) => {
     ]);
   });
   // After the gate, which has to be there also when something of this fails.
-  tellOfSubagentQuestions(host, bell, async (tx, conversation) => mayNameCall(await standingWords(tx, conversation), homedir()));
+  tellOfSubagentQuestions(host, bell);
   switchedTools(facet, RoutingToolsKind, [routeTool(own.kit)], { name: agentKind(RoutingToolsKind.name), description: "The kit's workflow: records how the agent understands a request." });
   contribute(host, kitPlugin.id('typed-messages'), (self) => noteTypedMessages(self));
   contribute(host, kitPlugin.id('prompt'), (self) => {

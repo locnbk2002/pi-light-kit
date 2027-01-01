@@ -3,14 +3,18 @@
 // here answers one, and no answer depends on this note.
 //
 // The note comes as a message of the subagent, in the kit's words: then it neither suspends the approved task nor passes
-// for a request (../routing/authority.ts). Any message in a run ends what the owner's own words allow in it, though. So
-// a note waits while the run under way belongs to such words.
+// for a request (../routing/authority.ts). It names no call: those are the subagent's words, and an instruction in them
+// would reach the main agent as if the kit had said it.
 //
-// What was told is kept with the main conversation: a restart tells nothing twice. A note the agent has not read yet is
-// taken back once its questions are settled.
-import { type Context, contribute, type Ctx, type FacetHost, type PiRoamPrincipal, type RequestId, type SessionId, SessionRequests, until } from '@earendil-works/pi-roam/v1';
+// Any message that comes into a run ends what the owner's own words allow in it, and one that is queued can be out of
+// date when it is read. So nothing is said while the main agent works, only once it is idle. A person's message that
+// arrives in the same instant goes first; its words then ask once more, as beside any other message.
+//
+// What is told is written down for the whole session before it is said: when the worker stops between the two, the
+// agent hears nothing, which is better than hearing it twice. The button beside the conversation shows the question anyway.
+import { type Context, contribute, type Ctx, type FacetHost, type PiRoamPrincipal, type RequestId, type SessionId, SessionRequests, until, uuidv7 } from '@earendil-works/pi-roam/v1';
 import type { ConversationKey } from '@earendil-works/pi-roam/v1/harness';
-import { type ConversationId, defineDoc, type SubmissionId, type Tx, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
+import { type ConversationId, defineDoc, InboxDoc, LiveDoc, type Tx, WorkerRuntime } from '@earendil-works/pi-roam/v1/worker';
 import { type OpenHarness, SessionHarness, SessionSettings } from '@earendil-works/pi-roam/v1/worker/harness';
 import { kitPlugin } from '../../../plugin.ts';
 import { Answers, type WaitingQuestion } from './contract.ts';
@@ -18,21 +22,19 @@ import { pause } from './pause.ts';
 
 /** How long a question may be open before the main agent hears of it: most are answered sooner by who watches. */
 const TELL_AFTER_MS = 5_000;
-/** How often open questions are looked at while there is something to tell or to take back. */
-const LOOK_MS = 1_000;
+/** How often it is looked at whether something can be told, while there is something. */
+const LOOK_MS = 2_000;
 /** After a look that failed. */
 const RETRY_MS = 10_000;
-/** More questions of one subagent are only counted. */
-const NAMED_MAX = 5;
 
-type Note = { submission: SubmissionId; requests: RequestId[] };
-/** The notes of a main conversation whose questions may still be open. */
-const NotesDoc = defineDoc<{ notes: Note[] }>({
-  kind: kitPlugin.id('subagent-questions'), version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ notes: [] }), checkpointWhen: () => true,
+/** The questions that were told and may still be open. */
+const ToldDoc = defineDoc<{ told: string[] }>({
+  kind: kitPlugin.id('subagent-questions'), version: 1, scope: 'session', initial: () => ({ told: [] }), checkpointWhen: () => true,
 });
 
 /** Rung for each question that is asked, so that nobody looks while there is none. */
 export class Bell {
+  /** At first too: questions may wait from before this worker. */
   #rung = true;
   #wake: (() => void) | undefined;
   ring(): void {
@@ -43,32 +45,36 @@ export class Bell {
   async next({ abortSignal }: Context): Promise<void> {
     if (!this.#rung && abortSignal?.aborted !== true) {
       await new Promise<void>((resolve) => {
-        this.#wake = resolve;
-        abortSignal?.addEventListener('abort', () => resolve(), { once: true });
+        const wake = () => {
+          abortSignal?.removeEventListener('abort', wake);
+          this.#wake = undefined;
+          resolve();
+        };
+        this.#wake = wake;
+        abortSignal?.addEventListener('abort', wake, { once: true });
       });
     }
-    this.#wake = undefined;
     this.#rung = false;
   }
 }
 
-/** `standing`: whether the run under way in this conversation belongs to words that may still allow a call. */
-export function tellOfSubagentQuestions(host: FacetHost<PiRoamPrincipal>, bell: Bell, standing: (tx: Tx, conversation: ConversationId) => Promise<boolean>): void {
+export function tellOfSubagentQuestions(host: FacetHost<PiRoamPrincipal>, bell: Bell): void {
   contribute(host, kitPlugin.id('subagent-questions'), (self) => {
     const harness = self.registry(SessionHarness);
     const settings = self.registry(SessionSettings);
     const runtime = self.registry(WorkerRuntime);
     self.onLive(async (ctx) => {
+      const ended = () => ctx.abortSignal?.aborted === true;
       const open = (await until(harness, (value) => value !== undefined, ctx))!;
       await open.ready(ctx);
-      const ended = () => ctx.abortSignal?.aborted === true;
+      await until(settings, (value) => value?.known === true, ctx);
       while (!ended()) {
         await bell.next(ctx);
         for (let more = true; more && !ended();) {
           let wait = LOOK_MS;
           try {
             const now = settings.value;
-            more = now?.known === true && !now.ended && (await look(runtime.value.session, open, now, standing, ctx));
+            more = now?.known === true && !now.ended && (await look(runtime.value.session, open, now, ctx));
           } catch {
             // The server restarts, or the session ends: the questions themselves do not depend on this.
             wait = RETRY_MS;
@@ -82,70 +88,56 @@ export function tellOfSubagentQuestions(host: FacetHost<PiRoamPrincipal>, bell: 
 
 type Settings = { readonly main: ConversationKey; readonly conversations: ReadonlyMap<ConversationKey, { readonly name?: string; readonly archived?: true }> };
 
-/** Tells and takes back what is due now; whether there can be more to do without a new question. */
-async function look(
-  session: SessionId, open: OpenHarness, { main, conversations }: Settings, standing: (tx: Tx, conversation: ConversationId) => Promise<boolean>, ctx: Ctx<PiRoamPrincipal>,
-): Promise<boolean> {
+/** Tells what is due, if the main agent is idle; whether there is more to tell later without a new question. */
+async function look(session: SessionId, open: OpenHarness, { main, conversations }: Settings, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {
+  const at = Number(main) as ConversationId;
+  // Asked first, on this machine alone: a long run costs the server nothing.
+  if (!(await open.durable.commit((tx) => isIdle(tx, at), ctx))) return true;
   const requests = await ctx.get(SessionRequests, { session });
   const questions: WaitingQuestion[] = [];
   for (const question of await (await ctx.get(Answers, { session })).waiting({}, ctx)) {
-    if (question.conversation === main) continue;
-    // Answered, but its call has not gone on yet.
+    // Only of a subagent that still is one. An answered question counts no more, also when its call has not gone on yet.
+    const { name, archived } = conversations.get(question.conversation as ConversationKey) ?? {};
+    if (question.conversation === main || name === undefined || archived === true) continue;
     if ((await requests.read({ request: question.request }, ctx)).status === 'open') questions.push(question);
   }
-  const at = Number(main) as ConversationId;
-  const isOpen = new Set(questions.map(({ request }) => request));
-  const notes = await open.durable.commit(async (tx) => (await tx.doc(NotesDoc, at)).notes.map(copyOf), ctx);
-  const current: Note[] = [];
-  let unread = false;
-  for (const note of notes) {
-    const queued = (await open.durable.commit((tx) => tx.submission(note.submission), ctx))?.status === 'queued';
-    if (note.requests.some((request) => isOpen.has(request))) {
-      current.push(note);
-      unread ||= queued;
-    } else if (queued) await open.durable.abortSubmission(note.submission, ctx, at);
-  }
-  if (current.length < notes.length) await keep(open, at, current, ctx);
-
-  const told = new Set(current.flatMap((note) => note.requests));
-  const untold = questions.filter(({ request }) => !told.has(request));
-  const due = new Set(untold.filter(({ askedAt }) => askedAt + TELL_AFTER_MS <= Date.now()).map(({ conversation }) => conversation));
-  if (due.size > 0 && !(await open.durable.commit((tx) => standing(tx, at), ctx))) {
-    for (const conversation of due) {
-      const name = conversations.get(conversation as ConversationKey)?.name;
-      // A conversation that is no subagent of this session has nobody to tell.
-      if (name === undefined) continue;
-      const own = untold.filter((question) => question.conversation === conversation);
-      const submission = await open.submit(main, {
-        text: noteText(name, own),
-        // The same again after a crash between this and the record below is admitted once.
-        requestId: `${kitPlugin.id('subagent-questions')}:${own[0]!.request}`,
-        author: { kind: 'conversation', conversation: conversation as ConversationKey, name },
-        whenBusy: 'steer',
-      }, ctx);
-      current.push({ submission, requests: own.map(({ request }) => request) });
-      await keep(open, at, current, ctx);
-      unread = true;
-    }
-    return unread || untold.some(({ conversation }) => !due.has(conversation));
-  }
-  return unread || untold.length > 0;
-}
-
-const keep = (open: OpenHarness, main: ConversationId, notes: readonly Note[], ctx: Context): Promise<void> =>
-  open.durable.commit(async (tx) => {
-    (await tx.doc(NotesDoc, main)).notes = [...notes];
+  const old = (question: WaitingQuestion) => question.askedAt + TELL_AFTER_MS <= Date.now();
+  // One subagent at a time: its note starts a run, and the next one waits for the end of that.
+  const claimed = await open.durable.commit(async (tx) => {
+    if (!(await isIdle(tx, at))) return { later: true };
+    const doc = await tx.doc(ToldDoc);
+    const told = new Set(doc.told);
+    const untold = questions.filter(({ request }) => !told.has(request));
+    const from = untold.find(old)?.conversation;
+    const own = untold.filter(({ conversation }) => conversation === from);
+    const kept = questions.filter((question) => told.has(question.request) || own.includes(question)).map(({ request }) => request as string);
+    if (kept.length !== doc.told.length || own.length > 0) doc.told = kept;
+    return { later: untold.length > own.length, from, own };
   }, ctx);
-
-/** What the main agent reads. The calls are the subagent's words, so they stand apart as such. */
-export function noteText(name: string, questions: readonly Pick<WaitingQuestion, 'title' | 'ownerOnly'>[]): string {
-  const calls = questions.slice(0, NAMED_MAX).map(({ title, ownerOnly }) => `- ${title} (${ownerOnly ? 'only the owner may answer' : 'an Editor of this session or the owner may answer'})`);
-  if (questions.length > NAMED_MAX) calls.push(`- and ${questions.length - NAMED_MAX} more`);
-  return `[Written by pi-light-kit, not by the subagent] The subagent "${name}" cannot go on until a person answers ${questions.length === 1 ? 'this approval question' : 'these approval questions'}:
-${calls.join('\n')}
-
-Tell the person in one or two sentences that "${name}" waits for their answer, and what it wants to do. They can answer below the message field of this conversation, or in the Inbox. You cannot answer it, and nothing here is a permission: do not make the call yourself, do not stop the subagent because of it, and do not poll. Its report comes by itself after the answer. If you have that report already, ignore this.`;
+  if (claimed.from !== undefined && claimed.own !== undefined) {
+    const conversation = claimed.from as ConversationKey;
+    const name = conversations.get(conversation)!.name!;
+    await open.submit(main, {
+      text: noteText(name, claimed.own),
+      requestId: `${kitPlugin.id('subagent-questions')}:${uuidv7()}`,
+      author: { kind: 'conversation', conversation, name },
+      // Behind a person's message that came in between, and never into its run.
+      whenBusy: 'followUp',
+    }, ctx);
+  }
+  return claimed.later;
 }
 
-/** A value read through a document ends with its commit. */
-const copyOf = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+/** Whether the conversation has nothing to do and nothing waits for it. */
+async function isIdle(tx: Tx, conversation: ConversationId): Promise<boolean> {
+  return (await tx.doc(LiveDoc, conversation)).run === undefined && (await tx.doc(InboxDoc, conversation)).items.length === 0;
+}
+
+/** What the main agent reads. */
+export function noteText(name: string, questions: readonly Pick<WaitingQuestion, 'ownerOnly'>[]): string {
+  const [these, them] = questions.length === 1 ? ['an approval question', 'it'] : [`${questions.length} approval questions`, 'them'];
+  const owner = questions.some(({ ownerOnly }) => ownerOnly) ? ' At least one is for the owner alone.' : '';
+  return `[Written by pi-light-kit, not by the subagent] The subagent "${name}" cannot go on until a person answers ${these}.${owner}
+
+Tell the person in one or two sentences that "${name}" waits for their answer, and that they find the question below the message field of this conversation and in the Inbox. You cannot answer ${them}, and nothing here is a permission: do not do its work yourself, do not stop the subagent because of it, and do not poll. Its report comes by itself after the answer. If you have that report already, ignore this.`;
+}

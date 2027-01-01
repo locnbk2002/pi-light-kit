@@ -90,13 +90,12 @@ the Inbox. So that nobody has to look for it, the main conversation shows a butt
 answer the question now and may write in the session. One question stays one question: an answer in any place settles it
 in all of them.
 
-After five seconds without an answer the main agent hears of it too, in a message under the subagent's name that starts
-with "[Written by pi-light-kit". It names the calls and who may answer, so that the agent can tell you; it cannot answer
-and the message permits nothing. Each question is told once, the questions of one subagent together. An idle agent starts
-a turn for it. While a script of the main agent waits for the subagent, the message cannot come in before the script
-ends, and it is taken back when the question is settled by then; the button shows all the same. When your own words could
-still allow a call in the run under way ("push main to origin", see [the workflow](#the-workflow-in-pi-roam)), the message
-waits too, because any other message in that run would end that.
+The main agent hears of it too, when the question is open for five seconds and the agent is idle: a message under the
+subagent's name that starts with "[Written by pi-light-kit" says that it waits, and starts a turn in which the agent can
+tell you. The message names no command, because that is the subagent's text. The agent cannot answer, and the message
+permits nothing. Each question is told once. An agent that works hears nothing before its turn ends, also while its script
+waits for the subagent: the button shows all the same. So the message never comes into a turn that your own words started
+and ends what they allow there ("push main to origin", see [the workflow](#the-workflow-in-pi-roam)).
 
 An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
 For that, and to end the call when its day is over, Pi Roam keeps the session's worker process running while a call

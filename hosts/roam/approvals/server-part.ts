@@ -100,8 +100,8 @@ export function serveApprovals(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
       },
       refusing: (_args, ctx) => questions.refusing({}, ctx),
       automatic: async (_args, ctx) => automaticNow({ store, runtime: runtime.value, owner: await things.owner({}, ctx) }, session, ctx),
-      waiting: async (_args, ctx) => (await questions.waitingOf({ session }, ctx)).map(({ request, task, conversation, title, type, askedAt }) =>
-        ({ request, task, conversation, title, ownerOnly: type === OwnerApproval.name, askedAt })),
+      waiting: async (_args, ctx) => (await questions.waitingOf({ session }, ctx)).map(({ request, task, conversation, type, askedAt }) =>
+        ({ request, task, conversation, ownerOnly: type === OwnerApproval.name, askedAt })),
     };
   }, {
     admit: ({ session }, principal) =>

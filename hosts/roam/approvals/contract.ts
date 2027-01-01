@@ -182,8 +182,8 @@ export type Answer = Static<typeof Answer>;
  */
 export const Refusing = union([obj({ since: EpochMs, number: int({ min: 1 }) }), nul()]);
 
-/** A call that waits, as its session's worker learns of it. `title`: the call in a few words, which the agent wrote. */
-export const WaitingQuestion = obj({ request: RequestIdText, task: str(), conversation: str(), title: str(), ownerOnly: bool(), askedAt: EpochMs });
+/** A call that waits, as its session's worker learns of it. */
+export const WaitingQuestion = obj({ request: RequestIdText, task: str(), conversation: str(), ownerOnly: bool(), askedAt: EpochMs });
 export type WaitingQuestion = Static<typeof WaitingQuestion>;
 
 /**

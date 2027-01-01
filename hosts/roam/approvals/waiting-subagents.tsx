@@ -36,8 +36,14 @@ function OfSession({ session, conversation }: { readonly session: SessionId; rea
 
 function Questions({ session, main }: { readonly session: SessionId; readonly main: ConversationKey }) {
   const { t } = useMessages(messages);
-  const waiting = useWaiting(session, main);
   const agent = useSessionAgent(session, SUBAGENTS);
+  const rows = agent.kind === 'ready' ? agent.held.data.subagents.rows : [];
+  const nameOf = (key: string) => rows.find((row) => row.conversation === key)?.name;
+  // Of the session's subagents alone: a conversation that was the main one before is none.
+  const waiting = useWaiting(session, main).flatMap((one) => {
+    const name = nameOf(one.conversation);
+    return name === undefined ? [] : [{ ...one, name }];
+  });
   const sheet = useSheet();
   const open = sheet.isOpen(SHEET);
   const none = waiting.length === 0;
@@ -45,10 +51,8 @@ function Questions({ session, main }: { readonly session: SessionId; readonly ma
     if (open && none) sheet.close();
   }, [open, none, sheet]);
   if (none) return null;
-  const rows = agent.kind === 'ready' ? agent.held.data.subagents.rows : [];
-  const nameOf = (key: string) => rows.find((row) => row.conversation === key)?.name ?? t('aSubagent');
-  const [first, ...others] = [...new Set(waiting.map((one) => one.conversation))];
-  const label = others.length === 0 ? t('subagentWaits', nameOf(first!), waiting.length) : t('subagentsWait', others.length + 1, waiting.length);
+  const [first, ...others] = [...new Set(waiting.map((one) => one.name))];
+  const label = others.length === 0 ? t('subagentWaits', first!, waiting.length) : t('subagentsWait', others.length + 1, waiting.length);
   return (
     <>
       <Button type="button" hierarchy="secondary" className={styles.waiting} data-kit-waiting={waiting.length} onClick={() => sheet.open(SHEET)}>
@@ -60,7 +64,7 @@ function Questions({ session, main }: { readonly session: SessionId; readonly ma
       {open && (
         <SheetFrame title={t('subagentQuestions')} onClose={sheet.close}>
           <Stack align="stretch" gap="large" data-kit-waiting-list="">
-            {waiting.map((one) => <Question key={one.request} request={one.request} name={nameOf(one.conversation)} />)}
+            {waiting.map((one) => <Question key={one.request} request={one.request} name={one.name} />)}
           </Stack>
         </SheetFrame>
       )}
@@ -89,8 +93,7 @@ function useWaiting(session: SessionId, main: ConversationKey): readonly Waiting
   const connection = useRegistry(PageConnection);
   const connected = connection === undefined || connection === 'connected';
   const { overlap } = useAction(plain);
-  const [found, setFound] = useState<{ readonly of: string; readonly waiting: readonly Waiting[] }>();
-  const of = `${session}:${main}`;
+  const [found, setFound] = useState<{ readonly from: unknown; readonly waiting: readonly Waiting[] }>();
   useEffect(() => {
     if (plain === undefined || !connected) return;
     let active = true;
@@ -101,6 +104,8 @@ function useWaiting(session: SessionId, main: ConversationKey): readonly Waiting
         const reply = await overlap((ctx) => plain.actionablePage({ limit: PAGE, ...(after === undefined ? {} : { after }) }, ctx));
         if (!active) return;
         if (reply.kind !== 'done') {
+          // What was read before may be settled by now.
+          setFound(undefined);
           timer = setTimeout(() => void read(), RETRY_MS);
           return;
         }
@@ -111,15 +116,16 @@ function useWaiting(session: SessionId, main: ConversationKey): readonly Waiting
         after = reply.value.next;
         if (after === undefined) break;
       }
-      setFound({ of, waiting: waiting.reverse() });
+      setFound({ from: plain, waiting: waiting.reverse() });
     };
     void read();
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [plain, revision, connected, overlap, session, main, of]);
-  return found?.of === of ? found.waiting : NONE;
+  }, [plain, revision, connected, overlap, session, main]);
+  // What another sign-in could answer says nothing about this one.
+  return plain !== undefined && found?.from === plain ? found.waiting : NONE;
 }
 
 /** The conversation of the subagent of `session` that asks `row`, if it is a question of the kit from one. */

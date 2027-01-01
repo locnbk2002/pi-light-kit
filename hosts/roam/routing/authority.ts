@@ -163,19 +163,6 @@ export async function wordsIn(tx: Tx, conversation: ConversationId): Promise<Wor
   return task?.entry === entry.id && note?.submission === id ? { ...copyOf(note), person, text: wordsOf(entry) } : undefined;
 }
 
-/**
- * The words of the typed message that started the run under way, as long as they could allow a call in it: also before
- * the agent routed them. Anything else that comes into the run ends that.
- */
-export async function standingWords(tx: Tx, conversation: ConversationId): Promise<string | undefined> {
-  const { run } = await tx.doc(LiveDoc, conversation);
-  const [id, ...others] = run?.inputs ?? [];
-  if (id === undefined || others.length > 0 || (await tx.doc(NoteDoc, conversation)).note?.submission !== id) return undefined;
-  const submission = await tx.submission(id);
-  const entry = submission?.status !== 'placed' || submission.entry === undefined ? undefined : await tx.entry(submission.entry);
-  return entry === undefined ? undefined : wordsOf(entry);
-}
-
 /** Uses up the words of the message `submission` for one call; `false` when they allow nothing any more. */
 export async function useIn(tx: Tx, conversation: ConversationId, submission: SubmissionId): Promise<boolean> {
   if ((await wordsIn(tx, conversation))?.submission !== submission) return false;
