@@ -156,6 +156,7 @@ The owner can switch all questions off, for one session or for every session: "+
 | High-risk ones: pushes, merges, releases, deployments, changes to Pi Roam itself, tools nobody reviewed | asks the owner | runs |
 | Files with secrets: dotenv files, folders of keys | asks the owner | refused |
 | A web search whose question seems to hold a secret | refused | refused |
+| An upload of a file with secrets in the browser plugin `rolandkakonyi.browser` | refused | refused |
 | What the guards and rules refuse | refused | refused |
 
 The result of such a call says that nobody was asked, and what would have asked. **No card then stops a mistaken push, a

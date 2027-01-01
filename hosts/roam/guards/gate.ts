@@ -29,6 +29,7 @@
 
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Context, JsonObject } from '@earendil-works/pi-roam/v1';
 import { conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
@@ -41,7 +42,7 @@ import type { CoveredCall } from '../approvals/contract.ts';
 import type { Approvals, HookAnswer, Lasting, Question, SpokenYes } from './approvals.ts';
 import { within } from './deadline.ts';
 import { guardRunner, type Limits, LIMITS, type StartProcess } from './guard-process.ts';
-import { messageOf, type Outcome, runGuards } from './guard-scripts.ts';
+import { messageOf, type Outcome, PRIVACY, runGuards } from './guard-scripts.ts';
 import type { Identified } from './identify.ts';
 import { type Installation, onThisMachine } from './installation.ts';
 import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
@@ -53,7 +54,7 @@ import { checkRules } from './rules/check.ts';
 import { DOTENV, namesSecretFile, RISKS, toolRisks } from './rules/risks.ts';
 import { missingParts, PROBE, probeAnswer } from './self-check.ts';
 import { mayCover, sessionCover } from './session-cover.ts';
-import { FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule, WEB_SEARCH } from './tool-rules.ts';
+import { BROWSER_UPLOAD, FENCED_TOOLS, type GuardedTool, isGuarded, PASSIVE_KINDS, RUNS_AGAIN, toolRule, WEB_SEARCH } from './tool-rules.ts';
 
 export type GateOptions = {
   /** The extension's name. */
@@ -317,6 +318,34 @@ export function gateExtension(options: GateOptions): Extension {
     }
   };
 
+  /**
+   * Why a file may not go into a web page; `undefined` when it may. Both names count, the one in the call and the one its
+   * links lead to: the browser follows them.
+   */
+  const uploadProblem = (call: ToolHookCall, api: HookApi, context: Context): Promise<string | undefined> =>
+    within(limits.callMs, context, async (limited, left) => {
+      const { path: given } = call.arguments;
+      if (typeof given !== 'string' || given === '') return 'it names no file';
+      const location = await locationOf(api.conversationId, limited);
+      const env = location === undefined ? undefined : await options.harness()?.env(location, limited);
+      if (env === undefined || !onThisMachine(env)) return 'the kit can check files only on the machine Pi Roam runs on';
+      const at: Installation = { ...options.own, home: await fullPath(env, '~', limited) };
+      const run = guardRunner({ start, env, at, session, guardMs: limits.guardMs, left }, limited);
+      // As the browser finds it: below the working folder, without `~` and addresses.
+      const written = resolve(env.cwd, given);
+      for (const path of new Set([written, await realPlace(written, limited)])) {
+        const args = { path };
+        const outcome = await runGuards(
+          { tool: 'read', id: call.id, arguments: args, session, cwd: env.cwd }, run, () => context.abortSignal?.throwIfAborted(), [PRIVACY],
+        );
+        const ruled = await checkRules({ tool: 'read', arguments: args, path, env, home: at.home, kit: at.kit }, limited);
+        if (outcome.verdict === 'ask' || ruled.reasons.some(namesSecretFile)) return 'the file may hold secrets, and a web page can send it anywhere';
+        if (outcome.verdict === 'block') return outcome.reason;
+        if (ruled.verdict === 'deny') return ruled.reasons.join('; and ');
+      }
+      return undefined;
+    });
+
   const guard = async (tool: GuardedTool, call: ToolHookCall, open: OpenCall, api: HookApi, context: Context): Promise<HookAnswer> => {
     const checked = await check(tool, call, api, context);
     if ('block' in checked) return checked;
@@ -347,6 +376,10 @@ export function gateExtension(options: GateOptions): Extension {
       if (problem !== undefined) return { block: `${call.name} did not run. ${problem}` };
       open.permit = { arguments: args, location: await within(limits.callMs, context, (limited) => locationOf(api.conversationId, limited)) };
       return undefined;
+    }
+    if (call.name === BROWSER_UPLOAD) {
+      const problem = await uploadProblem(call, api, context);
+      if (problem !== undefined) return { block: `${call.name} did not run: ${problem}. No approval opens this. Do not try another way.` };
     }
     const home = homedir();
     const folders = pluginFolders({ home, pi: piFolders });

@@ -14,7 +14,7 @@ export type Guard = {
 };
 
 const NAMING: Guard = { id: 'descriptive-name.cjs', required: false };
-const PRIVACY: Guard = { id: 'privacy-block.cjs', required: true };
+export const PRIVACY: Guard = { id: 'privacy-block.cjs', required: true };
 const SCOUT: Guard = { id: 'scout-block.cjs', required: true };
 // The CLI lets a broken one through; without a person at the keyboard it blocks here.
 const DESTRUCTIVE: Guard = { id: 'destructive-command-guard.cjs', required: true };
@@ -67,14 +67,16 @@ export type Outcome = {
   readonly arguments?: Readonly<Record<string, unknown>>;
 };
 
-/** Runs the scripts for `call` one after another until one blocks. Rejects only with what `stopped` throws. */
-export async function runGuards(call: Call, run: RunScript, stopped: () => void = () => {}): Promise<Outcome> {
+/** Runs `guards`, by default all of the tool's, one after another until one blocks. Rejects only with what `stopped` throws. */
+export async function runGuards(
+  call: Call, run: RunScript, stopped: () => void = () => {}, guards: readonly Guard[] = GUARDS[call.tool],
+): Promise<Outcome> {
   const warnings: string[] = [];
   let changed: Record<string, unknown> | undefined;
   const end = (verdict: Outcome['verdict'], reason = ''): Outcome =>
     ({ verdict, reason, warnings, ...(changed === undefined ? {} : { arguments: changed }) });
   let question = '';
-  for (const guard of GUARDS[call.tool]) {
+  for (const guard of guards) {
     let found: Interpreted;
     try {
       found = interpret(guard, await run(guard, payloadOf(call, changed ?? call.arguments)));

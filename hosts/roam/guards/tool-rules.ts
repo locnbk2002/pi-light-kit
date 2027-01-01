@@ -129,6 +129,12 @@ export const HARMLESS: Readonly<Record<string, string>> = {
  */
 export const WEB_SEARCH = 'locbt__web_search__search';
 
+/**
+ * Puts a file into a web page, from the optional plugin `rolandkakonyi.browser`. The page's own code can read the file and
+ * send it anywhere, so a file that may hold secrets is refused before anybody is asked: "Approve automatically" would say yes.
+ */
+export const BROWSER_UPLOAD = 'rolandkakonyi__browser__tools__upload';
+
 const HERE = 'agents work only on the machine Pi Roam runs on, because the kit cannot check their calls on another one. Leave `machine` out';
 
 /** Tools whose arguments decide, each with the reason it asks or is refused. */
@@ -252,7 +258,7 @@ export const ASKS: Readonly<Record<string, string>> = {
 };
 
 /** The tools that run only as they were checked or approved, and once: all that ask, and those whose arguments decide. */
-export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, WEB_SEARCH, ...Object.keys(ASKS), ...Object.keys(DEPENDS)];
+export const FENCED_TOOLS: readonly string[] = [...GUARDED_TOOLS, WEB_SEARCH, BROWSER_UPLOAD, ...Object.keys(ASKS), ...Object.keys(DEPENDS)];
 
 /**
  * The one tool that has to run twice: the restart it asks for cuts it off, and the second run only answers, because it
@@ -266,6 +272,7 @@ const TERMINALS = 'pi__terminals__';
 export function toolRule(name: string): ToolRule {
   if (isGuarded(name)) return { kind: 'guard' };
   if (name === WEB_SEARCH) return { kind: 'question' };
+  if (name === BROWSER_UPLOAD) return { kind: 'ask', why: 'it puts a file into a web page, which can send it anywhere' };
   if (name.startsWith(TERMINALS)) {
     return { kind: 'refuse', why: 'terminals are for people only, because what is typed into one cannot be checked. Use bash' };
   }

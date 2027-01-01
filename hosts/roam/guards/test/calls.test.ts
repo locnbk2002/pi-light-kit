@@ -12,7 +12,7 @@ import { gateExtension, type GateOptions, type OpenCall } from '../gate.ts';
 import { LIMITS, type StartProcess } from '../guard-process.ts';
 import type { PluginList } from '../plugin-list.ts';
 import { missingParts, PROBE, probeAnswer, type Registered } from '../self-check.ts';
-import { ASKS, FENCED_TOOLS, RUNS_AGAIN, WEB_SEARCH } from '../tool-rules.ts';
+import { ASKS, BROWSER_UPLOAD, FENCED_TOOLS, RUNS_AGAIN, WEB_SEARCH } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
 
 let folder: string;
@@ -409,7 +409,7 @@ test('every locked tool looks once more whether calls are switched off and where
       },
       harness: () => ({ env: async () => env, location: async () => ({ machine: HERE, folder: later && change === 'moved' ? '/elsewhere' : folder }) as unknown as Location }),
     });
-    const args = tool === WEB_SEARCH ? { question: 'q' } : tool === 'bash' ? { command: 'true' } : ['read', 'write', 'edit'].includes(tool) ? { path: 'a', content: '', edits: [] } : { name: 'x', folder: join(folder, 'new') };
+    const args = tool === WEB_SEARCH ? { question: 'q' } : tool === BROWSER_UPLOAD ? { selector: '#f', path: 'a' } : tool === 'bash' ? { command: 'true' } : ['read', 'write', 'edit'].includes(tool) ? { path: 'a', content: '', edits: [] } : { name: 'x', folder: join(folder, 'new') };
     return once(tool, args, { later: () => { later = true; } });
   };
   for (const tool of FENCED_TOOLS) {
