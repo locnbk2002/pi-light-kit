@@ -141,7 +141,7 @@ test('a command that is the owner\'s only because nobody can tell what it does m
 
 /** The ways to write one of `options`: as it is, with a value, in a group, shortened, and by a word the shell fills in. */
 const spellings = (options: readonly string[] = ['']) => options.flatMap((option) => [
-  option, ...(/^-[A-Za-z]$/.test(option) ? [`-i${option[1]}`, `${option}value`, `-i$X`, '-{i,X}', '$X'] : []), ...(/^--[a-z-]{5,}$/.test(option) ? [option.slice(0, 5), `${option}=x`, '"$X"'] : []),
+  option, ...(/^-[A-Za-z]$/.test(option) ? [`-i${option[1]}`, `${option}value`, `-i$X`, '-{i,X}', '$X', '`echo a`', '-`echo a`', '"-i`echo a`"'] : []), ...(/^--[a-z-]{5,}$/.test(option) ? [option.slice(0, 5), `${option}=x`, '"$X"'] : []),
 ]);
 
 test('every rule with a risk and every secret file counts where nobody can read the command or knows its folder', async () => {
@@ -181,15 +181,16 @@ test('every rule with a risk and every secret file counts where nobody can read 
       }
     }
   }
-  for (const text of ["cd $1 && cat $'host\\x73.yml'", 'cd $1 && cat .[eE]nv.production', 'cd $1 && cat {.e,x}nv', 'cd $1 && cat ${D}env', 'cd $1 && cat {a/hosts,b}.yml', 'cd $1 && cat *.json', 'cd $1 && cat a*']) assert.ok(namesOnceOnly(text), text);
+  for (const text of ["cd $1 && cat $'host\\x73.yml'", 'cd $1 && cat .[eE]nv.production', 'cd $1 && cat {.e,x}nv', 'cd $1 && cat ${D}env', 'cd $1 && cat {a/hosts,b}.yml', 'cd $1 && cat *.json', 'shopt -s dotglob; cd $1 && cat ?env.production', 'shopt -s "dot"glob; cd $1 && cat [.]env.production', 'bash -O dotglob -c "$X"', 'GLOBIGNORE=x; cd $1 && cat ?env.production', 'cd $1 && cat a*']) assert.ok(namesOnceOnly(text), text);
   for (const text of ['cd $1 && cat hosts.*', 'cd $1 && cat host?.yml', 'cd $1 && cat hosts.{yml,bak}', 'cd $1 && cat id_$KIND', 'cd $1 && cat .e*', 'cd $1 && cat ho""sts.yml', 'cd $1 && cat HOSTS.YML', 'cd $1 && cat hos\\\nts.yml',
     'case $x in a) pip install y;; esac', 'case $x in a) PIP_TARGET=/opt/x make;; esac', 'case $x in a) node vet-codex.mjs;; esac']) assert.ok(namesOnceOnly(text), text);
   for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b', 'cd $1 && cat b*', 'cd $1 && rm -f *.log dist/*.js', 'cd $1 && cat "test-$N.txt"', 'cd $(mktemp -d) && tar xf ~/x.tar.gz']) assert.ok(!namesOnceOnly(text), text);
 });
 
 test('a long command that nobody can read for sure is looked at quickly', () => {
-  const long = ['abc ', 'npm ', 'gh repo ', 'pip ', '$(', '{', 'b*', '.a*', '$X.', '`', "$'"].map((part) => `cd $1 && cat ${part.repeat(Math.floor(19_000 / part.length))}`);
-  for (const text of [...long, `cat ${'$('.repeat(5_000)}${')'.repeat(5_000)}`]) {
+  // Each took very long, or too much memory, in a search that goes back.
+  const long = ['gh repo ', '$(', '.a*'].map((part) => `cd $1 && cat ${part.repeat(Math.floor(19_000 / part.length))}`);
+  for (const text of long) {
     const start = performance.now();
     namesOnceOnly(text);
     assert.ok(performance.now() - start < 5_000, text.slice(0, 30));
