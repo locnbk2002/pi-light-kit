@@ -4,7 +4,7 @@
 // It reads bash as far as agents write it. What it does not know for sure, it does not guess: `unclear` then says why,
 // and the rules ask a person.
 
-import { namesSetOnce, onlySets, setsFixed } from './fixed-variables.ts';
+import { namesSetOnce, onlySets, runsNoTexts, setsFixed } from './fixed-variables.ts';
 
 /** One word as the program gets it. */
 export type Word = {
@@ -14,8 +14,8 @@ export type Word = {
   readonly quoted: boolean;
   /** The names of the variables in it whose values only the shell knows. */
   readonly uses?: readonly string[];
-  /** `NAME=$(…)`: the substitution that is all of its value, as its place in `inside`. */
-  readonly printedBy?: number;
+  /** `NAME=$(…)`: the substitution that is all of its value, as its place in `inside` and as it is written. */
+  readonly printedBy?: { readonly index: number; readonly text: string };
 };
 
 /** Stands for a part of a word that is known only when the command runs. */
@@ -58,7 +58,6 @@ const MAX_DEPTH = 20;
 
 class Unclear extends Error {}
 
-const RUNS_TEXTS = /\b(?:source|eval)\b|(?:^|[\s;&|(){}])\.\s/;
 /** A changed HOME makes `~` something else than the agent's home folder. */
 const MOVES_HOME = /\bHOME=|\b(?:read|unset|export|declare|local|typeset)\b[^\n;|&]*\bHOME\b/;
 
@@ -72,8 +71,8 @@ export function parseShell(text: string, home: string, follows = false): Parsed 
   const first = read(text, home, NO_NAMES);
   // Until all of it can be read, nobody knows what of it is only a text.
   if (first.unclear !== undefined) return MOVES_HOME.test(text) ? read(text, undefined, NO_NAMES) : first;
-  // A shell that reads its commands from elsewhere may run a here-document itself.
-  const code = (RUNS_TEXTS.test(text) ? [] : first.literal).reduceRight((rest, [from, to]) => rest.slice(0, from) + rest.slice(to), text);
+  // Where this shell may run a text, such a text may be a here-document.
+  const code = (runsNoTexts(first.steps) ? first.literal : []).reduceRight((rest, [from, to]) => rest.slice(0, from) + rest.slice(to), text);
   const known = MOVES_HOME.test(code) ? undefined : home;
   const names = follows ? namesSetOnce(first.steps, code) : NO_NAMES;
   return known === home && names.size === 0 ? { steps: first.steps } : read(text, known, names);
@@ -83,7 +82,7 @@ const NO_NAMES: ReadonlySet<string> = new Set();
 /** Where a part of the text begins and ends. */
 type Range = readonly [from: number, to: number];
 
-/** `literal`: the here-documents in which the shell replaces nothing. `names`: the variables whose values count. */
+/** `literal`: the here-documents that `cat` and `tee` only pass on, and in which the shell replaces nothing. `names`: the variables whose values count. */
 function read(text: string, home: string | undefined, names: ReadonlySet<string>): Parsed & { readonly literal: readonly Range[] } {
   const tokens: Token[] = [];
   const literal: Range[] = [];
@@ -260,6 +259,8 @@ class Reader {
   #uses: string[] = [];
   /** The word that is being read has a known value of a variable in it: then it is no keyword, whatever it says. */
   #replaced = false;
+  /** The signs of a list in braces in that word that stand outside quotes, as they follow each other. */
+  #braces = '';
   #heredocs: Heredoc[] = [];
   /** It reads the whole text, where its places are those of the text, and not a part that was taken out. */
   #inText: boolean;
@@ -381,14 +382,15 @@ class Reader {
     const before = open.inside.length;
     const word = this.#word(open);
     const replaced = this.#replaced;
+    const braces = this.#braces;
     const raw = this.#text.slice(start, this.#at);
     // The number of a redirection: `2>&1`.
     if (/^\d+$/.test(raw) && /[<>]/.test(this.#text[this.#at] ?? '')) return;
     if (open.words.length === 0 && /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(raw)) {
       // `list=(a b)`: the values are words, not commands.
       if (this.#text[this.#at] === '(' && raw.endsWith('=')) return this.#array(open);
-      const isPrinted = open.inside.length === before + 1 && word.uses === undefined && /^\w+=\uFFFF$/.test(word.text) && /^\w+="?(?:\$\((?!\()|`)/.test(raw);
-      open.assignments.push(isPrinted ? { ...word, printedBy: before } : word);
+      const [, printed] = /^\w+=(?:\$\(([^()]*)\)|"\$\(([^()]*)\)")$/.exec(raw)?.filter((part) => part !== undefined) ?? [];
+      open.assignments.push(printed === undefined || open.inside.length !== before + 1 ? word : { ...word, printedBy: { index: before, text: printed } });
       return;
     }
     if (open.words.length === 0 && !word.quoted && !replaced) {
@@ -416,7 +418,13 @@ class Reader {
       }
       if (word.text === '[[') return this.#test(open);
     }
-    if (word.quoted || !/[{]/.test(word.text)) open.words.push(word);
+    // Braces outside quotes make a list also where another part of the word stands in quotes: `"$d"/{a,b}`.
+    if (word.quoted && /\{.*\}/.test(braces) && /,|\.\./.test(word.text)) {
+      const isPlain = word.text.replace(/[^{},]/g, '') === braces && /^[^{}]*\{[^{}]*\}[^{}]*$/.test(word.text);
+      // Which signs stand in quotes is not told apart, so what follows the first brace stays unknown.
+      const texts = isPlain ? expandBraces(word.text) : [word.text.slice(0, word.text.indexOf('{')) + COMPUTED];
+      open.words.push(...texts.map((text) => ({ ...word, text })));
+    } else if (word.quoted || !/[{]/.test(word.text)) open.words.push(word);
     else open.words.push(...expandBraces(word.text).map((text) => ({ ...word, text })));
   }
 
@@ -507,7 +515,7 @@ class Reader {
       const body = lines.join('\n');
       command.input = body;
       if (expand) new Reader(body, this.#home, this.#depth + 1, this.#shared).#expandAll(command);
-      else if (this.#inText) this.#shared.literal.push([start, this.#at]);
+      else if (this.#inText && /^(?:cat|tee)$/.test(command.words[0]?.text ?? '')) this.#shared.literal.push([start, this.#at]);
     }
   }
 
@@ -528,6 +536,7 @@ class Reader {
     const start = this.#at;
     this.#uses = [];
     this.#replaced = false;
+    this.#braces = '';
     for (;;) {
       const next = this.#text[this.#at];
       if (next === undefined) break;
@@ -562,6 +571,7 @@ class Reader {
       } else if (next === '(' && /[@?*+!]$/.test(text) && !quoted) throw new Unclear('it uses a pattern with brackets');
       else if (BREAKS.test(next)) break;
       else {
+        if (/[{},]/.test(next)) this.#braces += next;
         text += next;
         this.#at++;
       }

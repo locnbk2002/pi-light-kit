@@ -34,6 +34,11 @@ const quiet = async (...commands: readonly string[]) => {
 const loud = async (...commands: readonly string[]) => {
   for (const command of commands) assert.notDeepEqual(await alarms(command), [], command);
 };
+/** The whole answer of the kit's rules, ordinary questions included. */
+const answer = async (command: string) => {
+  const { verdict, risks } = await ruled(command);
+  return verdict === 'ask' ? (risks.length > 0 ? 'owner' : 'editors') : verdict;
+};
 /** What `command` is judged by, without a disk. */
 const checked = (command: string) => checkCommand(command, '/work', '/home/u');
 
@@ -69,6 +74,8 @@ test('a variable that may have another value stays unknown', () => {
     'X=/tmp/x; declare X=/; rm $X', 'X=/tmp/x; declare -n Y=X; Y=/; rm $X', 'X=/tmp/x; declare "X=/"; rm $X', 'X=/tmp/x; for X in / /etc; do rm $X; done', 'X=/tmp/x; mapfile X; rm $X', 'X=/tmp/x; getopts a X; rm $X',
     'X=/tmp/x; $C X; rm $X', 'X=/tmp/x; command $C X; rm $X', 'X=/tmp/x; X=(/ /etc); rm $X', 'X=/tmp/x; X[0]=/; rm $X', 'X=3; ((X++)); rm $X', 'X=3; echo $((X=4)); rm $X', 'X=3; echo $[X=4]; rm $X',
     'X=3; [[ X=4 -eq 4 ]]; rm $X', 'X=3; let X=4; rm $X', 'X=3; echo ${X:=4}; rm $X', 'X=3; echo ${Y:X=4}; rm $X', 'X=3; exec {X}>f; rm $X', 'X=3; echo $\\\n{X:=4}; rm $X',
+    // A name or a sign on two lines.
+    'X=/tmp/x; X\\\n=/; rm $X', 'X=/tmp/x; XY=/; rm $X\\\nY', 'X=/tmp/x; X=\\\n(/ /etc); rm $X', 'X=/tmp/x; rm "$X\\\nY"',
     // What sets it stands somewhere else, or runs later.
     'X=/tmp/x; . ./f; rm $X', 'X=/tmp/x; source f; rm $X', 'X=/tmp/x; eval "$Y"; rm $X', "X=/tmp/x; eval 'X=/'; rm $X", "X=/tmp/x; trap 'X=/' DEBUG; rm $X", "X=/tmp/x; . /dev/stdin <<'E'\nX=/\nE\nrm $X",
     // The shell makes something else of the value.
@@ -87,9 +94,37 @@ test('the text of a file that is written says nothing about this command', async
   const script = (body: string, before = 'cd ~/code/work') => `${before}; cat > docker/run.sh <<'E'\n${body}\nE`;
   await quiet(script('docker run -e HOME=/home/x img'), script('export HOME=/n\necho "$y/n"'), script('W=/other\n((W++))', 'W=~/code/work; cd $W'), script('read -p "ok [Y/n]" HOME'));
   // Here it does: it runs, or the shell fills it in.
-  await loud("source /dev/stdin <<'E'\nHOME=/x\nE\ncd ~/a", 'cat <<E\n$(HOME=/x; cd ~/a)\nE', 'HOME=/x; cd ~/a', "bash <<'E'\nHOME=/x; cd ~/a\nE", "cat > a <<'E'\nx\nE\ncd $W");
+  await loud(
+    "so''urce /dev/stdin <<'E'\nHOME=/x\nE\ncd ~/a", "\\. /dev/stdin <<'E'\nHOME=/x\nE\ncd ~/a", "ev''al \"$(cat <<'E'\nHOME=/x\nE\n)\"; cd ~/a", "$S \"$(cat <<'E'\nHOME=/x\nE\n)\"; cd ~/a",
+    "cat() { . /dev/stdin; }; cat <<'E'\nHOME=/x\nE\ncd ~/a",
+    "source /dev/stdin <<'E'\nHOME=/x\nE\ncd ~/a", 'cat <<E\n$(HOME=/x; cd ~/a)\nE', 'HOME=/x; cd ~/a', "bash <<'E'\nHOME=/x; cd ~/a\nE", "cat > a <<'E'\nx\nE\ncd $W");
   // Where the rest cannot be read, nobody knows that it is only a text.
   await loud("case $x in a) ;; esac; cat <<'E'\nHOME=/x\nE\ncd ~/a");
+});
+
+test('a list in braces is taken apart also beside quotes', async () => {
+  const deleted = (command: string) => checked(command).touches.filter(({ deletes }) => deletes !== undefined).map(({ path }) => path);
+  assert.deepEqual(deleted('W=/opt/x; rm "$W"/{a,../b}'), ['/opt/x/a', '/opt/b']);
+  assert.deepEqual(deleted("rm '/opt/{a,b}'"), ['/opt/{a,b}']);
+  assert.equal(await answer('W=/opt; rm "$W"/{a,b}'), 'editors');
+  assert.equal(await answer('W=~; rm -rf "$W"/{a,../alarms-none/..,/}'), await answer('rm -rf ~/{a,../alarms-none/..,/}'));
+  assert.equal(await answer('W=/tmp; rm -rf "$W"/{a,..}'), 'deny');
+  // Which of its signs stand in quotes is not told apart.
+  assert.equal(await answer('W=/tmp/x; rm "$W"/{"a,b",/}'), 'owner');
+  assert.equal(await answer('W=/tmp/x; rm "$W"/{a,{b,c}}'), 'owner');
+  assert.equal(await answer('W=/tmp/x; rm "$W"/{1..3}'), 'owner');
+  assert.equal(await answer('W=/tmp/x; rm "$W"/{}'), 'allow');
+});
+
+test('the exact answer where a question went away', async () => {
+  const cases: Readonly<Record<string, readonly string[]>> = {
+    allow: ['W=/tmp/x; cd $W', 'd=/tmp/x; rm "$d/a.txt"', 'GH_TOKEN=$(gh auth token) gh repo view a/b', 'ssh -T git@github.com', "printf '/n' | tr '/' '/n'"],
+    // Outside the working folder is still a question, but one that others than the owner may answer.
+    editors: ['W=/opt/x; mkdir -p $W; cd $W', 'W=/opt/x; rm $W/a', "./printf '/n'", "./tr '/n' b"],
+    owner: ['cd $W', 'rm "$d/a.txt"', 'GH_TOKEN=$(gh auth token) env', 'ssh git@github.com', 'W=push; git $W'],
+    deny: ['W=/; rm -rf $W', 'W=~; rm -rf "$W"'],
+  };
+  for (const [expected, commands] of Object.entries(cases)) for (const command of commands) assert.equal(await answer(command), expected, command);
 });
 
 test('the words of printf and tr are text and no files', () => {
@@ -112,9 +147,11 @@ test('pi-roam counts as the command only where it runs', async () => {
 });
 
 test('a sign-in of gh that only gh gets does not ask', async () => {
-  await quiet('GH_TOKEN=$(gh auth token --user a-b) gh repo view a/b', 'GITHUB_TOKEN="$(gh auth token -u x 2>/dev/null)" gh pr list', 'GH_TOKEN=`gh auth token` gh api user');
+  await quiet('GH_TOKEN=$(gh auth token --user a-b) gh repo view a/b', 'GITHUB_TOKEN="$(gh auth token -u x 2>/dev/null)" gh pr list', 'GH_TOKEN=$(gh auth token) gh api user');
   for (const command of [
     'gh auth token', 'echo $(gh auth token)', 'GH_TOKEN=$(gh auth token) env', 'GH_TOKEN=$(gh auth token) node x.js', 'GH_TOKEN=$(gh auth token); gh repo view', 'export GH_TOKEN=$(gh auth token); gh repo view',
+    'GH_TOKEN=$(gh auth token >&2) gh repo view', 'GH_TOKEN=$(gh auth token 1>&2) gh repo view', 'GH_TOKEN=$(gh auth token 2>/dev/null >&2) gh repo view', 'GH_TOKEN=$(gh auth token >/dev/tty) gh repo view', 'GH_TOKEN=$(gh auth token)x gh repo view',
+    'GH_TOKEN=$(gh auth token) gh my-extension', 'GH_TOKEN=$(gh auth token) gh extension exec x', 'GH_TOKEN=$(gh auth token) gh pr checkout 3', 'GH_TOKEN=$(gh auth token) gh repo clone a/b', 'GH_TOKEN=$(gh auth token) gh --repo a/b x',
     'X=$(gh auth token) gh repo view', 'GH_TOKEN=$X gh issue view "$(gh auth token)"', 'GH_TOKEN=$(gh auth token) gh issue view "$(gh auth token)"', 'GH_TOKEN=${X:-$(gh auth token)} gh repo view', 'GH_TOKEN=$(gh auth token | tee f) gh repo view',
     'GH_TOKEN=$(gh auth token > f) gh repo view', 'GH_TOKEN=$(gh auth token; gh auth token >&2) gh repo view', 'PATH=. GH_TOKEN=$(gh auth token) gh repo view', 'PATH=.; GH_TOKEN=$(gh auth token) gh repo view',
     'GH_HOST=x.example GH_TOKEN=$(gh auth token) gh repo view', 'gh() { env; }; GH_TOKEN=$(gh auth token) gh repo view', 'GH_TOKEN=$(gh auth token) ./gh repo view', 'GH_TOKEN=$(gh auth token) gh auth status -t', 'GH_TOKEN=$(gh auth token) gh $X',
@@ -137,7 +174,9 @@ test('reading a skills folder does not ask, and changing it does', async () => {
   );
   await loud(
     'sed -i s/a/b/ ~/.config/pi/skills/web/SKILL.md', "sed -n 'w ~/.config/pi/skills/web/x' a", 'sort -o ~/.config/pi/skills/web/x a', 'touch ~/.config/pi/skills/web/x', './cat ~/.config/pi/skills/web/x',
-    'd=~/.config/pi/skills/web; echo x > $d/y', 'd=~/.config/pi/skills/web; eval "$z"; cp a $d/y', 'd=~/.config/pi/skills/web; cp a ${d%/}/y', 'for f in ~/.config/pi/skills/web/*; do cp a $f; done', 'd=~/.config/pi/skills/web; python3 x.py "$d"',
+    'rg --pre ./x a ~/.config/pi/skills/web/SKILL.md', 'sort --compress-program=./x ~/.config/pi/skills/web/SKILL.md', 'sort -T ~/.config/pi/skills/web a', "sed -n -e p -e'w ~/.config/pi/skills/web/x' a",
+    "sed -n '-ew ~/.config/pi/skills/web/x' a", 'sed "$s" ~/.config/pi/skills/web/SKILL.md', 'sed -f x ~/.config/pi/skills/web/SKILL.md', "awk '{print > FILENAME}' ~/.config/pi/skills/web/SKILL.md", 'awk -f x ~/.config/pi/skills/web/SKILL.md',
+    'd=~/.config/pi/skills/web; cp a "$d"/{x,y}', 'd=~/.config/pi/skills/web; echo x > $d/y', 'd=~/.config/pi/skills/web; eval "$z"; cp a $d/y', 'd=~/.config/pi/skills/web; cp a ${d%/}/y', 'for f in ~/.config/pi/skills/web/*; do cp a $f; done', 'd=~/.config/pi/skills/web; python3 x.py "$d"',
     'd=~/.config/pi/skills/web; cd $d && touch x', 'd=~/.config/pi/plugins; rm -rf "$d"', 'XDG_CONFIG_HOME=~/.config/pi; npm test',
   );
 });

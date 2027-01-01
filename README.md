@@ -223,9 +223,10 @@ A variable counts as its value when the command itself sets it once, to a fixed 
 change it: `W=~/code/work; cd $W` is judged like `cd ~/code/work`, and `W=/; rm -rf $W` never runs. When it is set twice,
 perhaps (`if`, `&&`, a loop, a function) or in another way (`read`, `eval`, `export`), it stays unknown and the owner is asked.
 
-These do not ask, because nothing is run or given away: the name `pi-roam` as a search word, a package name or an argument
-of `which`; `GH_TOKEN=$(gh auth token) gh …`, where only `gh` gets its own sign-in; `ssh -T git@github.com` and the same for
-GitLab, Bitbucket and Codeberg; and reading in a skills folder.
+These do not ask either: the name `pi-roam` as a search word, a package name or an argument of `which`;
+`GH_TOKEN=$(gh auth token) gh …` in front of the commands of `gh` that talk to the server themselves, such as `repo view`, but not
+in front of an extension or `gh pr checkout`; `ssh -T git@github.com` and the same for GitLab, Bitbucket and Codeberg, with
+whatever your own SSH settings add; and reading in a skills folder with the usual programs, `sed` and `awk` only in their plain form.
 
 `pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
 `.venv/bin/pip install x`, `uv pip install --python .venv/bin/python x`. An environment that is switched on proves

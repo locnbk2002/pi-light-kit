@@ -11,7 +11,7 @@
 
 import { posix } from 'node:path';
 import {
-  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, GIT_HOSTS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, TEXT_PROGRAMS, WGET_HOSTS,
+  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, GH_ITSELF, GIT_HOSTS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, TEXT_PROGRAMS, WGET_HOSTS,
 } from './command-rules.ts';
 import { inputOf, linesIn, namesIn, readsAnything } from './operands.ts';
 import type { Risk } from './risks.ts';
@@ -336,7 +336,7 @@ class Check {
     this.#commands++;
     command.inside.forEach((steps, index) => {
       const wasKept = this.#tokenIsKept;
-      this.#tokenIsKept = this.#givesTokenToGh(command, steps, index);
+      this.#tokenIsKept = this.#givesTokenToGh(command, index);
       this.#steps(steps, from, depth);
       this.#tokenIsKept = wasKept;
     });
@@ -351,17 +351,16 @@ class Check {
   /** The sign-in that `gh auth token` prints here goes to `gh` alone, which has it anyway. */
   #tokenIsKept = false;
 
-  /** Whether `steps` are the substitution in `GH_TOKEN=$(gh auth token) gh …`, and nothing else gets or shows what it prints. */
-  #givesTokenToGh({ assignments, words }: Command, steps: readonly Step[], index: number): boolean {
+  /** Whether substitution `index` is the one in `GH_TOKEN=$(gh auth token) gh …`, and nothing else gets or shows what it prints. */
+  #givesTokenToGh({ assignments, words }: Command, index: number): boolean {
     // With other variables, another PATH or a function, `gh` may be something else.
     if (words[0]?.text !== 'gh' || this.#functions.has('gh') || this.#given.has('PATH')) return false;
-    if (follow(words, 1, ['auth'], VALUED.gh!) !== undefined || !assignments.every(({ text }) => /^(?:GH_TOKEN|GITHUB_TOKEN)=/.test(text))) return false;
-    if (!assignments.some(({ printedBy }) => printedBy === index)) return false;
-    const [step, ...others] = steps;
-    const [part, ...more] = step?.parts ?? [];
-    if (others.length + more.length > 0 || part?.kind !== 'command' || part.assignments.length + part.inside.length > 0) return false;
-    return part.redirects.every(({ operator, target }) => operator === '>' && target.text === '/dev/null')
-      && /^gh auth token(?: (?:-u|--user|-h|--hostname)[ =][\w.-]+)*$/.test(part.words.map(({ text }) => text).join(' '));
+    // An alias or an extension of `gh` is another program, and some commands start one. No alias can take the name of a command.
+    if (!GH_ITSELF.has(words[1]?.text ?? '') || words.some(({ text }) => /^(?:checkout|clone|develop)$/.test(text))) return false;
+    if (!assignments.every(({ text }) => /^(?:GH_TOKEN|GITHUB_TOKEN)=/.test(text))) return false;
+    const printed = assignments.find(({ printedBy }) => printedBy?.index === index)?.printedBy;
+    // As it is written: any other redirection could show it.
+    return printed !== undefined && /^ *gh auth token(?: +(?:-u|--user|-h|--hostname)[ =][\w.-]+)* *(?:2> ?\/dev\/null *)?$/.test(printed.text);
   }
 
   /** What `NAME=value` sets: some variables make another program run, or move the folders that names stand for. */
@@ -806,7 +805,7 @@ class Check {
 
   /** The files the words name. */
   #files(name: string, words: readonly Word[], from: Places): void {
-    const writes = !isReader(words) && !TEXT_PROGRAMS.has(name);
+    const writes = !isReader(words) && !TEXT_PROGRAMS.has(words[0]!.text);
     const files = FILE_WRITERS.has(name);
     const contents = !NAMERS.has(name);
     const script = this.#behindOther ? undefined : scriptAt(words);
@@ -854,7 +853,10 @@ function inFull(text: string, from: Places): readonly string[] {
   return [...from].filter((folder) => folder !== MORE).map((folder) => joined(folder, text));
 }
 
-/** `ssh -T git@github.com`: the host of a Git server says who signed in, and runs nothing. */
+/**
+ * `ssh -T git@github.com`: the host of a Git server says who signed in, and runs nothing. What the person's own settings
+ * of `ssh` add to that is theirs, as for every `git fetch`.
+ */
 function onlyGreets([, ...args]: readonly Word[]): boolean {
   const host = args.at(-1)?.text ?? '';
   const options = args.slice(0, -1).map(({ text }) => text);
