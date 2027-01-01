@@ -156,6 +156,11 @@ test('every rule with a risk and every secret file counts where nobody can read 
     for (const text of [`case $x in a) ${command} y;; esac`, `case $x in a) ${quoted} y;; esac`, `cd $1 && ${command} y`, `case $x in a) ${command.replace(' ', ' --some option ')} y;; esac`]) {
       assert.ok(!(await mayLast(text)), text);
     }
+    // The same where only its program is unknown.
+    const [, ...action] = command.split(' ');
+    if (run.includes(' ')) for (const program of ['$X', '"$(which a)" --some option', '`which a`', 'np?', '/usr/bin/${X:-a}', 'n{a,b}']) {
+      for (const text of [`${program} ${action.join(' ')} y`, `cd $1 && y=$(${program} ${action.join(' ')} y)`]) assert.ok(namesOnceOnly(text), text);
+    }
   }
   const secrets = [...SECRET_FILES.map(({ path }) => path), ...SECRET_FOLDERS].map((path) => path.replace(/^~\//, '').replaceAll('*', 'x').replace(/^x\./, '.'));
   for (const path of secrets) {
@@ -184,7 +189,7 @@ test('every rule with a risk and every secret file counts where nobody can read 
   for (const text of ["cd $1 && cat $'host\\x73.yml'", 'cd $1 && cat .[eE]nv.production', 'cd $1 && cat {.e,x}nv', 'cd $1 && cat ${D}env', 'cd $1 && cat {a/hosts,b}.yml', 'cd $1 && cat *.json', 'shopt -s dotglob; cd $1 && cat ?env.production', 'shopt -s "dot"glob; cd $1 && cat [.]env.production', 'bash -O dotglob -c "$X"', 'GLOBIGNORE=x; cd $1 && cat ?env.production', 'cd $1 && cat a*']) assert.ok(namesOnceOnly(text), text);
   for (const text of ['cd $1 && cat hosts.*', 'cd $1 && cat host?.yml', 'cd $1 && cat hosts.{yml,bak}', 'cd $1 && cat id_$KIND', 'cd $1 && cat .e*', 'cd $1 && cat ho""sts.yml', 'cd $1 && cat HOSTS.YML', 'cd $1 && cat hos\\\nts.yml',
     'case $x in a) pip install y;; esac', 'case $x in a) PIP_TARGET=/opt/x make;; esac', 'case $x in a) node vet-codex.mjs;; esac']) assert.ok(namesOnceOnly(text), text);
-  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b', 'cd $1 && cat b*', 'cd $1 && rm -f *.log dist/*.js', 'cd $1 && cat "test-$N.txt"', 'cd $(mktemp -d) && tar xf ~/x.tar.gz']) assert.ok(!namesOnceOnly(text), text);
+  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b', 'cd $1 && cat b*', 'cd $1 && rm -f *.log dist/*.js', 'cd $1 && cat "test-$N.txt"', '$X --version', 'cd $(mktemp -d) && npm install', 'cd $(mktemp -d) && tar xf ~/x.tar.gz']) assert.ok(!namesOnceOnly(text), text);
 });
 
 test('a long command that nobody can read for sure is looked at quickly', () => {

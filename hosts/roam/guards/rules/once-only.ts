@@ -37,6 +37,12 @@ const COMMANDS = [
   ...[[String.raw`\bpip[\d.]*\b`, String.raw`\b(?:un)?install\b`], [String.raw`\buv\b`, String.raw`\bpip\b`]].map((names) => ({ find: inOrder(names), options: undefined })),
 ];
 
+/** What the same commands say after their program, for one whose program the shell fills in. */
+const ACTIONS = COMMAND_RULES.flatMap(({ risk, run, with: options }) => {
+  const [, ...action] = run.split(' ');
+  return risk === undefined || action.length === 0 ? [] : [{ find: inOrder(action.map(named)), options }];
+});
+
 /** What tells of a risk also without its program, which may be the part nobody knows, and the kit's scripts. */
 const WORDS = new RegExp([
   String.raw`\b(?:push|merge|releases?|publish|deploy\w*|apply|destroy|ssh|scp|sftp|login|logout|auth|tokens?|secrets?|passwords?|credentials?|keychain|pi-roam)\b`,
@@ -63,28 +69,46 @@ export function namesOnceOnly(command: string): boolean {
     return start >= 0 && (options === undefined || withOption(options, asOptions(text.slice(start))) !== undefined);
   })) return true;
   // Before the quotes go, which may end a variable's name.
-  return wordsOf(unquoted(filledIn(joined))).some((word) => word.split(/[/=:]/).some(mayBeSecret));
+  const filled = filledIn(joined);
+  if (filled === undefined || [text, ...filled.map(unquoted)].some(hidesProgram)) return true;
+  return wordsOf(unquoted(filled.at(-1)!)).some((word) => word.split(/[/=:]/).some(mayBeSecret));
 }
 
 /** The words of `text` for the same look at options as in a command that can be read: one that the shell fills in may be any. */
-const asOptions = (text: string) => [...wordsOf(text).map((word) => (/^[${]|^-.*[${[*?]/.test(word) ? COMPUTED : word)), ...(text.includes('`') ? [COMPUTED] : [])]
+const asOptions = (text: string) => [...wordsOf(text).map((word) => (/^[${\uFFFE]|^-.*[${[*?\uFFFE]/.test(word) ? COMPUTED : word)), ...(text.includes('`') ? [COMPUTED] : [])]
   .map((word) => ({ text: word, quoted: false }));
 const unquoted = (text: string) => text.replace(/["'\\]/g, '');
 const wordsOf = (text: string) => text.split(/[\s;&|()<>`]+/);
 
+/** Whether a word that the shell fills in, which may be a program, stands before the action of a command with a risk. */
+function hidesProgram(text: string): boolean {
+  return text.split(/[;&|()\n]+/).some((command) => {
+    const start = command.search(/[$`{*?[\uFFFE]/);
+    if (start < 0) return false;
+    // After that whole word.
+    const rest = /\s[\s\S]*$/.exec(command.slice(start))?.[0] ?? '';
+    return rest !== '' && ACTIONS.some(({ find, options }) => find(rest) >= 0 && (options === undefined || withOption(options, asOptions(rest)) !== undefined));
+  });
+}
+
 /** Stands for a part that the shell fills in and that may start with a dot; `*` for one that may not. */
 const ANY = '\uFFFE';
 
-/** `text` with a sign in place of each part that the shell fills in. */
-function filledIn(text: string): string {
+/**
+ * `text` with a sign in place of each part that the shell fills in: from the inside out, as they stand in each other, and
+ * at last without any. `undefined` when they stand in each other too deeply.
+ */
+function filledIn(text: string): readonly string[] | undefined {
   let now = text.replace(/`[^`]*`/g, ANY);
-  // From the inside out, as they stand in each other.
+  const steps: string[] = [];
   for (let before = ''; before !== now;) {
+    if (steps.push(now) > MAX_STEPS) return undefined;
     before = now;
     now = now.replace(/\$\{[^{}]*\}|\$\([^()]*\)|[@+?!*]\([^()]*\)|\{[^{}\s]*\}/g, ANY);
   }
-  return now.replace(/\$(?:[A-Za-z_]\w*|[\d@*#?!$-])/g, ANY).replace(/\[[^[\]\s]*\]|\?/g, '*');
+  return [...steps, now.replace(/\$(?:[A-Za-z_]\w*|[\d@*#?!$-])/g, ANY).replace(/\[[^[\]\s]*\]|\?/g, '*')];
 }
+const MAX_STEPS = 20;
 
 /** Dotenv files by what stands from the dot on. */
 const DOTENVS = SECRET_FILES.flatMap(({ path }) => (path.startsWith('*.') ? [path.slice(1)] : []));
