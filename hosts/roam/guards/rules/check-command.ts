@@ -161,7 +161,7 @@ const FOLDER_OPTIONS: Readonly<Record<string, readonly string[]>> = {
 /** Variables that name a program, a library or a script that something else then runs. */
 const RUNS_ANOTHER = /^(?:GIT_(?:SSH|SSH_COMMAND|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|CONFIG\w*)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|SHELLOPTS|PS4|EDITOR|VISUAL|PAGER|MANPAGER|GH_PAGER|SSH_ASKPASS|SUDO_ASKPASS|BROWSER|PYTHONSTARTUP|PERL5OPT|RUBYOPT|JAVA_TOOL_OPTIONS|npm_config_script_shell)$/i;
 /** Variables that make a package manager install for the whole machine, or elsewhere than its options say. */
-const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location|local_prefix|userconfig|globalconfig)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|config_file|break_system_packages))$/i;
+export const INSTALLS_ELSEWHERE = /^(?:npm_config_(?:global|prefix|location|local_prefix|userconfig|globalconfig)|pip_(?:user|target|prefix|root|python|config_file|break_system_packages)|pythonuserbase|uv_(?:system_python|python|config_file|break_system_packages))$/i;
 /** Values of those that run nothing of their own. */
 const RUNS_NOTHING = /^(?:|true|false|:|cat|none)$/;
 
@@ -1021,15 +1021,6 @@ function sedReads(texts: readonly string[]): boolean {
   const script = scripts.length > 0 ? scripts : texts.filter((text) => !text.startsWith('-')).slice(0, 1);
   return script.every((text) => text.split(/[;\n]/).every((part) => part.trim() === '' || simple.test(part.trim())));
 }
-
-/**
- * Whether a text names anything that is asked about each time. Only for a command nobody can read for sure: what it runs
- * may be made of these words. A word too many here costs a button, one too few lets a push go with a yes for the session.
- */
-export const namesRisk = (text: string): boolean => risksIn(text).length > 0
-  || /\b(?:push|merge|releases?|publish|deploy\w*|apply|destroy|su|ssh|scp|sftp|login|logout|auth|tokens?|secrets?|passwords?|credentials?|keychain|pi-roam)\b/i.test(text)
-  // Files with secrets: in a folder nobody knows, they are not looked up.
-  || /\.(?:env|ssh|gnupg|aws|netrc|npmrc|pypirc|kube|docker|pem|key|p12)\b|\bid_[a-z]/i.test(text);
 
 /** High-risk actions a text may hold, by its words alone. For what cannot be read for sure. */
 export function risksIn(text: string): readonly Risk[] {

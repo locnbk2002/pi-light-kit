@@ -74,7 +74,7 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
         <div className={styles.actions}>
           <div className={styles.hints}>
             {(forSession === undefined || (long && !opened)) && <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>}
-            {cover === undefined && <Text className={styles.hint} data-kit-once="">{t(whyOnce(input))}</Text>}
+            {offered === undefined && allowances.kind !== 'loading' && <Text className={styles.hint} data-kit-once="">{t(whyOnce(input))}</Text>}
             {full && <Text className={styles.hint} data-kit-full="">{t('sessionFull', ALLOWED_MAX)}</Text>}
             {forSession !== undefined && (
               <div data-kit-cover="">
@@ -109,7 +109,8 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
 }
 
 /** Why the card offers nothing for the whole session, as the name of its text. */
-function whyOnce({ kind, risks }: ShownCall) {
+function whyOnce({ kind, risks, cover }: ShownCall) {
+  if (cover !== undefined) return 'onceNotHere';
   if (!onlyUnclear(risks)) return 'onceRisk';
   if (kind === 'command') return risks.length > 0 ? 'onceUnclear' : 'oncePlaces';
   return kind === 'file' ? 'onceFile' : 'onceTool';
