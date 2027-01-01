@@ -1,13 +1,13 @@
 // Uploads of the optional plugin `rolandkakonyi.browser`, for which a stand-in is here: a file that may hold secrets never
 // reaches a web page, also while approvals are automatic.
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { people } from '../../approvals/test/people.ts';
 import { BROWSER_UPLOAD } from '../tool-rules.ts';
-import { script, World } from './world.ts';
+import { script, standIn, World } from './world.ts';
 
 const PLUGIN = fileURLToPath(new URL('./browser', import.meta.url));
 const uploads = (path: unknown) => script(`return await tools.${BROWSER_UPLOAD}(${JSON.stringify({ selector: '#file', path })})`);
@@ -50,4 +50,22 @@ test('any other upload asks the owner while approvals are not automatic, and a s
   const [secret, photo] = await world.finished(session);
   assert.match(secret!.text, /may hold secrets/);
   assert.match(photo!.text, /Uploaded photo\.png/);
+});
+
+test('nothing is uploaded while the privacy guard is broken or gone', async () => {
+  const guard = join(world.kit, 'extensions/kit-runtime/hooks/privacy-block.cjs');
+  await rename(guard, `${guard}.kept`);
+  try {
+    for (const broken of [undefined, standIn('process.exit(1);')]) {
+      if (broken !== undefined) await writeFile(guard, broken);
+      const session = await world.session([uploads('photo.png'), 'Done.']);
+      await who.automatic(session, true);
+      await world.send(session);
+      const [result] = await world.finished(session);
+      assert.match(result!.text, /privacy-block\.cjs failed/);
+      assert.doesNotMatch(result!.text, /Uploaded/);
+    }
+  } finally {
+    await rename(`${guard}.kept`, guard);
+  }
 });
