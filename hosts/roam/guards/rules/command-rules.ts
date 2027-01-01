@@ -202,8 +202,12 @@ export const FILE_WRITERS: ReadonlySet<string> = new Set([
 /** Programs that only print: their words are text, and never a file they write. */
 export const TEXT_PROGRAMS: ReadonlySet<string> = new Set(['printf', 'tr']);
 
-/** Commands of `gh` that talk to the server themselves. */
-export const GH_ITSELF: ReadonlySet<string> = new Set(['api', 'repo', 'pr', 'issue', 'release', 'run', 'workflow', 'search', 'label', 'gist', 'status', 'org', 'ruleset']);
+/** Commands of `gh` that only ask the server and start no other program, unless they open a browser (`--web`). */
+export const GH_ITSELF: ReadonlySet<string> = new Set([
+  'api', 'repo view', 'repo list', 'pr list', 'pr view', 'pr status', 'pr checks', 'pr diff', 'issue list', 'issue view', 'issue status',
+  'release list', 'release view', 'run list', 'run view', 'workflow list', 'workflow view', 'label list',
+  'search code', 'search commits', 'search issues', 'search prs', 'search repos',
+]);
 
 /** Git servers whose `ssh` runs nothing but Git. */
 export const GIT_HOSTS: ReadonlySet<string> = new Set(['git@github.com', 'git@gitlab.com', 'git@bitbucket.org', 'git@codeberg.org']);
