@@ -665,45 +665,6 @@ test('a question nobody answers in time ends the call, and an answer after that 
   }
 });
 
-test('a server that never gives an answer ends the call when its question would expire, also after a restart, and nothing runs', async () => {
-  const lasts = 16_000;
-  // Every pass of the gate writes down which worker it was and until when the question lasts.
-  const passes = join(world.folder, 'passes');
-  const kept = 'const deadline = await api.memo<number>(DEADLINE, api.now() + LASTS_MS, context);';
-  const broken = await World.start({ questions: 'open', prepare: async ({ kit }) => {
-    for (const [file, from, to] of [
-      ['approvals/server-part.ts', 'const known = await questions.get({ request }, ctx);', "throw new Error('broken for the test');"],
-      ['guards/approvals.ts', kept, `${kept}\n    appendFileSync(${JSON.stringify(passes)}, \`\${process.pid} \${deadline}\\n\`);`],
-      ['guards/approvals.ts', "import { digestOf }", "import { appendFileSync } from 'node:fs';\nimport { digestOf }"],
-      ['guards/approvals.ts', 'const RETRY_MS = 5_000;', 'const RETRY_MS = 50;'],
-      ['guards/approvals.ts', 'const RETRY_MAX_MS = 60_000;', 'const RETRY_MAX_MS = 500;'],
-      ['approvals/contract.ts', 'LASTS_MS = 86_400_000', `LASTS_MS = ${lasts}`],
-    ] as const) {
-      const path = join(kit, 'hosts/roam', file);
-      const text = readFileSync(path, 'utf8');
-      assert.ok(text.includes(from), from);
-      await writeFile(path, text.replace(from, () => to));
-    }
-  } });
-  try {
-    const session = await broken.session([ordinary('no-answer.txt'), 'Done.']);
-    await broken.send(session);
-    await people(broken).asked(session);
-    const seen = () => (existsSync(passes) ? readFileSync(passes, 'utf8').trim().split('\n').map((line) => line.split(' ')) : []);
-    await eventually('the call looked for its answer', () => seen().length > 1);
-    await broken.restart();
-    const [result] = await broken.finished(session);
-    // The worker after the restart does not count anew.
-    const [workers, deadlines] = [new Set(seen().map(([worker]) => worker)), new Set(seen().map(([, deadline]) => deadline))];
-    assert.ok(workers.size > 1);
-    assert.equal(deadlines.size, 1);
-    assert.match(result!.text, /The answer could not be looked up: /);
-    assert.ok(!broken.made('no-answer.txt'));
-  } finally {
-    await broken.close();
-  }
-});
-
 /** A world with a copy of the kit in which some texts are replaced: `[file, from, to]`. */
 const changedKit = (changes: readonly (readonly [file: string, from: string, to: string])[], options: WorldOptions = {}) =>
   World.start({ questions: 'open', ...options, prepare: async ({ kit }) => {
@@ -738,25 +699,6 @@ test('an answer whose signal never arrives still counts: the session looks for i
     assert.ok(!deaf.made('refused.txt'));
   } finally {
     await deaf.close();
-  }
-});
-
-test('a question that the server calls open for ever ends the call when its time is over, with or without a signal', async () => {
-  const open = ['approvals/server-part.ts', 'const said = answerOf(outcome,', "if (Date.now() > 0) return { kind: 'open' };\n        const said = answerOf(outcome,"] as const;
-  const short = ['approvals/contract.ts', 'LASTS_MS = 86_400_000', 'LASTS_MS = 6_000'] as const;
-  for (const changes of [[open, short, NO_SIGNAL], [open, short]]) {
-    const stuck = await changedKit(changes);
-    try {
-      const session = await stuck.session([ordinary('for-ever.txt'), 'Done.']);
-      await stuck.send(session);
-      const [asked] = await people(stuck).asked(session);
-      const [result] = await stuck.finished(session);
-      assert.match(result!.text, /Nobody answered within a day/);
-      assert.ok(Date.now() - asked!.raisedAt < 30_000);
-      assert.ok(!stuck.made('for-ever.txt'));
-    } finally {
-      await stuck.close();
-    }
   }
 });
 

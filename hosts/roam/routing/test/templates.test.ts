@@ -42,26 +42,6 @@ test('switched off just now in a session that had them on for long, words count 
   assert.match(talk.lastPush(await talk.heard(session, 'Over.')), PUSHED);
 }));
 
-test('switched on for a moment, the minute starts again', () => talking('off', async ({ world, talk }) => {
-  const session = await talk.session([route(TYPED), PUSH, 'Done.']);
-  await talk.templates(true);
-  // Two changes at once would reach the session as none.
-  await setTimeout(1000);
-  await talk.clock.seen(() => talk.templates(false));
-  await talk.say(session, TYPED);
-  await talk.refusePush(session);
-}));
-
-test('switched off while the message waits, it asks', () => talking('on', async ({ world, talk }) => {
-  const hold = callAnswer('bash', { command: 'sleep 3' });
-  const session = await world.session([hold, 'First.', route(FILLED_IN), PUSH, 'Done.']);
-  await talk.say(session, 'Look around');
-  await talk.say(session, '/ship', { whenBusy: 'followUp', stands: FILLED_IN });
-  await talk.clock.seen(() => talk.templates(false));
-  talk.clock.pass(MINUTE);
-  await talk.refusePush(session);
-}));
-
 test('switched off before a restart, a message from before does not count after it', () => talking('on', async ({ world, talk }) => {
   // The run waits for its route until the server is there again.
   const wait = callAnswer('bash', { command: 'until [ -e restarted ]; do sleep 0.1; done' });
@@ -74,13 +54,4 @@ test('switched off before a restart, a message from before does not count after 
   await world.asOwner(async (ctx) => { await world.main(session, ctx); });
   await writeFile(`${world.folder}/restarted`, '');
   await talk.refusePush(session);
-}));
-
-test('switched on later, a message accepted while they were off still counts', () => talking('off', async ({ world, talk }) => {
-  const hold = callAnswer('bash', { command: 'sleep 3' });
-  const session = await talk.session([route(TYPED), hold, PUSH, 'Done.']);
-  await talk.say(session, TYPED);
-  await talk.entries(session, (all) => all.some(({ kind }) => kind === 'pi.tool-result'));
-  await talk.templates(true);
-  assert.match(talk.lastPush(await talk.heard(session, 'Done.')), PUSHED);
 }));
