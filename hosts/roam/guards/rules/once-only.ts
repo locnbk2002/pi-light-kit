@@ -54,6 +54,8 @@ export function namesOnceOnly(command: string): boolean {
   const joined = command.replace(/\\\n/g, '');
   const text = unquoted(joined);
   const words = wordsOf(text);
+  // With other rules for patterns, `*` may stand for a dot at the start too.
+  if (/shopt|dotglob|globignore|bashopts/i.test(text)) return true;
   if (risksIn(text).length > 0 || WORDS.test(text) || SECRETS.test(text)) return true;
   if (words.some((word) => word.includes('=') && INSTALLS_ELSEWHERE.test(word.slice(0, word.indexOf('='))))) return true;
   if (COMMANDS.some(({ find, options }) => {
@@ -65,7 +67,8 @@ export function namesOnceOnly(command: string): boolean {
 }
 
 /** The words of `text` for the same look at options as in a command that can be read: one that the shell fills in may be any. */
-const asOptions = (text: string) => wordsOf(text).map((word) => ({ text: /^(?:-.*)?[$`{]/.test(word) ? COMPUTED : word, quoted: false }));
+const asOptions = (text: string) => [...wordsOf(text).map((word) => (/^[${]|^-.*[${[*?]/.test(word) ? COMPUTED : word)), ...(text.includes('`') ? [COMPUTED] : [])]
+  .map((word) => ({ text: word, quoted: false }));
 const unquoted = (text: string) => text.replace(/["'\\]/g, '');
 const wordsOf = (text: string) => text.split(/[\s;&|()<>`]+/);
 
