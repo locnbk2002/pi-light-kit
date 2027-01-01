@@ -139,14 +139,19 @@ test('a command that is the owner\'s only because nobody can tell what it does m
   ]) assert.ok(!(await mayLast(command)), command);
 });
 
+/** The ways to write one of `options`: as it is, with a value, in a group, shortened, and by a word the shell fills in. */
+const spellings = (options: readonly string[] = ['']) => options.flatMap((option) => [
+  option, ...(/^-[A-Za-z]$/.test(option) ? [`-i${option[1]}`, `${option}value`, `-i$X`, '-{i,X}', '$X'] : []), ...(/^--[a-z-]{5,}$/.test(option) ? [option.slice(0, 5), `${option}=x`, '"$X"'] : []),
+]);
+
 test('every rule with a risk and every secret file counts where nobody can read the command or knows its folder', async () => {
   const env = new NodeExecutionEnv({ cwd: work });
   const mayLast = async (command: string) => {
     const { verdict, risks, kinds } = await checkRules({ tool: 'bash', arguments: { command }, path: undefined, env, home }, context);
     return verdict !== 'deny' && onlyUnclear(risks) && kinds !== undefined;
   };
-  for (const { run, with: [option] = [] } of COMMAND_RULES.filter(({ risk }) => risk !== undefined)) {
-    const command = [run, option ?? ''].join(' ').replaceAll('*', 'x').trim();
+  for (const [run, option] of COMMAND_RULES.filter(({ risk }) => risk !== undefined).flatMap(({ run, with: options }) => spellings(options).map((option) => [run, option] as const))) {
+    const command = [run, option].join(' ').replaceAll('*', 'x').trim();
     const quoted = command.replace(/^(.)/, "'$1'");
     for (const text of [`case $x in a) ${command} y;; esac`, `case $x in a) ${quoted} y;; esac`, `cd $1 && ${command} y`, `case $x in a) ${command.replace(' ', ' --some option ')} y;; esac`]) {
       assert.ok(!(await mayLast(text)), text);
@@ -163,9 +168,32 @@ test('every rule with a risk and every secret file counts where nobody can read 
     }
   }
   // A part the shell fills in, and the same said in another way.
+  // Any part of any of these names may be what the shell fills in.
+  const names = ['.env', '.env.production', '.envrc', 'prod.env', ...secrets.map((path) => path.split('/').at(-1)!).filter((name) => name !== 'x')];
+  for (const name of names) {
+    for (let at = 0; at < name.length; at++) {
+      // What is not told by the rest: a dot has to be written in a pattern, and one letter alone says nothing.
+      const [before, after] = [name.slice(0, at), name.slice(at + 1)];
+      for (const part of ['?', `[${name[at]}X]`, `[!-]`, '*', '"$X"', '$1', '${X:-a}', '$(echo a)', '`echo a`', `{${name[at]},X}`, `@(${name[at]})`]) {
+        if (name[at] === '.' && /^[?[*]/.test(part)) continue;
+        if (name === 'prod.env' && at === 4) continue;
+        assert.ok(namesOnceOnly(`cd $1 && cat ${`${before}${part}${after}`.replaceAll(' ', '\\ ')}`), `${before}${part}${after}`);
+      }
+    }
+  }
+  for (const text of ["cd $1 && cat $'host\\x73.yml'", 'cd $1 && cat .[eE]nv.production', 'cd $1 && cat {.e,x}nv', 'cd $1 && cat ${D}env', 'cd $1 && cat {a/hosts,b}.yml', 'cd $1 && cat *.json', 'cd $1 && cat a*']) assert.ok(namesOnceOnly(text), text);
   for (const text of ['cd $1 && cat hosts.*', 'cd $1 && cat host?.yml', 'cd $1 && cat hosts.{yml,bak}', 'cd $1 && cat id_$KIND', 'cd $1 && cat .e*', 'cd $1 && cat ho""sts.yml', 'cd $1 && cat HOSTS.YML', 'cd $1 && cat hos\\\nts.yml',
     'case $x in a) pip install y;; esac', 'case $x in a) PIP_TARGET=/opt/x make;; esac', 'case $x in a) node vet-codex.mjs;; esac']) assert.ok(namesOnceOnly(text), text);
-  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b']) assert.ok(!namesOnceOnly(text), text);
+  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b', 'cd $1 && cat b*', 'cd $1 && rm -f *.log dist/*.js', 'cd $1 && cat "test-$N.txt"', 'cd $(mktemp -d) && tar xf ~/x.tar.gz']) assert.ok(!namesOnceOnly(text), text);
+});
+
+test('a long command that nobody can read for sure is looked at quickly', () => {
+  const long = ['abc ', 'npm ', 'gh repo ', 'pip ', '$(', '{', 'b*', '.a*', '$X.', '`', "$'"].map((part) => `cd $1 && cat ${part.repeat(Math.floor(19_000 / part.length))}`);
+  for (const text of [...long, `cat ${'$('.repeat(5_000)}${')'.repeat(5_000)}`]) {
+    const start = performance.now();
+    namesOnceOnly(text);
+    assert.ok(performance.now() - start < 5_000, text.slice(0, 30));
+  }
 });
 
 test('what the owner allowed covers the same command as long as it is no more than that; what an Editor allowed never covers an owner\'s question', async () => {
