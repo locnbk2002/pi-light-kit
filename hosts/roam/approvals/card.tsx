@@ -31,6 +31,8 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
   const full = offered !== undefined && allowances.kind === 'ready' && allowances.held.data.allowed.length >= ALLOWED_MAX;
   const forSession = full ? undefined : offered;
   const given = allowances.kind === 'ready' ? allowances.held.data.allowed.find((one) => one.request === request) : undefined;
+  // Only a card that has something to offer looks at what is allowed already.
+  const unoffered = cover === undefined || (offered === undefined && allowances.kind !== 'loading');
   const long = input.lines > FOLDED_LINES || input.text.length > FOLDED_CHARACTERS;
   const [opened, setOpened] = useState(false);
   const escaped = [input.text, path, target, folder, ...options.flatMap(({ name, value }) => [name, value]),
@@ -74,7 +76,7 @@ export function ApprovalForm({ input, workspace, canAnswer, pending, failed, ans
         <div className={styles.actions}>
           <div className={styles.hints}>
             {(forSession === undefined || (long && !opened)) && <Text className={styles.hint}>{t(long && !opened ? 'openFirst' : 'onceOnly')}</Text>}
-            {offered === undefined && allowances.kind !== 'loading' && <Text className={styles.hint} data-kit-once="">{t(whyOnce(input))}</Text>}
+            {unoffered && <Text className={styles.hint} data-kit-once="">{t(whyOnce(input))}</Text>}
             {full && <Text className={styles.hint} data-kit-full="">{t('sessionFull', ALLOWED_MAX)}</Text>}
             {forSession !== undefined && (
               <div data-kit-cover="">
