@@ -249,7 +249,7 @@ class Check {
   /** Whether what is looked at runs behind another program, which may do more than start it: `npx` fetches one. */
   #behindOther = false;
 
-  /** What is looked at runs behind a program that may add words to it, such as `xargs`. */
+  /** What is looked at runs behind a program that may add words to it, such as `xargs` or `fd -x`. */
   #mayGetMore = false;
 
   /** Notes a program with its words. `works`: where its options make it work, if it is not `from`. */
@@ -361,8 +361,8 @@ class Check {
     // An alias or an extension of `gh` is another program, and some commands start one. No alias can take the name of a command.
     const [first = '', second = ''] = words.slice(1).map(({ text }) => text);
     if (!GH_ITSELF.has(first) && !GH_ITSELF.has(`${first} ${second}`)) return false;
-    // A browser, also as a word that only the shell knows.
-    if (words.some(({ text, quoted }) => /^(?:--w|-[A-Za-z]*w)/.test(text) || (text.startsWith(COMPUTED) && !quoted))) return false;
+    // A browser. A word that only the shell knows may be that option, in quotes too.
+    if (words.some((word) => isComputed(word) || /^(?:--w|-[A-Za-z]*w)/.test(word.text))) return false;
     if (!assignments.every(({ text }) => /^(?:GH_TOKEN|GITHUB_TOKEN)=/.test(text))) return false;
     const printed = assignments.find(({ printedBy }) => printedBy?.index === index)?.printedBy;
     // As it is written: any other redirection could show it.
@@ -445,7 +445,12 @@ class Check {
       this.#wrapped(name, words, wrapper, input, works, depth);
       this.#mayGetMore = before;
     }
-    if (name === 'find' || name === 'fd') this.#searchRuns(name, words, input, from, depth);
+    if (name === 'find' || name === 'fd') {
+      const before = this.#mayGetMore;
+      this.#mayGetMore = true;
+      this.#searchRuns(name, words, input, from, depth);
+      this.#mayGetMore = before;
+    }
     if (name === 'git') this.#gitRuns(words, input, both, depth + 1);
 
     this.#rules(words, name);

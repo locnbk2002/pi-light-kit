@@ -385,7 +385,7 @@ function onlyNames({ program, words }: Run, executes: boolean): boolean {
 function hands({ program, words }: Run, name: string): boolean {
   const args = words.slice(1);
   if (program === 'set') return args.some((word) => /^-[A-Za-z]*a/.test(word) || word === 'allexport' || word.includes(COMPUTED));
-  return /^(?:export|declare|typeset|readonly|local)$/.test(program) && args.some((word) => word === name || word.startsWith(`${name}=`) || word.includes(COMPUTED));
+  return /^(?:export|declare|typeset|readonly|local)$/.test(program) && args.some((word) => /^\w*/.exec(word)![0] === name || word.includes(COMPUTED));
 }
 
 /** Whether a program is started by a path of its own, such as a script. */
