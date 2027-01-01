@@ -59,10 +59,11 @@ export function namesSetOnce(steps: readonly Step[], text: string): ReadonlySet<
       sets(set);
     }
     if (!isFollowed(words)) return none;
-    if (!words.some(({ text: word }) => SETTERS.has(word))) continue;
-    if (words.some(({ text: word }) => word.startsWith('IFS'))) return none;
+    // Also `time X=1`, where the shell takes what follows for a command of its own. Any word that looks like that counts.
+    const names = words.filter(({ text: word }) => words.some(({ text: one }) => SETTERS.has(one)) || /^[A-Za-z_]\w*(?:\+?=|\[)/.test(word));
+    if (names.some(({ text: word }) => word.startsWith('IFS'))) return none;
     // Twice: one of them is never the only one.
-    for (const { text: word } of words) for (let more = 0; more < 2; more++) sets(word);
+    for (const { text: word } of names) for (let more = 0; more < 2; more++) sets(word);
   }
 
   return new Set(steps.flatMap(({ after, parts, negated }) => {

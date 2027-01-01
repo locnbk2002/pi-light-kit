@@ -202,7 +202,7 @@ export const FILE_WRITERS: ReadonlySet<string> = new Set([
 /** Programs that only print: their words are text, and never a file they write. */
 export const TEXT_PROGRAMS: ReadonlySet<string> = new Set(['printf', 'tr']);
 
-/** Commands of `gh` that only ask the server and start no other program, unless they open a browser (`--web`). */
+/** Commands of `gh` that only ask the server. `gh` itself may ask Git which repository is meant, and show the answer in a pager. */
 export const GH_ITSELF: ReadonlySet<string> = new Set([
   'api', 'repo view', 'repo list', 'pr list', 'pr view', 'pr status', 'pr checks', 'pr diff', 'issue list', 'issue view', 'issue status',
   'release list', 'release view', 'run list', 'run view', 'workflow list', 'workflow view', 'label list',

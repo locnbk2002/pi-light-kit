@@ -461,7 +461,8 @@ class Check {
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
-    if (name === 'ssh' && (this.#mayGetMore || !onlyGreets(words))) this.#ask('runs something on another machine (ssh)', 'unknown');
+    // A package runner or another PATH may find another program of that name.
+    if (name === 'ssh' && (this.#mayGetMore || this.#behindOther || this.#given.has('PATH') || !onlyGreets(words))) this.#ask('runs something on another machine (ssh)', 'unknown');
     if (name === 'rsync' && words.slice(1).some(({ text }) => text.includes(':'))) this.#ask('copies files to or from another machine (rsync)');
     this.#files(name, words, both);
     if (name === 'cd' || name === 'pushd' || name === 'popd') return this.#cd(name, words, from);
