@@ -1,7 +1,0 @@
-{
-  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-  "name": "locbt.kit-test-after-gate",
-  "version": "0.0.0",
-  "title": "After the gate",
-  "description": "For the kit's own tests: a hook that runs after the gate's, and a tool no list knows."
-}
