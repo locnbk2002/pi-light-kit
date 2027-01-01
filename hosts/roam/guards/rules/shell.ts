@@ -496,9 +496,9 @@ class Reader {
     const target = this.#word(open);
     if (operator === '<<' || operator === '<<-') {
       const raw = this.#text.slice(start, this.#at);
-      // Nothing is filled in there, but its quotes go as they do in every word.
-      if (/[$`]/.test(raw)) throw new Unclear('a here-document ends with a sign that can be read in two ways');
-      this.#heredocs.push({ delimiter: target.quoted ? target.text : raw, strip: operator === '<<-', expand: !target.quoted, command: open });
+      const delimiter = delimiterOf(raw);
+      if (delimiter === undefined) throw new Unclear('a here-document has an unusual end');
+      this.#heredocs.push({ delimiter, strip: operator === '<<-', expand: !target.quoted, command: open });
       open.input = '';
     } else if (operator === '<<<') open.input = target.text;
     else if (!(/&$/.test(operator) && /^(?:\d+|-|\d+-)$/.test(target.text))) open.redirects.push({ operator, target });
@@ -511,9 +511,16 @@ class Reader {
       for (;;) {
         if (this.#at >= this.#text.length) throw new Unclear('a here-document never ends');
         const end = endOfLine(this.#text, this.#at);
-        const line = this.#text.slice(this.#at, end);
+        let line = this.#text.slice(this.#at, end);
         this.#at = Math.min(end + 1, this.#text.length);
-        if ((strip ? line.replace(/^\t+/, '') : line) === delimiter) break;
+        // Where the shell fills something in, it first joins a line that ends with a backslash and the next one.
+        while (expand && /(?<!\\)(?:\\\\)*\\$/.test(line) && this.#at < this.#text.length) {
+          const next = endOfLine(this.#text, this.#at);
+          line += `\n${this.#text.slice(this.#at, next)}`;
+          this.#at = Math.min(next + 1, this.#text.length);
+        }
+        const joined = expand ? line.replaceAll('\\\n', '') : line;
+        if ((strip ? joined.replace(/^\t+/, '') : joined) === delimiter) break;
         lines.push(line);
       }
       const body = lines.join('\n');
@@ -707,6 +714,9 @@ class Reader {
 }
 
 const emptyCommand = (): Open => ({ assignments: [], words: [], redirects: [], inside: [], input: undefined });
+
+/** The line that ends a here-document: the shell only takes the quotes off. `undefined` for anything but the plain ways to write it. */
+const delimiterOf = (raw: string): string | undefined => (/^[^'"\\$`]+$/.test(raw) ? raw : /^(?:'([^'\n]*)'|"([^"\\$`\n]*)"|\\([\w.-]+))$/.exec(raw)?.slice(1).find((part) => part !== undefined));
 
 const endOfLine = (text: string, from: number) => {
   const end = text.indexOf('\n', from);
