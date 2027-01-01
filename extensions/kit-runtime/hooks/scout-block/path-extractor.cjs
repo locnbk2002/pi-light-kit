@@ -61,6 +61,40 @@ const SEARCH_PATTERN_OPTIONS = {
 SEARCH_PATTERN_OPTIONS.egrep = SEARCH_PATTERN_OPTIONS.grep;
 SEARCH_PATTERN_OPTIONS.fgrep = SEARCH_PATTERN_OPTIONS.grep;
 
+// What a search option does with the pattern. GNU tools accept an abbreviated
+// long option (`--rege=x`), so a prefix of a pattern option counts too, unless
+// the word is itself a value option (`--regex-size-limit`).
+function searchPatternKind(name, flag) {
+  const kinds = SEARCH_PATTERN_OPTIONS[name];
+  if (Object.hasOwn(kinds, flag)) return kinds[flag];
+  if (!flag.startsWith('--') || flag.length < 4 || SEARCH_VALUE_OPTIONS[name].includes(flag)) return undefined;
+  const full = Object.keys(kinds).find(option => option.startsWith(flag));
+  return full ? kinds[full] : undefined;
+}
+
+// Whether a word after the first operand may supply the pattern (`grep file -e
+// x`), which makes that operand a file. An unquoted expansion may be any
+// option, so it counts too.
+function suppliesPatternLater(words, from, name) {
+  for (let index = from; index < words.length; index += 1) {
+    const word = words[index];
+    if (word.type === 'op') {
+      if (/^&?[<>]/.test(word.text)) continue;
+      return false;
+    }
+    if (!word.quoted && (word.readings || word.expanded)) return true;
+    if (word.text === '--') return false;
+    if (word.text.startsWith('--')) {
+      if (searchPatternKind(name, splitFlagValue(word.text).flag)) return true;
+    } else if (word.text.startsWith('-')) {
+      for (const letter of word.text.slice(1)) {
+        if (searchPatternKind(name, `-${letter}`)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Options of the search commands that take the next word as their value
 // (`-A 3`, `rg -t js`, `rg -g '*.ts'`), so that word is not an operand.
 const SEARCH_VALUE_OPTIONS = {
@@ -2515,7 +2549,6 @@ function extractFromCommand(command, options = {}) {
       return;
     }
     const name = currentSearchName();
-    const kinds = SEARCH_PATTERN_OPTIONS[name];
     const valueOptions = SEARCH_VALUE_OPTIONS[name];
     // An option value is not an operand, but it is still checked as a path
     // when it looks like one, and as a path whatever it looks like when the
@@ -2526,7 +2559,7 @@ function extractFromCommand(command, options = {}) {
     };
     if (token.startsWith('--')) {
       const { flag, value } = splitFlagValue(token);
-      const kind = kinds[flag];
+      const kind = searchPatternKind(name, flag);
       if (kind) searchPatternSupplied = true;
       if (value !== null) {
         if (kind === 'file' || (SEARCH_FILE_VALUE_OPTIONS.includes(flag) && valueOptions.includes(flag))) addIfPath(value);
@@ -2543,7 +2576,7 @@ function extractFromCommand(command, options = {}) {
     // takes a value takes the rest of the word, or the next word.
     for (let index = 1; index < token.length; index += 1) {
       const option = `-${token[index]}`;
-      const kind = kinds[option];
+      const kind = searchPatternKind(name, option);
       if (kind) searchPatternSupplied = true;
       if (!(kind && kind !== 'none') && !valueOptions.includes(option)) continue;
       const rest = token.slice(index + 1);
@@ -3040,9 +3073,9 @@ function extractFromCommand(command, options = {}) {
     }
 
     // grep/rg/ag/ack: the first operand is the pattern unless an option
-    // supplied it; every later operand is a file or directory the command
-    // reads, so a bare blocked name there (`grep -rn foo node_modules`) is a
-    // path. The pattern itself (`npm run build | grep dist`) is not.
+    // supplies it; every later operand is a file or directory the command
+    // reads, quoted or not (`grep foo 'dist/'`). The pattern itself
+    // (`npm run build | grep -v /build/`, `-e /build/`) is not a path.
     const afterSearchOptionValue = searchOptionValueNext;
     searchOptionValueNext = false;
     if (currentSearchName()) {
@@ -3054,16 +3087,26 @@ function extractFromCommand(command, options = {}) {
         readSearchOption(token);
         continue;
       }
-      if (!afterPatternFlag && !/^[|&<>;]/.test(token)) {
-        searchOperands += 1;
-        const isPattern = !searchPatternSupplied && searchOperands === 1;
-        if (!isPattern && isBlockedDirName(token.trim())) {
+      if (afterPatternFlag) continue;
+      // Operators arrive as their own tokens, so every word here is an operand,
+      // whatever character it starts with (`'<script'`, `\;`).
+      searchOperands += 1;
+      if (!searchPatternSupplied && searchOperands === 1
+        && (searchOptionsEnded || !suppliesPatternLater(words, wordIndex + 1, currentSearchName()))) {
+        // An unquoted glob may expand to several words, the later ones files.
+        if (tok.quoted || !/[*?[{]/.test(token)) continue;
+      } else {
+        if (isBlockedDirName(token.trim())) {
           addPath(token.trim());
           continue;
         }
-        // An operand after `--` that starts with `-` is not an option.
-        if (token.startsWith('-')) continue;
+        if (tok.quoted) {
+          if (looksLikePath(token)) addPath(token);
+          continue;
+        }
       }
+      // An operand after `--` that starts with `-` is not an option.
+      if (token.startsWith('-')) continue;
     }
 
     // cmd's `start ["title"] [/B /WAIT ...] [/D dir] app`: the title and
