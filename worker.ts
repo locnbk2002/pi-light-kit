@@ -7,6 +7,7 @@ import { chord, defineExtension, type TaskId, WorkerRuntime } from '@earendil-wo
 import { MachineProcesses } from '@earendil-works/pi-roam/v1/worker/environments';
 import { HarnessPlugins, HeldThings, SessionHarness, switchedTools } from '@earendil-works/pi-roam/v1/worker/harness';
 import { Answers } from './hosts/roam/approvals/contract.ts';
+import { Bell, tellOfSubagentQuestions } from './hosts/roam/approvals/subagent-questions.ts';
 import { refusal, serveWaitingCalls, withdrawUnrecorded } from './hosts/roam/approvals/worker-part.ts';
 import { askPeople } from './hosts/roam/guards/approvals.ts';
 import { logEarlierYes } from './hosts/roam/guards/earlier-yes-log.ts';
@@ -28,6 +29,7 @@ import { kitPlugin } from './plugin.ts';
 export default defineFacet((host, facet) => {
   serveWaitingCalls(host);
   const own = ownInstallation();
+  const bell = new Bell();
   contribute(host, kitPlugin.id('gate'), (self) => {
     const processes = self.registry(MachineProcesses);
     const harness = self.registry(SessionHarness);
@@ -54,11 +56,12 @@ export default defineFacet((host, facet) => {
           on: () => workflowIsOn(held.value),
           commit: async (run, context) => harness.value?.durable.commit(run, context),
           ownerSaid: ({ person, at }, context) => chord(async (ctx) => (await ctx.get(Answers, { session })).ownerSaid({ person: person as PersonId, at: at as EpochMs }, ctx), context),
-        }, askPeople(session, leftovers))),
+        }, askPeople(session, leftovers, () => bell.ring()))),
       }),
     ]);
   });
   // After the gate, which has to be there also when something of this fails.
+  tellOfSubagentQuestions(host, bell);
   switchedTools(facet, RoutingToolsKind, [routeTool(own.kit)], { name: agentKind(RoutingToolsKind.name), description: "The kit's workflow: records how the agent understands a request." });
   contribute(host, kitPlugin.id('typed-messages'), (self) => noteTypedMessages(self));
   contribute(host, kitPlugin.id('prompt'), (self) => {

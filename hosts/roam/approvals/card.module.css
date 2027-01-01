@@ -179,3 +179,30 @@
 	flex: 1 1 16rem;
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
+
+/* Below the message field: the name of a subagent can be long, and a phone is narrow. */
+.waiting {
+	max-inline-size: 100%;
+}
+
+.waitingWords {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.waitingQuestion + .waitingQuestion {
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+/* Only for a screen reader. */
+.unseen {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}

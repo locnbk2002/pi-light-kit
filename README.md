@@ -84,6 +84,20 @@ after a restore, also when the kit was off meanwhile: Pi Roam keeps the time of 
 counts no more. When something else is archived in the moment between an answer and the call, the agent asks once more.
 Both times come from the computer's clock, so an answer can count wrongly when somebody sets that clock back in between.
 
+**Questions of subagents.** The card stands in the conversation that made the call, so in the subagent's own tab, and in
+the Inbox. So that nobody has to look for it, the main conversation shows a button below the message field, such as
+"reviewer waits for your approval". It opens the same cards with the same buttons. It is there for everybody who may
+answer the question now and may write in the session. One question stays one question: an answer in any place settles it
+in all of them.
+
+The main agent hears of it too, when the question is open for five seconds and the agent is idle: a message under the
+subagent's name that starts with "[Written by pi-light-kit" says that it waits, and starts a turn in which the agent can
+tell you. The message names no command, because that is the subagent's text. The agent cannot answer, and the message
+permits nothing. Each question is told at most once. An agent that works hears nothing before its turn ends, also while its script
+waits for the subagent: the button shows all the same. So the message never comes into a turn that your own words started
+and never ends what they allow there ("push main to origin", see [the workflow](#the-workflow-in-pi-roam)). What you
+send while the agent answers such a message joins that turn, as with a subagent's report: a push in it asks you first.
+
 An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
 For that, and to end the call when its day is over, Pi Roam keeps the session's worker process running while a call
 waits.

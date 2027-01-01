@@ -182,6 +182,10 @@ export type Answer = Static<typeof Answer>;
  */
 export const Refusing = union([obj({ since: EpochMs, number: int({ min: 1 }) }), nul()]);
 
+/** A call that waits, as its session's worker learns of it. */
+export const WaitingQuestion = obj({ request: RequestIdText, task: str(), conversation: str(), ownerOnly: bool(), askedAt: EpochMs });
+export type WaitingQuestion = Static<typeof WaitingQuestion>;
+
 /**
  * Session `session`'s questions on the server, for that session's worker alone. A question is told apart by its request,
  * conversation, call, task, action and card together: with any of them different, the server says nothing about it.
@@ -225,7 +229,7 @@ export const Answers = kitPlugin.remote('answers', {
     /** Whether calls that would ask run without a question in this session now. */
     automatic: method(obj({}), bool()),
     /** The calls of this session written down as waiting. */
-    waiting: method(obj({}), arr(obj({ request: RequestIdText, task: str() }))),
+    waiting: method(obj({}), arr(WaitingQuestion)),
   },
 });
 

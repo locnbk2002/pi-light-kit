@@ -45,6 +45,20 @@ test('routing the message again, or two calls at once, brings no second push', a
   assert.equal(results.filter((text) => /^no: .*(?:does not count any more|A person refused it)/s.test(text)).length, 1, results.join('\n'));
 });
 
+test("a subagent's waiting question does not use up the owner's words, and is told afterwards", async () => {
+  const model = await world.model([callAnswer('bash', { command: 'env A=1 touch by-subagent.txt' }), 'Report.']);
+  const spawn = script(`return await tools.pi__subagents__tools__spawn(${JSON.stringify({ name: 'helper', task: 'Go.', model })})`);
+  // Longer than a question is open before the main agent hears of it.
+  const session = await talk.session([route(TYPED), spawn, callAnswer('bash', { command: 'sleep 8' }), PUSH, 'Pushed.', 'Told.', 'Reported.']);
+  await talk.say(session, TYPED);
+  assert.match(talk.lastPush(await talk.heard(session, 'Pushed.')), PUSHED);
+  await talk.heard(session, 'Told.');
+  const [question] = await talk.asked(session);
+  await talk.decline(question!.request);
+  // Until then its worker looks at the clock, which the next test counts.
+  await talk.heard(session, 'Reported.');
+});
+
 test('a command that fails has used the words', async () => {
   const typed = 'git push nowhere main';
   const push = callAnswer('bash', { command: typed });
