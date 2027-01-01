@@ -119,7 +119,8 @@ test('the Pi Roam map names only verified tools, with arguments they take', () =
   }
   // The parser really saw the calls the map depends on.
   assert.deepEqual(calls.find(([name]) => name.endsWith('__spawn')), ['pi__subagents__tools__spawn', ['name', 'task', 'model', 'tools']]);
-  assert.deepEqual(calls.find(([name]) => name.endsWith('__ask')), ['pi__things__workspace__ask', ['question', 'choices', 'why']]);
+  assert.deepEqual(calls.find(([name]) => name === 'locbt__ask_user__ask'), ['locbt__ask_user__ask', ['questions', 'why']]);
+  assert.deepEqual(calls.find(([name]) => name === 'pi__things__workspace__ask'), ['pi__things__workspace__ask', ['question', 'choices', 'why']]);
   assert.deepEqual(calls.find(([name]) => name.endsWith('__search')), ['locbt__web_search__search', ['question']]);
   // Direct tools named as a list, and in the allowlists for roles.
   const direct = /Call (.*) directly\./.exec(roamMap)[1].match(/\w+(?=`)/g);

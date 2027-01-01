@@ -1,7 +1,7 @@
 {
   "$comment": [
     "Pi Roam tools and their top-level arguments, as a running session of the version below listed them (`api(...)` and ALL_TOOLS in a codemode script).",
-    "tool-map.md may name only these; a test checks it. Those that start with `locbt__` are the kit's own and that of the plugin `locbt.web-search`, whose tests compare it with what a session lists. For a newer Pi Roam, list them again in a session there, then update this file and the map together."
+    "tool-map.md may name only these; a test checks it. Those that start with `locbt__` are the kit's own and those of the plugins `locbt.web-search` and `locbt.ask-user`, whose tests compare it with what a session lists. For a newer Pi Roam, list them again in a session there, then update this file and the map together."
   ],
   "piRoam": "1.12.0",
   "direct": {
@@ -24,7 +24,9 @@
     "pi__sessions__session__config": ["session"],
     "pi__providers__model_provider__models": ["query"],
     "locbt__web_search__search": ["question"],
+    "locbt__ask_user__ask": ["questions", "why", "to"],
+    "locbt__ask_user__answer": ["request"],
     "locbt__kit__routing__route": ["intent", "requestId", "requestQuote", "scope", "keepApprovedTask"]
   },
-  "namespaces": ["pi__subagents__tools", "pi__terminals__tools", "locbt__web_search", "locbt__kit__routing"]
+  "namespaces": ["pi__subagents__tools", "pi__terminals__tools", "locbt__web_search", "locbt__ask_user", "locbt__kit__routing"]
 }
