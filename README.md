@@ -219,6 +219,14 @@ program run (`LD_PRELOAD`, `GIT_SSH_COMMAND`). What never runs is searched for a
 Pi Roam's settings are looked for from the same folders, also behind `env -C`, `make -C` or in a subshell. Where only the
 shell knows the folder or the end of a name, and what is known of it leads to the guards, the command does not run.
 
+A variable counts as its value when the command itself sets it once, to a fixed text, and nothing else in the command could
+change it: `W=~/code/work; cd $W` is judged like `cd ~/code/work`, and `W=/; rm -rf $W` never runs. When it is set twice,
+perhaps (`if`, `&&`, a loop, a function) or in another way (`read`, `eval`, `export`), it stays unknown and the owner is asked.
+
+These do not ask, because nothing is run or given away: the name `pi-roam` as a search word, a package name or an argument
+of `which`; `GH_TOKEN=$(gh auth token) gh …`, where only `gh` gets its own sign-in; `ssh -T git@github.com` and the same for
+GitLab, Bitbucket and Codeberg; and reading in a skills folder.
+
 `pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
 `.venv/bin/pip install x`, `uv pip install --python .venv/bin/python x`. An environment that is switched on proves
 nothing, because it may be anywhere. `uv add` and `uv sync` in the project do not ask. Like `npm`, `uv` may find a project

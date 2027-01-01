@@ -4,6 +4,8 @@
 // It reads bash as far as agents write it. What it does not know for sure, it does not guess: `unclear` then says why,
 // and the rules ask a person.
 
+import { namesSetOnce, onlySets, setsFixed } from './fixed-variables.ts';
+
 /** One word as the program gets it. */
 export type Word = {
   /** Without its quotes. A part only the shell can know (`$x`, `$(…)`) is `COMPUTED`. */
@@ -12,6 +14,8 @@ export type Word = {
   readonly quoted: boolean;
   /** The names of the variables in it whose values only the shell knows. */
   readonly uses?: readonly string[];
+  /** `NAME=$(…)`: the substitution that is all of its value, as its place in `inside`. */
+  readonly printedBy?: number;
 };
 
 /** Stands for a part of a word that is known only when the command runs. */
@@ -54,18 +58,40 @@ const MAX_DEPTH = 20;
 
 class Unclear extends Error {}
 
-/** Reads `text`; `home` is what `~` and `$HOME` stand for. With `unclear`, the steps are what was read until then. */
-export function parseShell(text: string, home: string): Parsed {
+const RUNS_TEXTS = /\b(?:source|eval)\b|(?:^|[\s;&|(){}])\.\s/;
+/** A changed HOME makes `~` something else than the agent's home folder. */
+const MOVES_HOME = /\bHOME=|\b(?:read|unset|export|declare|local|typeset)\b[^\n;|&]*\bHOME\b/;
+
+/**
+ * Reads `text`; `home` is what `~` and `$HOME` stand for. With `unclear`, the steps are what was read until then.
+ * `follows`: a variable that the text sets to a fixed value stands for that value from there on.
+ */
+export function parseShell(text: string, home: string, follows = false): Parsed {
   if (text.length > MAX_LENGTH) return { steps: [], unclear: 'it is too long to check' };
   if (text.includes(COMPUTED)) return { steps: [], unclear: 'it has a character that is none' };
+  const first = read(text, home, NO_NAMES);
+  // Until all of it can be read, nobody knows what of it is only a text.
+  if (first.unclear !== undefined) return MOVES_HOME.test(text) ? read(text, undefined, NO_NAMES) : first;
+  // A shell that reads its commands from elsewhere may run a here-document itself.
+  const code = (RUNS_TEXTS.test(text) ? [] : first.literal).reduceRight((rest, [from, to]) => rest.slice(0, from) + rest.slice(to), text);
+  const known = MOVES_HOME.test(code) ? undefined : home;
+  const names = follows ? namesSetOnce(first.steps, code) : NO_NAMES;
+  return known === home && names.size === 0 ? { steps: first.steps } : read(text, known, names);
+}
+
+const NO_NAMES: ReadonlySet<string> = new Set();
+/** Where a part of the text begins and ends. */
+type Range = readonly [from: number, to: number];
+
+/** `literal`: the here-documents in which the shell replaces nothing. `names`: the variables whose values count. */
+function read(text: string, home: string | undefined, names: ReadonlySet<string>): Parsed & { readonly literal: readonly Range[] } {
   const tokens: Token[] = [];
+  const literal: Range[] = [];
   try {
-    // A changed HOME makes `~` something else than the agent's home folder.
-    const known = /\bHOME=|\b(?:read|unset|export|declare|local|typeset)\b[^\n;|&]*\bHOME\b/.test(text) ? undefined : home;
-    new Reader(text, known, 0).list(tokens, undefined);
-    return { steps: stepsOf(tokens, true) };
+    new Reader(text, home, 0, { names, values: new Map(), literal }).list(tokens, undefined);
+    return { steps: stepsOf(tokens, true), literal };
   } catch (error) {
-    if (error instanceof Unclear) return { steps: stepsOf(tokens, false), unclear: error.message };
+    if (error instanceof Unclear) return { steps: stepsOf(tokens, false), unclear: error.message, literal };
     throw error;
   }
 }
@@ -213,25 +239,39 @@ type Open = {
   inside: Token[][];
   input: string | undefined;
 };
+/** What all readers of one text share. */
+type Shared = {
+  readonly names: ReadonlySet<string>;
+  /** The values of `names`, each from where it is set. */
+  readonly values: Map<string, string>;
+  readonly literal: Range[];
+};
 type Heredoc = { readonly delimiter: string; readonly strip: boolean; readonly expand: boolean; readonly command: Open };
 
 class Reader {
   readonly #text: string;
   readonly #home: string | undefined;
   readonly #depth: number;
+  readonly #shared: Shared;
   #at = 0;
   /** How many round brackets stand open here. */
   #brackets = 0;
   /** The variables of the word that is being read. */
   #uses: string[] = [];
+  /** The word that is being read has a known value of a variable in it: then it is no keyword, whatever it says. */
+  #replaced = false;
   #heredocs: Heredoc[] = [];
+  /** It reads the whole text, where its places are those of the text, and not a part that was taken out. */
+  #inText: boolean;
 
   // A plain field for each: this file runs with its types stripped only.
-  constructor(text: string, home: string | undefined, depth: number) {
+  constructor(text: string, home: string | undefined, depth: number, shared: Shared) {
     if (depth > MAX_DEPTH) throw new Unclear('it is nested too deeply to check');
     this.#text = text;
     this.#home = home;
     this.#depth = depth;
+    this.#shared = shared;
+    this.#inText = depth === 0;
   }
 
   /** Reads commands into `tokens` until `end`, which it takes too, or the end of the text. */
@@ -241,6 +281,8 @@ class Reader {
     const finish = (sign?: string) => {
       if (open.words.length + open.assignments.length + open.redirects.length + open.inside.length > 0) {
         const { input, ...rest } = open;
+        // What a here-document of this line replaces still comes before this, although it is read after it.
+        if (this.#heredocs.length === 0 && onlySets(open)) this.#learn(open.assignments);
         // The text of its here-document may still follow.
         if (this.#heredocs.some(({ command }) => command === open)) waiting.push([open, tokens.length]);
         tokens.push({ kind: 'command', command: { kind: 'command', ...rest, ...(input === undefined ? {} : { input }) } });
@@ -298,6 +340,14 @@ class Reader {
     }
   }
 
+  /** Notes the values that hold from here on. */
+  #learn(assignments: readonly Word[]): void {
+    for (const word of assignments) {
+      const set = setsFixed(word);
+      if (set !== undefined && this.#shared.names.has(set.name)) this.#shared.values.set(set.name, set.value);
+    }
+  }
+
   /** An opening bracket outside a word: a subshell, arithmetic, or the brackets of a function's name. */
   #bracket(open: Open, tokens: Token[]): void {
     if (this.#text.startsWith('((', this.#at)) return this.#arithmetic(open, 2);
@@ -328,17 +378,20 @@ class Reader {
   /** One word of the open command, or a keyword that starts no command. */
   #next(open: Open, tokens: Token[]): void {
     const start = this.#at;
+    const before = open.inside.length;
     const word = this.#word(open);
+    const replaced = this.#replaced;
     const raw = this.#text.slice(start, this.#at);
     // The number of a redirection: `2>&1`.
     if (/^\d+$/.test(raw) && /[<>]/.test(this.#text[this.#at] ?? '')) return;
     if (open.words.length === 0 && /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(raw)) {
       // `list=(a b)`: the values are words, not commands.
       if (this.#text[this.#at] === '(' && raw.endsWith('=')) return this.#array(open);
-      open.assignments.push(word);
+      const isPrinted = open.inside.length === before + 1 && word.uses === undefined && /^\w+=\uFFFF$/.test(word.text) && /^\w+="?(?:\$\((?!\()|`)/.test(raw);
+      open.assignments.push(isPrinted ? { ...word, printedBy: before } : word);
       return;
     }
-    if (open.words.length === 0 && !word.quoted) {
+    if (open.words.length === 0 && !word.quoted && !replaced) {
       const keyword = KEYWORDS.get(word.text);
       if (keyword !== undefined) {
         tokens.push({ kind: 'sign', sign: keyword });
@@ -442,6 +495,7 @@ class Reader {
   #readHeredocs(): void {
     for (const { delimiter, strip, expand, command } of this.#heredocs.splice(0)) {
       const lines: string[] = [];
+      const start = this.#at;
       for (;;) {
         if (this.#at >= this.#text.length) throw new Unclear('a here-document never ends');
         const end = endOfLine(this.#text, this.#at);
@@ -452,7 +506,8 @@ class Reader {
       }
       const body = lines.join('\n');
       command.input = body;
-      if (expand) new Reader(body, this.#home, this.#depth + 1).#expandAll(command);
+      if (expand) new Reader(body, this.#home, this.#depth + 1, this.#shared).#expandAll(command);
+      else if (this.#inText) this.#shared.literal.push([start, this.#at]);
     }
   }
 
@@ -472,6 +527,7 @@ class Reader {
     let quoted = false;
     const start = this.#at;
     this.#uses = [];
+    this.#replaced = false;
     for (;;) {
       const next = this.#text[this.#at];
       if (next === undefined) break;
@@ -572,6 +628,11 @@ class Reader {
 
   #variable(name: string): string {
     if (name === 'HOME' && this.#home !== undefined) return this.#home;
+    const value = this.#shared.values.get(name);
+    if (value !== undefined) {
+      this.#replaced = true;
+      return value;
+    }
     this.#uses.push(name);
     return COMPUTED;
   }
@@ -596,7 +657,7 @@ class Reader {
       }
     }
     const inner = this.#text.slice(start, this.#at - 1);
-    if (inner === 'HOME') return this.#variable(inner);
+    if (inner === 'HOME' || this.#shared.values.has(inner)) return this.#variable(inner);
     this.#uses.push(...(/^[A-Za-z_]\w*/.exec(inner) ?? []));
     return COMPUTED;
   }
@@ -610,7 +671,7 @@ class Reader {
       this.#at = body.lastIndex;
       const tokens: Token[] = [];
       open.inside.push(tokens);
-      new Reader(found[1]!.replace(/\\([`\\$])/g, '$1'), this.#home, this.#depth + 1).list(tokens, undefined);
+      new Reader(found[1]!.replace(/\\([`\\$])/g, '$1'), this.#home, this.#depth + 1, this.#shared).list(tokens, undefined);
     } else if (this.#text.startsWith('$((', this.#at)) this.#arithmetic(open, 3);
     else {
       this.#at += 2;
@@ -621,8 +682,9 @@ class Reader {
 
   /** The commands from here to the closing bracket. */
   #nested(open: Open): void {
-    const rest = new Reader(this.#text, this.#home, this.#depth + 1);
+    const rest = new Reader(this.#text, this.#home, this.#depth + 1, this.#shared);
     rest.#at = this.#at;
+    rest.#inText = this.#inText;
     const tokens: Token[] = [];
     open.inside.push(tokens);
     rest.list(tokens, ')');
