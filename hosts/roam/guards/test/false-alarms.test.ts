@@ -129,6 +129,8 @@ test('a list in braces is taken apart also beside quotes', async () => {
   assert.equal(await answer('W=/tmp/x; rm "$W"/{a,{b,c}}'), 'owner');
   assert.equal(await answer('W=/tmp/x; rm "$W"/{1..3}'), 'owner');
   assert.equal(await answer('W=/tmp/x; rm "$W"/{}'), 'allow');
+  assert.equal(await answer('timeout 10 ssh -T git@github.com'), 'allow');
+  for (const other of ['./timeout 10', '/tmp/timeout 10', 'npx', 'xargs', 'PATH=.']) assert.equal(await answer(`${other} ssh -T git@github.com`), 'owner', other);
 });
 
 test('the exact answer where a question went away', async () => {
@@ -180,7 +182,7 @@ test('a greeting to a known Git server does not ask', async () => {
   await quiet('ssh -T git@github.com', 'ssh -T git@gitlab.com 2>&1 || true', 'timeout 10 ssh -T git@github.com', 'ssh -T -o BatchMode=yes -o ConnectTimeout=5 git@github.com');
   await loud(
     'ssh -T git@github.com ls', 'ssh git@github.com', 'ssh -T git@example.com', 'ssh -T root@github.com', 'ssh -T github.com', 'ssh -T -o ProxyCommand=./x git@github.com', 'ssh -T -oProxyCommand=./x git@github.com', 'ssh -T -F x git@github.com',
-    'cat list | xargs ssh -T git@github.com', 'xargs -n1 ssh -T git@github.com', 'parallel ssh -T git@github.com', 'fd a -x ssh -T git@github.com', 'fd a --exec-batch ssh -T git@github.com', 'find . -exec ssh -T git@github.com {} +', './ssh -T git@github.com', 'npx ssh -T git@github.com', 'pnpm exec ssh -T git@github.com', 'PATH=. ssh -T git@github.com', 'export PATH=.:$PATH; ssh -T git@github.com', 'ssh -T -R 1:localhost:2 git@github.com', 'ssh -T $X git@github.com', 'ssh -T host git@github.com',
+    'cat list | xargs ssh -T git@github.com', 'xargs -n1 ssh -T git@github.com', 'parallel ssh -T git@github.com', 'fd a -x ssh -T git@github.com', 'fd a --exec-batch ssh -T git@github.com', 'find . -exec ssh -T git@github.com {} +', './ssh -T git@github.com', './timeout 10 ssh -T git@github.com', '/tmp/timeout 10 ssh -T git@github.com', 'npx ssh -T git@github.com', 'pnpm exec ssh -T git@github.com', 'PATH=. ssh -T git@github.com', 'export PATH=.:$PATH; ssh -T git@github.com', 'ssh -T -R 1:localhost:2 git@github.com', 'ssh -T $X git@github.com', 'ssh -T host git@github.com',
   );
 });
 

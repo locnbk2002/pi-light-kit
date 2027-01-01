@@ -60,7 +60,8 @@ export function namesSetOnce(steps: readonly Step[], text: string): ReadonlySet<
     }
     if (!isFollowed(words)) return none;
     // Also `time X=1`, where the shell takes what follows for a command of its own. Any word that looks like that counts.
-    const names = words.filter(({ text: word }) => words.some(({ text: one }) => SETTERS.has(one)) || /^[A-Za-z_]\w*(?:\+?=|\[)/.test(word));
+    const isSetter = words.some(({ text: word }) => SETTERS.has(word));
+    const names = words.filter(({ text: word }) => isSetter || /^[A-Za-z_]\w*(?:\+?=|\[)/.test(word));
     if (names.some(({ text: word }) => word.startsWith('IFS'))) return none;
     // Twice: one of them is never the only one.
     for (const { text: word } of names) for (let more = 0; more < 2; more++) sets(word);
