@@ -1,8 +1,0 @@
-{
-  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-  "name": "locbt.models",
-  "version": "0.0.0",
-  "title": "Stand-in for the model lists",
-  "description": "For the kit's own tests: the model lists of the plugin locbt.models, as far as the web search reads them.",
-  "requires": ["pi.harness", "pi.providers"]
-}

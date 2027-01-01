@@ -18,7 +18,7 @@ import { piJsonChange, readPiJson, textAfter } from '../pi-json.ts';
 import { codeToRun } from '../plugin-code.ts';
 import type { PluginList } from '../plugin-list.ts';
 import { type Finding, type Places, realPlace, runningPi, settingsCommand, settingsFile } from '../roam-settings.ts';
-import { ASKS, DEPENDS, HARMLESS, toolRule } from '../tool-rules.ts';
+import { ASKS, DEPENDS, HARMLESS, toolRule, WEB_SEARCH } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
 
 let home: string;
@@ -31,7 +31,8 @@ test('a tool is judged by its exact name, and an unknown one asks', () => {
   assert.equal(toolRule('codemode').kind, 'allow');
   assert.equal(toolRule('bash').kind, 'guard');
   assert.equal(toolRule('pi__control__plugins__install').kind, 'ask');
-  for (const name of ['Bash', 'bash ', 'Codemode', 'powershell', 'mcp__files__read', 'constructor', '__proto__', 'toString', '']) {
+  assert.equal(toolRule(WEB_SEARCH).kind, 'question');
+  for (const name of ['locbt__kit__web_search', 'locbt__web_search__other', 'Bash', 'bash ', 'Codemode', 'powershell', 'mcp__files__read', 'constructor', '__proto__', 'toString', '']) {
     assert.deepEqual(toolRule(name), { kind: 'ask', why: 'it is not on the list of reviewed tools' }, name);
   }
   for (const verb of ['open', 'send', 'read', 'list', 'switch', 'anything_new']) {

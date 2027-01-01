@@ -64,7 +64,7 @@ test('shared texts name no tool or folder that only one host has', () => {
 
 test('the check catches each kind of host-only name and leaves neutral wording alone', () => {
   for (const text of ['ask with `ask_user`', 'subagent({ agent })', 'use `browser`', 'a herdr pane', 'in ~/.pi/agent/skills',
-    'tools.pi__things__workspace__ask', 'tools.locbt__kit__web_search', '~/.config/pi/skills', 'check `TaskList`', 'via `Task(x)`', 'browser open {url}']) {
+    'tools.pi__things__workspace__ask', 'tools.locbt__web_search__search', '~/.config/pi/skills', 'check `TaskList`', 'via `Task(x)`', 'browser open {url}']) {
     assert.notEqual(hostOnlyMentions(text).length, 0, text);
   }
   assert.deepEqual(hostOnlyMentions('Ask the user with the question tool, start a subagent, use the browser tool.\nTask (small): list subagents.'), []);
@@ -120,7 +120,7 @@ test('the Pi Roam map names only verified tools, with arguments they take', () =
   // The parser really saw the calls the map depends on.
   assert.deepEqual(calls.find(([name]) => name.endsWith('__spawn')), ['pi__subagents__tools__spawn', ['name', 'task', 'model', 'tools']]);
   assert.deepEqual(calls.find(([name]) => name.endsWith('__ask')), ['pi__things__workspace__ask', ['question', 'choices', 'why']]);
-  assert.deepEqual(calls.find(([name]) => name.endsWith('__web_search')), ['locbt__kit__web_search', ['question']]);
+  assert.deepEqual(calls.find(([name]) => name.endsWith('__search')), ['locbt__web_search__search', ['question']]);
   // Direct tools named as a list, and in the allowlists for roles.
   const direct = /Call (.*) directly\./.exec(roamMap)[1].match(/\w+(?=`)/g);
   assert.deepEqual(direct.sort(), Object.keys(verified.direct).sort());
@@ -143,7 +143,7 @@ const MODEL_NAME = /\b(?:gpt|opus|sonnet|haiku|fable|mythos|gemini|grok|llama|qw
 
 test('the Pi Roam text names no model: people choose theirs in the model list', () => {
   const rules = listFiles(path.join(ROOT, 'rules')).map((file) => read(`rules/${file}`));
-  const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/kit' });
+  const text = [true, false].map((webSearch) => roamPromptText({ toolMap: roamMap, rules, kitDir: '/kit', webSearch })).join('\n');
   assert.deepEqual(text.match(MODEL_NAME) ?? [], []);
   assert.match(text, /`<model-list>`/);
   // Without a reviewer from the list, an unknown vendor is no other vendor.
@@ -166,13 +166,28 @@ test('the thinking level is left to the effort judge where there is one, else to
 
 test('roamPromptText fills the kit folder, appends the shared rules and refuses what it cannot fill', () => {
   const rules = listFiles(path.join(ROOT, 'rules')).map((file) => read(`rules/${file}`));
-  const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/opt/the $& kit/' });
+  const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/opt/the $& kit/', webSearch: true });
   assert.ok(text.includes('Read /opt/the $& kit/agents/code-reviewer.md'));
   assert.doesNotMatch(text, /\{\{/);
   assert.ok(text.startsWith('# Tool map for Pi Roam'));
   for (const rule of rules) assert.ok(text.includes(rule.trim()));
   for (const kitDir of ['', 'relative/kit', '/a\nb', '/a`b', '/a"b']) {
-    assert.throws(() => roamPromptText({ toolMap: roamMap, rules, kitDir }), /absolute path/, JSON.stringify(kitDir));
+    assert.throws(() => roamPromptText({ toolMap: roamMap, rules, kitDir, webSearch: true }), /absolute path/, JSON.stringify(kitDir));
   }
-  assert.throws(() => roamPromptText({ toolMap: 'see {{other}}', rules: [], kitDir: '/kit' }), /unknown slot: \{\{other\}\}/);
+  assert.throws(() => roamPromptText({ toolMap: 'see {{other}}', rules: [], kitDir: '/kit', webSearch: true }), /unknown slot: \{\{other\}\}/);
+});
+
+test('the Pi Roam text names the web search only for an agent that has it, and is the same otherwise', () => {
+  const [on, off] = [true, false].map((webSearch) => roamPromptText({ toolMap: roamMap, rules: [], kitDir: '/kit', webSearch }));
+  assert.match(on, /`return await tools\.locbt__web_search__search\(\{ question \}\)`/);
+  assert.match(on, /Add `"locbt__web_search"` for work that needs a web search/);
+  assert.doesNotMatch(on, /You have no tool for "WebSearch"/);
+  assert.doesNotMatch(off, /web_search|There is a tool for searching/);
+  assert.match(off, /\n## Searching the web\nYou have no tool for "WebSearch" or "search the web": .* say what you could not look up\.\n\n## Starting a subagent\n/);
+  // Only the lines about the search differ.
+  const lines = (text) => text.split('\n');
+  const without = new Set(lines(off));
+  const gone = lines(on).filter((line) => !without.has(line));
+  assert.ok(gone.length > 0 && gone.every((line) => /search|answers|sources|OpenAI|curl|content from the web/i.test(line)), gone.join('\n'));
+  assert.throws(() => roamPromptText({ toolMap: '{{webSearch}}a', rules: [], kitDir: '/kit', webSearch: true }), /unknown slot/);
 });

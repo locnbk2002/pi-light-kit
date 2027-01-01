@@ -169,7 +169,7 @@ export const COMMAND_RULES: readonly CommandRule[] = [
  * or a script around them, like every rule here that reads a command's text.
  */
 export const KIT_SCRIPTS: Readonly<Record<string, { readonly why: string; readonly risk?: Risk }>> = {
-  'web-search.mjs': { why: "starts the kit's web search with Codex, which is for people: agents use the tool locbt__kit__web_search" },
+  'web-search.mjs': { why: "starts the kit's web search with Codex, which is for people: agents use the web search of the plugin locbt.web-search, if they have it" },
   'vet-codex.mjs': { why: 'runs a Codex version that nobody has checked yet', risk: 'unknown' },
 };
 /** Programs that run a script they are given. */

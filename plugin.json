@@ -3,7 +3,7 @@
   "name": "locbt.kit",
   "version": "0.15.0",
   "title": "pi-light-kit",
-  "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them a web search and the kit's workflow.",
+  "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them the kit's workflow.",
   "icon": "lock",
   "requires": ["pi.harness", "pi.environments"]
 }

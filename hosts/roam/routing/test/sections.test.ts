@@ -12,8 +12,7 @@ before(async () => ({ world, talk } = await talkingWorld('off')));
 after(() => world?.close());
 
 test('the texts have no slot left and name no model and no tool of another host', () => {
-  const { tools, workflow } = kitTexts(KIT);
-  for (const text of [tools, workflow]) {
+  for (const text of Object.values(kitTexts(KIT))) {
     assert.doesNotMatch(text, /\{\{|undefined/);
     assert.doesNotMatch(text, /\b(?:gpt|opus|sonnet|haiku|sol|gemini|grok)\b|\bclaude\b(?! code)|\bask_user\b|\broute_task\b|\bherdr\b|\bsubagent_resume\b/i);
   }

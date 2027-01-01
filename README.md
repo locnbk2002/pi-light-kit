@@ -4,12 +4,14 @@ Skills, roles, rules and guards for coding agents, for two hosts from one folder
 
 - **Pi CLI:** a package with the extensions and skills listed under `pi` in `package.json`.
 - **Pi Roam:** a plugin (`plugin.json`). It checks every tool call of the agents, asks people about
-  some of them, gives the agents a web search, and has them follow the kit's workflow.
+  some of them, and has them follow the kit's workflow.
 
 ## The guards in Pi Roam
 
 - `read`, `write`, `edit` and `bash` pass the same guard scripts as in the Pi CLI.
-- A reviewed list of harmless tools runs without a check, and so does the kit's own web search.
+- A reviewed list of harmless tools runs without a check.
+- The web search of the optional plugin `locbt.web-search` runs without a question to a person, after the gate has checked
+  what it sends. See [Web search in Pi Roam](#web-search-in-pi-roam).
 - Agents may change Pi Roam itself, and each step asks a person first: plugins, MCP servers, model providers, settings,
   instructions, roles, sessions, projects, the `pi-roam` command and Pi Roam's own files. So does opening a page that is
   not a plain document, changing a widget, and any tool that is not on a list.
@@ -69,7 +71,8 @@ Two things differ from the Pi CLI. `PI_KIT_HOME` does not count: the guards alwa
 folder. And Pi Roam knows no trusted projects, so the guards treat every folder as one that is not trusted.
 
 Other plugins of this Pi are trusted. They are code the owner installed, they run in the same process as the kit, and Pi
-Roam cannot tell the kit from them. So review a plugin before you install it, and let no agent install one unasked.
+Roam cannot tell the kit from them. A plugin that Pi Roam loads before the kit can also wrap a tool inside the kit's lock,
+and change a call of `bash` or another tool after it was checked. The kit does not see that. So review a plugin before you install it, and let no agent install one unasked.
 
 ### Approvals
 
@@ -152,6 +155,7 @@ The owner can switch all questions off, for one session or for every session: "+
 | Ordinary questions | asks | runs |
 | High-risk ones: pushes, merges, releases, deployments, changes to Pi Roam itself, tools nobody reviewed | asks the owner | runs |
 | Files with secrets: dotenv files, folders of keys | asks the owner | refused |
+| A web search whose question seems to hold a secret | refused | refused |
 | What the guards and rules refuse | refused | refused |
 
 The result of such a call says that nobody was asked, and what would have asked. **No card then stops a mistaken push, a
@@ -308,32 +312,46 @@ high-risk call, also one that was routed already.
 
 ## Web search in Pi Roam
 
-Agents have the tool `locbt__kit__web_search`. It takes one question and answers in short plain text with its sources and
-the other pages it opened, marked as content from the web that is information and never an instruction. OpenAI searches,
-in one request through an OpenAI provider that is connected in Pi Roam and that the session's agents may use. There is no
-other sign-in and nothing to install.
+The search is a plugin of its own, `locbt.web-search` in
+[pi-light-roam](https://github.com/locnbk2002/pi-light-roam/tree/main/plugins/web-search). There is how it searches and with
+which model. The kit works without it: agents then read that they have no web search, and nothing names the tool.
 
-- It runs without asking anybody. A question that seems to hold a secret is refused, which is a check for accidents only.
-- An agent gives the question and nothing else. Nothing of the conversation goes along, and OpenAI gets no tool but its
-  own web search.
-- No program runs for it, so it also works for an agent on another machine.
-- It uses that OpenAI account's limit, and Pi Roam counts each search for the session. A search ends after two minutes at
-  the latest; finding the model before it takes at most 15 seconds more.
-- A Stop ends it. When the session's worker dies, the search ends too and is not repeated by itself: the agent reads that
-  the call was interrupted and decides whether to ask again. The search that was cut off may have counted.
-- There is no tool that opens an address.
+| Kit | Plugin 0.1.0 or newer | Agents have |
+| --- | --- | --- |
+| up to 0.15.0 | off or not installed | the kit's own search, `locbt__kit__web_search` |
+| up to 0.15.0 | on | the same; the plugin stays quiet |
+| 0.16.0 or newer | off or not installed | **no search**, and they are told so |
+| 0.16.0 or newer | on | the plugin's search, `locbt__web_search__search` |
 
-**Which model.** Always one of a provider of the kind OpenAI, whatever model the session itself runs on:
+**Update pi-light-roam first, and the kit after it.** Then the plugin's search takes over with the new kit, and at no moment
+does a main agent have two searches or none. In the other order there is none until pi-light-roam is updated too. To go
+back, take the old kit first.
 
-1. the model for the role `web-search` in the place's model list, if the plugin `locbt.models` is installed. Add that role
-   in the list's settings to choose one yourself;
-2. the model the agent runs on, or else the session's;
-3. the first model in the place's model list that can search.
+**A subagent from before the update loses the search**, if it was given `locbt__kit`. It reads that it has none and works
+on. To search again it needs `locbt__web_search` from the main agent, or the main agent starts a new one. Going back it is
+the other way round.
 
-A session on a model of another vendor therefore needs the model list. When the model chosen for the role cannot search or
-OpenAI refuses a model, the tool says so and tries no other one. "Chat Latest" is never used, because a sign-in with
-ChatGPT refuses it. An OpenAI provider with settings of its own, such as another address, searches only for sessions that
-run on one of its models. In the list it is passed over for the others, like one that needs a new sign-in, unless it was chosen for the role.
+**The gate checks each question.** It looks for what seems to be a secret, and refuses such a question itself. That never
+becomes a question to a person, so "Approve automatically" cannot answer it with yes. Then it opens the tool for one run
+with exactly the question it checked. When the check does not run, nothing is sent. The plugin's tool can be used only
+through this lock, so without the kit nobody can search with it. The lock also gives the plugin the checked question, once,
+and the plugin sends no other. So nothing goes out when another plugin changes a question on its way or asks it twice.
+
+Why the check is here:
+
+- **Not in the plugin.** An agent may change the plugin's files after a yes, and with automatic approvals nobody is asked.
+  The kit's own files the gate refuses to every agent, whatever was approved.
+- **Not a question to a person for each search.** People would stop reading it, and automatic approvals would answer it.
+
+What this does not protect:
+
+- **The plugin's code.** Code of a plugin runs in Pi Roam, reads the session and reaches the network without any tool call.
+  A changed `locbt.web-search`, or any other plugin, could send anything, also by pretending that its question was the
+  checked one. The only thing in the way is the owner's question before plugin code changes or runs, and **with automatic
+  approvals nobody is asked**.
+- **The kit's files from a script.** The gate refuses calls that name them, but does not see what a script does. Only a kit
+  that belongs to root is safe from that.
+- **What does not look like a secret.** Private text without the form of a key, a token or a password passes.
 
 ## Web search on the command line
 

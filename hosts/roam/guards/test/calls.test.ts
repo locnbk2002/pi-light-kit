@@ -12,7 +12,7 @@ import { gateExtension, type GateOptions, type OpenCall } from '../gate.ts';
 import { LIMITS, type StartProcess } from '../guard-process.ts';
 import type { PluginList } from '../plugin-list.ts';
 import { missingParts, PROBE, probeAnswer, type Registered } from '../self-check.ts';
-import { ASKS, FENCED_TOOLS, RUNS_AGAIN } from '../tool-rules.ts';
+import { ASKS, FENCED_TOOLS, RUNS_AGAIN, WEB_SEARCH } from '../tool-rules.ts';
 import { KIT, newFolder } from './world.ts';
 
 let folder: string;
@@ -70,6 +70,7 @@ function gate(changes: Omit<Partial<GateOptions>, 'approvals'> & { readonly appr
     serverStart: async () => 1,
     refusal: async () => undefined,
     approvals: { decide: approvals, covered, wasAsked: async () => false, unasked: async () => undefined, ended: async () => {} },
+    checkQuestion: () => null,
     logEarlier: async () => {},
     calls,
     ...rest,
@@ -327,10 +328,24 @@ test('on another machine nothing runs, not even a guard', async () => {
 
 test('the web search works for an agent on another machine too: nothing of it runs there', async () => {
   const { run, started } = gate();
-  const { answer, ran } = await run('locbt__kit__web_search', { question: 'q' }, { conversation: 'child' });
+  const { answer, ran } = await run(WEB_SEARCH, { question: 'q' }, { conversation: 'child' });
   assert.equal(answer, undefined);
   assert.ok(ran);
   assert.equal(started(), 0);
+});
+
+test('a web search runs once, with the question that was checked and nothing else', async () => {
+  const seen: unknown[] = [];
+  const { run, again, asked, calls } = gate({ checkQuestion: (question) => { seen.push(question); return question === 'bad' ? { message: 'No.' } : null; } });
+  assert.deepEqual((await run(WEB_SEARCH, { question: 'q' })).ran, { question: 'q' });
+  assert.deepEqual(await run(WEB_SEARCH, { question: 'bad' }).then(({ answer, ran }) => [answer, ran]), [{ block: `${WEB_SEARCH} did not run. No.` }, undefined]);
+  const changed = await run(WEB_SEARCH, { question: 'q' }, { later: (call) => Object.assign(call.arguments, { question: 'bad' }) });
+  assert.match(changed.error!, /another plugin changed the call after it was checked/);
+  assert.equal(changed.ran, undefined);
+  // After a crash, without the hook.
+  assert.match((await again(WEB_SEARCH, { question: 'q' })).error!, /this call was not checked/);
+  assert.deepEqual(seen, ['q', 'bad', 'q']);
+  assert.deepEqual([asked.length, calls.size], [0, 0]);
 });
 
 test('a subagent goes to another machine for nobody, whatever names it, and one that is there already runs nothing', async () => {
@@ -394,7 +409,7 @@ test('every locked tool looks once more whether calls are switched off and where
       },
       harness: () => ({ env: async () => env, location: async () => ({ machine: HERE, folder: later && change === 'moved' ? '/elsewhere' : folder }) as unknown as Location }),
     });
-    const args = tool === 'bash' ? { command: 'true' } : ['read', 'write', 'edit'].includes(tool) ? { path: 'a', content: '', edits: [] } : { name: 'x', folder: join(folder, 'new') };
+    const args = tool === WEB_SEARCH ? { question: 'q' } : tool === 'bash' ? { command: 'true' } : ['read', 'write', 'edit'].includes(tool) ? { path: 'a', content: '', edits: [] } : { name: 'x', folder: join(folder, 'new') };
     return once(tool, args, { later: () => { later = true; } });
   };
   for (const tool of FENCED_TOOLS) {
