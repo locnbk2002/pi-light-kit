@@ -381,6 +381,13 @@ function onlyNames({ program, words }: Run, executes: boolean): boolean {
   return NAMING.has(program) || (!executes && FINDERS.has(program)) || (program === 'git' && command === 'clone');
 }
 
+/** Whether `run` may hand the variable `name` on to every program after it. */
+function hands({ program, words }: Run, name: string): boolean {
+  const args = words.slice(1);
+  if (program === 'set') return args.some((word) => /^-[A-Za-z]*a/.test(word) || word === 'allexport' || word.includes(COMPUTED));
+  return /^(?:export|declare|typeset|readonly|local)$/.test(program) && args.some((word) => word === name || word.startsWith(`${name}=`) || word.includes(COMPUTED));
+}
+
 /** Whether a program is started by a path of its own, such as a script. */
 const isByPath = (words: readonly string[]) => /\//.test(words[0]?.replace(/^(?:\/usr)?\/bin\//, '') ?? '');
 
@@ -447,7 +454,7 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
   const isSeenLater = ({ program, variables }: Run) => program === '' && !executes && variables.every((variable) => {
     const [name] = /^\w*/.exec(variable)!;
     // Some change what programs do by their name alone, and every program gets those that were there before.
-    return !open.has(name) && textFinding(name) === undefined && process.env[name] === undefined;
+    return !open.has(name) && textFinding(name) === undefined && process.env[name] === undefined && !runs.some((run) => hands(run, name));
   });
   /** Whether a word names a file `pi.json`, wherever it is: into which folder it goes another word says. */
   let copies = false;

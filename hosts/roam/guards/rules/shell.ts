@@ -16,6 +16,8 @@ export type Word = {
   readonly uses?: readonly string[];
   /** `NAME=$(…)`: the substitution that is all of its value, as its place in `inside` and as it is written. */
   readonly printedBy?: { readonly index: number; readonly text: string };
+  /** `$'…'` is in it: which signs that knows depends on the version of the shell. */
+  readonly decoded?: true;
 };
 
 /** Stands for a part of a word that is known only when the command runs. */
@@ -345,7 +347,7 @@ class Reader {
   #learn(assignments: readonly Word[]): void {
     for (const word of assignments) {
       const set = setsFixed(word);
-      if (set !== undefined && this.#shared.names.has(set.name)) this.#shared.values.set(set.name, set.value);
+      if (set !== undefined && word.decoded !== true && this.#shared.names.has(set.name)) this.#shared.values.set(set.name, set.value);
     }
   }
 
@@ -390,7 +392,7 @@ class Reader {
       // `list=(a b)`: the values are words, not commands.
       if (this.#text[this.#at] === '(' && raw.endsWith('=')) return this.#array(open);
       const [, printed] = /^\w+=(?:\$\(([^()]*)\)|"\$\(([^()]*)\)")$/.exec(raw)?.filter((part) => part !== undefined) ?? [];
-      open.assignments.push(printed === undefined || open.inside.length !== before + 1 ? word : { ...word, printedBy: { index: before, text: printed } });
+      open.assignments.push(printed === undefined || open.inside.length !== before + 1 ? { ...word, ...(raw.includes("$'") ? { decoded: true } : {}) } : { ...word, printedBy: { index: before, text: printed } });
       return;
     }
     if (open.words.length === 0 && !word.quoted && !replaced) {
@@ -494,7 +496,9 @@ class Reader {
     const target = this.#word(open);
     if (operator === '<<' || operator === '<<-') {
       const raw = this.#text.slice(start, this.#at);
-      this.#heredocs.push({ delimiter: raw.replace(/["'\\]/g, ''), strip: operator === '<<-', expand: !target.quoted, command: open });
+      // Nothing is filled in there, but its quotes go as they do in every word.
+      if (/[$`]/.test(raw)) throw new Unclear('a here-document ends with a sign that can be read in two ways');
+      this.#heredocs.push({ delimiter: target.quoted ? target.text : raw, strip: operator === '<<-', expand: !target.quoted, command: open });
       open.input = '';
     } else if (operator === '<<<') open.input = target.text;
     else if (!(/&$/.test(operator) && /^(?:\d+|-|\d+-)$/.test(target.text))) open.redirects.push({ operator, target });

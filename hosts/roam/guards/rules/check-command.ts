@@ -249,6 +249,9 @@ class Check {
   /** Whether what is looked at runs behind another program, which may do more than start it: `npx` fetches one. */
   #behindOther = false;
 
+  /** What is looked at runs behind a program that may add words to it, such as `xargs`. */
+  #mayGetMore = false;
+
   /** Notes a program with its words. `works`: where its options make it work, if it is not `from`. */
   #run(words: readonly Word[], { assignments, input = '' }: Input, from: Places, { works = from, targets = [] }: { readonly works?: Places; readonly targets?: readonly Word[] } = {}): void {
     const texts = (all: readonly Word[]) => all.map(({ text }) => text);
@@ -356,7 +359,10 @@ class Check {
     // With other variables, another PATH or a function, `gh` may be something else.
     if (words[0]?.text !== 'gh' || this.#functions.has('gh') || this.#given.has('PATH')) return false;
     // An alias or an extension of `gh` is another program, and some commands start one. No alias can take the name of a command.
-    if (!GH_ITSELF.has(words[1]?.text ?? '') || words.some(({ text }) => /^(?:checkout|clone|develop)$/.test(text))) return false;
+    const [first = '', second = ''] = words.slice(1).map(({ text }) => text);
+    if (!GH_ITSELF.has(first) && !GH_ITSELF.has(`${first} ${second}`)) return false;
+    // A browser, also as a word that only the shell knows.
+    if (words.some(({ text, quoted }) => /^(?:--w|-[A-Za-z]*w)/.test(text) || (text.startsWith(COMPUTED) && !quoted))) return false;
     if (!assignments.every(({ text }) => /^(?:GH_TOKEN|GITHUB_TOKEN)=/.test(text))) return false;
     const printed = assignments.find(({ printedBy }) => printedBy?.index === index)?.printedBy;
     // As it is written: any other redirection could show it.
@@ -433,7 +439,12 @@ class Check {
     const both = union(from, works);
     if (works !== from) this.#run(words, input, from, { works });
     const wrapper = own(WRAPPERS, name);
-    if (wrapper !== undefined) this.#wrapped(name, words, wrapper, input, works, depth);
+    if (wrapper !== undefined) {
+      const before = this.#mayGetMore;
+      this.#mayGetMore = true;
+      this.#wrapped(name, words, wrapper, input, works, depth);
+      this.#mayGetMore = before;
+    }
     if (name === 'find' || name === 'fd') this.#searchRuns(name, words, input, from, depth);
     if (name === 'git') this.#gitRuns(words, input, both, depth + 1);
 
@@ -445,7 +456,7 @@ class Check {
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
-    if (name === 'ssh' && !onlyGreets(words)) this.#ask('runs something on another machine (ssh)', 'unknown');
+    if (name === 'ssh' && (this.#mayGetMore || !onlyGreets(words))) this.#ask('runs something on another machine (ssh)', 'unknown');
     if (name === 'rsync' && words.slice(1).some(({ text }) => text.includes(':'))) this.#ask('copies files to or from another machine (rsync)');
     this.#files(name, words, both);
     if (name === 'cd' || name === 'pushd' || name === 'popd') return this.#cd(name, words, from);
@@ -857,10 +868,10 @@ function inFull(text: string, from: Places): readonly string[] {
  * `ssh -T git@github.com`: the host of a Git server says who signed in, and runs nothing. What the person's own settings
  * of `ssh` add to that is theirs, as for every `git fetch`.
  */
-function onlyGreets([, ...args]: readonly Word[]): boolean {
+function onlyGreets([program, ...args]: readonly Word[]): boolean {
   const host = args.at(-1)?.text ?? '';
   const options = args.slice(0, -1).map(({ text }) => text);
-  return GIT_HOSTS.has(host) && options.includes('-T') && /^(?:-T|-q|-v+|-o ?(?:BatchMode=(?:yes|no)|ConnectTimeout=\d+)| )*$/.test(options.join(' '));
+  return program?.text === 'ssh' && GIT_HOSTS.has(host) && options.includes('-T') && /^(?:-T|-q|-v+|-o ?(?:BatchMode=(?:yes|no)|ConnectTimeout=\d+)| )*$/.test(options.join(' '));
 }
 
 /** What the last of `assignments` gives the variable `name`. */
