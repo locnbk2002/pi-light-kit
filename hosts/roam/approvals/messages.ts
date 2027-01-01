@@ -16,6 +16,8 @@ export const messages = kitPlugin.messages({
     offersCommand: '“Allow in this session” covers exactly this command, also from subagents.',
     offersChanges: (folder: string) => `“Allow in this session” covers changing any file in ${folder} and below, also by subagents.`,
     offersReads: (folder: string) => `“Allow in this session” covers reading any file in ${folder} and below, also by subagents.`,
+    // For a command nobody can read for sure.
+    unclearEachTime: 'It may do something else each time it runs, and nobody can check that before.',
     offerEnds: 'It ends when somebody takes it back or archives anything in this Pi.',
     more: 'More',
     moreCommand: 'The options, the folder and the machine have to be the same too.',
@@ -44,6 +46,12 @@ export const messages = kitPlugin.messages({
     unfixed: 'No fixed version: nobody can look at this code before it runs.',
     ownerOnly: (risks: string) => `Only the owner may answer: ${risks}.`,
     onceOnly: 'Allows exactly this call, once.',
+    // Why there is no "Allow in this session".
+    onceRisk: 'There is no “Allow in this session”, because such a call is asked about every time.',
+    onceTool: 'There is no “Allow in this session”: that is only for commands and files.',
+    onceFile: 'There is no “Allow in this session”, because this folder may not be allowed as a whole: it belongs to the system or to Pi, or it holds secrets or settings of the guards.',
+    onceUnclear: 'There is no “Allow in this session”: nobody can tell what the command does, and it names something that is asked about every time, such as a push or a sign-in, or more than this card can show.',
+    oncePlaces: 'There is no “Allow in this session”, because the command writes to more places, or for more reasons, than this card can show.',
     long: (lines: number, characters: number) => `Long text: ${lines.toLocaleString('en')} lines, ${characters.toLocaleString('en')} characters.`,
     escaped: 'Characters that a page does not show are written as \\u{…}. Where the call has such text itself, its backslash is doubled.',
     openFirst: 'Open the whole text before you allow it.',

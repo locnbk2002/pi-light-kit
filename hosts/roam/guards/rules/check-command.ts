@@ -212,7 +212,7 @@ class Check {
     const after = this.#steps(steps, from, depth);
     if (unclear !== undefined) {
       const reason = `cannot be read for sure, because ${unclear}`;
-      this.#ask(reason, 'unknown');
+      this.#ask(reason, 'unclear');
       for (const risk of risksIn(text)) this.#ask(reason, risk);
       this.#search(text, from);
     }
@@ -220,7 +220,7 @@ class Check {
   }
 
   #tooDeep(text: string, from: Places): void {
-    this.#ask('is nested too deeply to check', 'unknown');
+    this.#ask('is nested too deeply to check', 'unclear');
     this.#search(text, from);
   }
 
@@ -310,7 +310,7 @@ class Check {
           // Without a new folder another round finds nothing new. Too many of them are the owner's already.
           if (more.size === all.size || more.size > MAX_FOLDERS) return same(more);
           if (this.#commands > MAX_COMMANDS) {
-            this.#ask('changes its folder too often to check', 'unknown');
+            this.#ask('changes its folder too often to check', 'unclear');
             return same(union(more, new Set([MORE])));
           }
           all = more;
@@ -331,7 +331,7 @@ class Check {
   /** `places`, or some of them and `MORE` where they are too many. */
   #few(places: Places): Places {
     if (places.size <= MAX_FOLDERS) return places;
-    this.#ask('may run in more folders than can be checked', 'unknown');
+    this.#ask('may run in more folders than can be checked', 'unclear');
     return new Set([MORE, ...['/', this.#home].filter((folder) => places.has(folder)), ...places].slice(0, MAX_FOLDERS + 3));
   }
 
@@ -377,9 +377,9 @@ class Check {
       this.#given.set(name, [...(this.#given.get(name) ?? []), value]);
       const runs = RUNS_ANOTHER.test(name) ? !RUNS_NOTHING.test(value)
         : name === 'NODE_OPTIONS' && (value.includes(COMPUTED) || /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(value));
-      if (runs) this.#ask(`sets ${name}, which can run another program`, 'unknown');
+      if (runs) this.#ask(`sets ${name}, which can run another program`, 'unclear');
       if (name === 'HOME') this.#homeMoved = true;
-      if (name === 'CDPATH' && value !== '') this.#ask('sets CDPATH, which changes where `cd` goes', 'unknown');
+      if (name === 'CDPATH' && value !== '') this.#ask('sets CDPATH, which changes where `cd` goes', 'unclear');
       if (INSTALLS_ELSEWHERE.test(name)) this.#ask(`sets ${name}, which can install for the whole machine`, 'machine');
     }
   }
@@ -395,7 +395,7 @@ class Check {
     }
     this.#run(words, input, from);
     if (isComputed(program)) {
-      this.#ask('runs a program that is known only when it runs', 'unknown');
+      this.#ask('runs a program that is known only when it runs', 'unclear');
       return stays;
     }
     const name = nameOf(program);
@@ -404,13 +404,13 @@ class Check {
     if (SHELLS.has(name)) this.#shell(name, words, input, from, depth);
     if (name === 'eval') {
       const text = words.slice(1).map((word) => word.text).join(' ');
-      if (text.includes(COMPUTED)) this.#ask('runs a text that is known only when it runs', 'unknown');
+      if (text.includes(COMPUTED)) this.#ask('runs a text that is known only when it runs', 'unclear');
       else this.#asText('runs a text as a command', text);
       return this.text(text.replaceAll(COMPUTED, '$x'), from, depth + 1);
     }
     if (name === 'trap' && words.length > 2 && !words[1]!.text.startsWith('-')) this.text(words[1]!.text.replaceAll(COMPUTED, '$x'), from, depth + 1);
-    if ((name === 'source' || name === '.') && isComputed(words[1])) this.#ask('runs a script that is known only when it runs', 'unknown');
-    if (name === 'set' && words.some(({ text }) => /^[-+][A-Za-z]*P/.test(text) || text === 'physical')) this.#ask('changes how `cd` follows links', 'unknown');
+    if ((name === 'source' || name === '.') && isComputed(words[1])) this.#ask('runs a script that is known only when it runs', 'unclear');
+    if (name === 'set' && words.some(({ text }) => /^[-+][A-Za-z]*P/.test(text) || text === 'physical')) this.#ask('changes how `cd` follows links', 'unclear');
     if (/^(?:export|declare|typeset|readonly|local)$/.test(name)) this.#variables(words.slice(1));
 
     const modifier = own(MODIFIERS, name) ?? (RUNNERS.some(([first, second]) => first === name && words[1]?.text === second) ? { valued: ['-p', '--package'] } : undefined);
@@ -419,11 +419,11 @@ class Check {
       if (name === 'command' && /^-[vV]+$/.test(words[1]?.text ?? '')) return stays;
       const inner = behind(words, modifier, RUNNERS.some(([first]) => first === name) ? 2 : 1);
       if (inner === undefined) {
-        this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
+        this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unclear');
         return stays;
       }
       if (name === 'time' && words.slice(1, words.length - inner.length).some(({ text }) => /^-(?:[A-Za-z]*o|-o)/.test(text))) {
-        this.#ask('writes the measured time to a file', 'unknown');
+        this.#ask('writes the measured time to a file', 'unclear');
       }
       if (inner.length > 0) {
         const wasBehind = this.#behindOther;
@@ -509,7 +509,7 @@ class Check {
       }
       const value = text === option ? (words[++index]?.text ?? '') : text.slice(option.length).replace(/^=/, '');
       if (value.includes(COMPUTED)) {
-        this.#ask(`makes ${name} work in a folder that is known only when it runs`, 'unknown');
+        this.#ask(`makes ${name} work in a folder that is known only when it runs`, 'unclear');
         at = NOWHERE;
       } else at = this.#moved(at, value, true);
     }
@@ -521,7 +521,7 @@ class Check {
     const flags = args.findIndex(({ text }) => /^-[A-Za-z]*c[A-Za-z]*$/.test(text));
     if (flags >= 0) {
       const text = args.slice(flags + 1).find((word) => !word.text.startsWith('-'));
-      if (text === undefined || isComputed(text)) this.#ask(`gives ${name} a text that is known only when it runs`, 'unknown');
+      if (text === undefined || isComputed(text)) this.#ask(`gives ${name} a text that is known only when it runs`, 'unclear');
       else this.#asText(`runs a text as a command (${name} -c)`, text.text);
       if (text !== undefined) this.text(text.text.replaceAll(COMPUTED, '$x'), from, depth + 1);
       return;
@@ -531,21 +531,21 @@ class Check {
     const script = args.find(({ text }) => !/^[-+]/.test(text));
     if (script === undefined || args.some(({ text }) => text === '-s' || text === '-')) {
       if (args.some(({ text }) => text === '--version' || text === '--help')) return;
-      this.#ask(input === undefined ? `runs what ${name} reads from elsewhere` : `gives ${name} a text to run`, input === undefined ? 'unknown' : undefined);
+      this.#ask(input === undefined ? `runs what ${name} reads from elsewhere` : `gives ${name} a text to run`, input === undefined ? 'unclear' : undefined);
       if (input !== undefined) this.text(input.replaceAll(COMPUTED, '$x'), from, depth + 1);
       return;
     }
-    if (isComputed(script)) this.#ask(`runs a script with ${name} that is known only when it runs`, 'unknown');
+    if (isComputed(script)) this.#ask(`runs a script with ${name} that is known only when it runs`, 'unclear');
     else if (args[0]!.text.startsWith('-')) this.#ask(`runs ${name} with options`);
   }
 
   #wrapped(name: string, words: readonly Word[], wrapper: { valued: readonly string[]; skip?: number }, input: Input, from: Places, depth: number): void {
     if (name === 'env' && words.some(({ text }) => /^(?:-S|--split-string)/.test(text))) {
-      this.#ask('gives env a text to run', 'unknown');
+      this.#ask('gives env a text to run', 'unclear');
       return this.#search(words.map(({ text }) => text).join(' '), from);
     }
     let inner = behind(words, wrapper);
-    if (inner === undefined) return this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unknown');
+    if (inner === undefined) return this.#ask(`runs something through ${name} that nobody can know beforehand`, 'unclear');
     if (name === 'env' || name === 'sudo') {
       const start = inner.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
       this.#variables(start < 0 ? inner : inner.slice(0, start));
@@ -565,7 +565,7 @@ class Check {
       // Without a command of its own, each line it reads is one.
       if (inner.length > 0) this.text([...inner.map(({ text }) => text), ...names].join(' ').replaceAll(COMPUTED, '$x'), from, depth + 1);
       else if (input.fed !== undefined) this.text(input.fed, from, depth + 1);
-      else this.#ask(`runs commands that are known only when it runs (${name})`, 'unknown');
+      else this.#ask(`runs commands that are known only when it runs (${name})`, 'unclear');
       return;
     }
     if (inner.length === 0) return;
@@ -607,7 +607,7 @@ class Check {
       if (!isReader(inner)) this.#ask(`runs another command through ${name}`);
       // These run it in the folder of each file they find.
       const elsewhere = name === 'find' && words[index]!.text.endsWith('dir');
-      if (elsewhere) this.#ask(`works in folders that are known only when it runs (find ${words[index]!.text})`, 'unknown');
+      if (elsewhere) this.#ask(`works in folders that are known only when it runs (find ${words[index]!.text})`, 'unclear');
       this.#words(inner, input, elsewhere ? NOWHERE : from, depth + 1);
       index += inner.length;
     }
@@ -620,6 +620,7 @@ class Check {
       const after = follow(words, 1, path, own(VALUED, name) ?? []);
       if (after === undefined) continue;
       if (after === 'doubt') {
+        // It may be a push or a merge: no doubt that one yes could answer for a whole session.
         const doubt: Finding = { verdict: 'ask', reason: `runs ${name} with a part that is known only when it runs`, risk: 'unknown' };
         this.#doubts.push(doubt);
         this.findings.push(doubt);
@@ -649,7 +650,7 @@ class Check {
     const set = texts.flatMap((text, index) => (text === '-c' ? [texts[index + 1] ?? ''] : []));
     if (texts[1] === 'config' && texts.length > 3) set.push(...texts.slice(2).filter((text) => !text.startsWith('-')).slice(0, 1));
     const options = /^(?:ext::|--(?:exec-path=|upload-pack|receive-pack|config-env))/;
-    if (set.some(names) || texts.some((text) => options.test(text))) this.#ask('tells git to run another program', 'unknown');
+    if (set.some(names) || texts.some((text) => options.test(text))) this.#ask('tells git to run another program', 'unclear');
 
     const after = (...path: readonly string[]) => {
       const at = follow(words, 1, path, VALUED.git!);
@@ -676,7 +677,7 @@ class Check {
       else if (physical || (isReal && !folder.endsWith('/./.') && /^\.\.?(?:\/+\.\.?)*\/*$/.test(to))) all.add(`${next}/.`);
       else if (!isReal) all.add(posix.join(folder, to));
       else if (!to.split('/').includes('..')) all.add(`${next}/./.`);
-      else this.#ask('changes to a folder that depends on where links lead', 'unknown');
+      else this.#ask('changes to a folder that depends on where links lead', 'unclear');
     }
     return all;
   }
@@ -688,9 +689,9 @@ class Check {
     const back = name === 'popd' || target?.text === '-' || (name === 'pushd' && (target === undefined || /^[-+]\d+$/.test(target.text)));
     let to = NOWHERE;
     if (back) {
-      if (this.#visited.size === 0) this.#ask('changes back to a folder that nobody can know', 'unknown');
+      if (this.#visited.size === 0) this.#ask('changes back to a folder that nobody can know', 'unclear');
       to = new Set(this.#visited);
-    } else if (target === undefined ? this.#homeMoved : isComputed(target)) this.#ask('changes to a folder that is known only when it runs', 'unknown');
+    } else if (target === undefined ? this.#homeMoved : isComputed(target)) this.#ask('changes to a folder that is known only when it runs', 'unclear');
     else to = this.#moved(from, target?.text ?? this.#home, /P[^L]*$/.test(options));
     for (const folder of union(from, to)) this.#visited.add(this.#visited.size <= MAX_FOLDERS ? folder : MORE);
     return { ok: to, failed: from };
@@ -699,7 +700,7 @@ class Check {
   #rm(words: readonly Word[], from: Places): void {
     const args = words.slice(1);
     if (args.some(({ text }) => text.startsWith('--no-p'))) return void this.findings.push({ verdict: 'deny', reason: 'deletes the whole system (rm --no-preserve-root)' });
-    if (args.some(isComputed)) this.#ask('deletes files whose names are known only when it runs (rm)', 'unknown');
+    if (args.some(isComputed)) this.#ask('deletes files whose names are known only when it runs (rm)', 'unclear');
     for (const { text } of args) {
       if (text === '' || text.startsWith('-')) continue;
       for (const full of inFull(text, from)) {
@@ -728,7 +729,7 @@ class Check {
       }
       const module = joinedTo === '' ? words[++index] : { text: joinedTo, quoted: false };
       if (module === undefined) return;
-      if (isComputed(module)) return this.#ask('runs a program that is known only when it runs', 'unknown');
+      if (isComputed(module)) return this.#ask('runs a program that is known only when it runs', 'unclear');
       const rest = words.slice(index + 1);
       if (module.text === 'pip') return this.#pip(program, rest, from);
       this.#rules([module, ...rest], module.text);
@@ -1020,6 +1021,15 @@ function sedReads(texts: readonly string[]): boolean {
   const script = scripts.length > 0 ? scripts : texts.filter((text) => !text.startsWith('-')).slice(0, 1);
   return script.every((text) => text.split(/[;\n]/).every((part) => part.trim() === '' || simple.test(part.trim())));
 }
+
+/**
+ * Whether a text names anything that is asked about each time. Only for a command nobody can read for sure: what it runs
+ * may be made of these words. A word too many here costs a button, one too few lets a push go with a yes for the session.
+ */
+export const namesRisk = (text: string): boolean => risksIn(text).length > 0
+  || /\b(?:push|merge|releases?|publish|deploy\w*|apply|destroy|su|ssh|scp|sftp|login|logout|auth|tokens?|secrets?|passwords?|credentials?|keychain|pi-roam)\b/i.test(text)
+  // Files with secrets: in a folder nobody knows, they are not looked up.
+  || /\.(?:env|ssh|gnupg|aws|netrc|npmrc|pypirc|kube|docker|pem|key|p12)\b|\bid_[a-z]/i.test(text);
 
 /** High-risk actions a text may hold, by its words alone. For what cannot be read for sure. */
 export function risksIn(text: string): readonly Risk[] {

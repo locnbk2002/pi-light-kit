@@ -8,7 +8,9 @@ import { after, afterEach, before, test } from 'node:test';
 import { type Ctx, type PiRoamPrincipal, type SessionId, Workspace, type WorkspaceId } from '@earendil-works/pi-roam/v1';
 import { refused } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, context, eventually, script, World } from '../../guards/test/world.ts';
-import { Answers, SessionAllowances, type ShownCall } from '../contract.ts';
+import { epochNow, type RequestId } from '@earendil-works/pi-roam/v1';
+import { Answers, EditorApproval, offersSession, OwnerApproval, SessionAllowances, type ShownCall } from '../contract.ts';
+import { RISKS } from '../../guards/rules/risks.ts';
 import { QuestionStore } from '../store.ts';
 import { beforeGate } from './before-gate.ts';
 import { type Asked, people } from './people.ts';
@@ -187,6 +189,83 @@ test('a risk is never allowed for a session, and one that comes to an allowed co
   await results(session, 2);
   assert.equal(readFileSync(secret, 'utf8'), 'A=1\n');
   await rm(secret);
+});
+
+/** Nobody can tell what it does, so the owner is asked; adds a line to `file` each time it runs. */
+const unclear = (file: string) => callAnswer('bash', { command: `X=$(echo ran); cd "$PWD" && : "$X" && cd $(pwd) && echo "$X" >> ${file}` });
+
+test('the owner may allow exactly one command that nobody can read for sure, and nobody else may', async () => {
+  const editor = await who.person('Eve', 'editor');
+  const session = await started(unclear('unclear.txt'), unclear('unclear.txt'), unclear('unclear-other.txt'));
+  const [asked] = await who.asked(session);
+  assert.equal(asked!.type, 'locbt.kit.owner-approval');
+  assert.deepEqual(asked!.input.risks, [RISKS.unclear]);
+  assert.equal(asked!.input.cover?.ownerOnly, true);
+  await assert.rejects(forSession(asked!, editor));
+  assert.equal(times('unclear.txt'), 0);
+  await forSession(asked!);
+  const other = await next(session, asked!);
+  assert.equal(times('unclear.txt'), 2);
+  assert.match(other.input.text, /unclear-other/);
+  await who.decline(other.request);
+  assert.match((await texts(session))[1]!, EARLIER);
+  // An Editor sees it and may take it back, which only makes it ask again.
+  const [one] = await who.allowances(session, editor);
+  assert.equal(one!.cover.ownerOnly, true);
+  await who.takeBack(session, asked!.request, editor);
+  assert.deepEqual(await who.allowances(session), []);
+});
+
+test('a push in a command that nobody can read for sure is never allowed for a session', async () => {
+  const session = await started(callAnswer('bash', { command: 'cd $(pwd) && git push nowhere main' }), callAnswer('bash', { command: '$NOTHING push' }));
+  const [first] = await who.asked(session);
+  assert.equal(first!.input.cover, undefined);
+  await refused(forSession(first!), 'invalid');
+  await who.decline(first!.request);
+  const second = await next(session, first!);
+  assert.equal(second.input.cover, undefined);
+  await refused(forSession(second), 'invalid');
+  await who.decline(second.request);
+  await texts(session);
+});
+
+test('what only the owner may allow ends for everybody who is not the owner', async () => {
+  const editor = await who.person('Former owner', 'editor');
+  const session = await world.session(['Done.']);
+  const give = (request: RequestId, person: typeof editor.person, ownerOnly: boolean) => world.asServer(async (ctx) => {
+    const questions = await ctx.get(QuestionStore, {});
+    const about = { request, session, conversation: '1', call: 'c', task: '1', action: 'x', card: 'x', type: OwnerApproval.name, title: 'x' };
+    await questions.add({ ...about, cover: { key: request, kinds: ['x'], ...(ownerOnly ? { ownerOnly } : {}) } }, ctx);
+    await questions.give({ request, person, by: 'x', at: epochNow() }, ctx);
+    await questions.ended({ request, session }, ctx);
+  });
+  await give('req-owner' as RequestId, world.owner.person, true);
+  await give('req-former' as RequestId, editor.person, true);
+  await give('req-editor' as RequestId, editor.person, false);
+  await asWorker(session, async (ctx) => {
+    const own = await ctx.get(Answers, { session });
+    const covered = async (key: string, ownerOnly: boolean) => (await own.covered({ call: { key, kinds: ['x'], ...(ownerOnly ? { ownerOnly } : {}) } }, ctx)) !== null;
+    assert.equal(await covered('req-owner', true), true);
+    assert.equal(await covered('req-former', true), false);
+    assert.equal(await covered('req-former', false), false);
+    assert.equal(await covered('req-editor', false), true);
+    assert.equal(await covered('req-editor', true), false);
+  });
+  assert.deepEqual((await who.allowances(session)).map(({ request }) => request).sort(), ['req-editor', 'req-owner']);
+});
+
+test('a card offers it for nothing but doubt about one command, and says whose it is', () => {
+  const cover = { key: 'k', kinds: ['x'] };
+  const owners = { ...cover, ownerOnly: true };
+  assert.ok(offersSession({ cover, risks: [], kind: 'command' }));
+  assert.ok(offersSession({ cover: owners, risks: [RISKS.unclear], kind: 'command' }));
+  for (const card of [
+    { cover: undefined, risks: [] }, { cover: owners, risks: [] }, { cover, risks: [RISKS.unclear] }, { cover: owners, risks: [RISKS.unclear, RISKS.push] },
+    ...Object.entries(RISKS).filter(([name]) => name !== 'unclear').map(([, risk]) => ({ cover: owners, risks: [risk] })),
+    { cover: { ...owners, files: { folder: '/srv', changes: true } }, risks: [RISKS.unclear] },
+  ]) assert.ok(!offersSession({ kind: 'command', ...card }), JSON.stringify(card));
+  for (const kind of ['file', 'tool'] as const) assert.ok(!offersSession({ cover: owners, risks: [RISKS.unclear], kind }));
+  assert.notEqual(EditorApproval.name, OwnerApproval.name);
 });
 
 test('files: the folder and all below it by their real place, for writing and editing alike', IN_SANDBOX, async () => {

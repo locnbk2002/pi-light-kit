@@ -10,6 +10,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { covers } from '../../approvals/contract.ts';
 import { type Places, realPlace } from '../roam-settings.ts';
 import { checkRules } from '../rules/check.ts';
+import { onlyUnclear } from '../rules/unclear.ts';
 import { mayCover, sessionCover } from '../session-cover.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { context, newFolder } from './world.ts';
@@ -113,4 +114,37 @@ test('the kinds of reasons: a file tool writes outside, a command to the places 
     .map((kind) => kind.replace(/^it /, '')));
   assert.equal(await kinds('bash', { command: 'touch /srv/a /srv/b /srv/c /srv/d' }), undefined);
   assert.deepEqual(await kinds('bash', { command: 'ls' }), []);
+});
+
+test('a command that is the owner\'s only because nobody can tell what it does may be allowed; what is asked about each time may not', async () => {
+  const env = new NodeExecutionEnv({ cwd: work });
+  const mayLast = async (command: string) => {
+    const { verdict, risks, kinds } = await checkRules({ tool: 'bash', arguments: { command }, path: undefined, env, home }, context);
+    assert.equal(verdict, 'ask', command);
+    assert.ok(risks.length > 0, command);
+    return onlyUnclear(risks) && kinds !== undefined;
+  };
+  for (const command of [
+    'cd $1', 'rm "$X"', 'W=$(mktemp -d); cd "$W" && npm test', 'git -C $DIR status', 'case $x in a) ls;; esac', '$X --version', 'eval "$X"', 'sh -c "$X"',
+    'for f in $(cat list); do rm "$f"; done', 'NODE_OPTIONS="--require ./x.js" npm test', 'LD_PRELOAD=./x.so ls', 'cat list | sh',
+  ]) assert.ok(await mayLast(command), command);
+  for (const command of [
+    // It names, or may turn out to be, what is asked about each time.
+    'cd $1 && git push', '$X push', 'git $X', 'gh "$X"', 'npm $X', 'docker $X', 'cat list | xargs git', 'G=$(which git); $G push origin main', 'eval "$X merge"', '$X publish', '$X deploy-all', 'cd $1 && gh release create v1',
+    'cd $1 && npm publish', 'cd $1 && kubectl apply -f x', '$X apply', 'cd $1 && sudo ls', 'cd $1 && gh pr merge 3', 'cd $1 && cat .env', 'cd $1 && gh auth token', '$X auth token', 'eval "$X login"',
+    // Known well, and never for a whole session.
+    'ssh host ls', 'cd $1 && ssh host ls', 'X=ssh; $X host ls', 'gh api -X PUT repos/a/b/pulls/3/merge', 'gh extension install a/b', 'npm install -g x', 'cd $1 && brew install x', 'node vet-codex.mjs', 'cd $1 && gh repo delete a/b',
+  ]) assert.ok(!(await mayLast(command)), command);
+});
+
+test('what the owner allowed covers the same command as long as it is no more than that; what an Editor allowed never covers an owner\'s question', async () => {
+  const folder = await realPlace(work, context);
+  const of = (kinds: readonly string[], ownerOnly: boolean) =>
+    sessionCover({ tool: 'bash', arguments: { command: 'x' }, folder, location: at(work), target: undefined, kinds, ownerOnly }, places, context);
+  const [owners, editors] = [await of(['a', 'b'], true), await of(['a', 'b'], false)];
+  assert.ok(covers(owners.offered!, owners.call));
+  assert.ok(covers(owners.offered!, (await of(['a'], false)).call));
+  assert.ok(!covers(owners.offered!, (await of(['a', 'c'], true)).call));
+  assert.ok(!covers(editors.offered!, owners.call));
+  assert.ok(covers(editors.offered!, editors.call));
 });

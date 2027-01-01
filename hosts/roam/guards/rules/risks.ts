@@ -5,6 +5,7 @@
 // that pushes or deploys under another name (`make release`, a script) is not recognised: text rules prevent accidents.
 
 import { ASKS } from '../tool-rules.ts';
+import { UNCLEAR } from './unclear.ts';
 
 /** The classes, each in the words a person reads after "Only the owner may answer:". */
 export const RISKS = {
@@ -20,7 +21,9 @@ export const RISKS = {
   credentials: 'reads or changes something secret',
   root: "runs with an administrator's rights",
   machine: 'installs programs for the whole machine',
-  unknown: 'nobody has reviewed this tool, or nobody can tell what this command does',
+  unknown: 'runs something that nobody has reviewed',
+  /** The only one that may be allowed for a whole session. */
+  unclear: UNCLEAR,
 } as const;
 export type Risk = keyof typeof RISKS;
 

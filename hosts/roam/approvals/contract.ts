@@ -14,6 +14,7 @@ import {
   str, union,
 } from '@earendil-works/pi-roam/v1';
 import { kitPlugin } from '../../../plugin.ts';
+import { onlyUnclear } from '../guards/rules/unclear.ts';
 import { messages } from './messages.ts';
 
 /** How long all texts of a call together may be: nobody is asked about a longer one. */
@@ -28,6 +29,8 @@ const Covering = {
   key: str({ min: 1, max: 100 }),
   /** Compared character by character, and shown to nobody. */
   kinds: arr(str({ max: TEXT_MAX }), { max: 100 }),
+  /** Only the owner may allow it, and it holds only while they are the owner. */
+  ownerOnly: opt(bool()),
 };
 
 /**
@@ -43,14 +46,14 @@ export const Cover = obj({
 export type Cover = Static<typeof Cover>;
 
 /**
- * A call that asks an ordinary question, for the comparison with that; `file`: where the path of a file tool leads, and
+ * A call that asks a question which may be allowed for a whole session, for the comparison with that; `file`: where the path of a file tool leads, and
  * `top`: the highest folder above it that may be allowed now. Without a `top` nothing covers the file.
  */
 export const CoveredCall = obj({ ...Covering, file: opt(str({ max: TEXT_MAX })), top: opt(str({ max: TEXT_MAX })) });
 export type CoveredCall = Static<typeof CoveredCall>;
 
-export const covers = ({ key, kinds, files }: Cover, call: CoveredCall): boolean =>
-  key === call.key && call.kinds.length > 0 && call.kinds.every((kind) => kinds.includes(kind))
+export const covers = ({ key, kinds, files, ownerOnly }: Cover, call: CoveredCall): boolean =>
+  key === call.key && (ownerOnly === true || call.ownerOnly !== true) && call.kinds.length > 0 && call.kinds.every((kind) => kinds.includes(kind))
   && (files === undefined ? call.file === undefined
     : call.file?.startsWith(`${files.folder}/`) === true && call.top !== undefined && `${files.folder}/`.startsWith(`${call.top}/`));
 
@@ -81,12 +84,19 @@ export const ShownCall = obj({
   reasons: arr(str({ max: REASON_MAX }), { max: REASONS_MAX }),
   /** Why only the owner may answer, in a few words each; empty for an ordinary question. */
   risks: arr(str({ max: 100 }), { max: 20 }),
-  /** What the person may allow for the whole session instead of once. Never for a question with `risks`. */
+  /** What the person may allow for the whole session instead of once. With `risks` only as `offersSession` says. */
   cover: opt(Cover),
   /** Stands for all of the above (`cardDigest`). An answer names it, and the server accepts it only for this very card. */
   digest: str({ min: 1, max: 100 }),
 });
 export type ShownCall = Static<typeof ShownCall>;
+
+/**
+ * Whether a card may offer "Allow in this session": for an ordinary question, and to the owner alone for exactly one
+ * command that is high-risk only because nobody can tell what it does.
+ */
+export const offersSession = ({ cover, risks, kind }: { readonly cover?: Cover | undefined; readonly risks: readonly string[]; readonly kind: ShownCall['kind'] }): boolean => cover !== undefined
+  && (risks.length === 0 ? cover.ownerOnly !== true : cover.ownerOnly === true && onlyUnclear(risks) && kind === 'command' && cover.files === undefined);
 
 /** How long a question waits for its answer: a day, because the session's worker keeps running for it. The call is checked again before it runs, however late the answer is. */
 export const LASTS_MS = 86_400_000;

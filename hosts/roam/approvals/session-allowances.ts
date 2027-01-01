@@ -2,7 +2,7 @@
 // it back.
 //
 // It ends when somebody takes it back, when who gave it may no longer answer the session's ordinary questions, when the
-// session is removed or was archived, when every call is refused, and when the kit was off meanwhile. Two of these no
+// session is removed or was archived, for what only the owner may allow when they are not the owner any more, when every call is refused, and when the kit was off meanwhile. Two of these no
 // plugin is told of: of an archive only its time is known (pi-roam-store.ts), so an archive of something else ends it too,
 // and an apply without the kit shows in Pi Roam's count of applies (store.ts). Everything is looked up anew for each
 // call, and what ended never comes back.
@@ -11,7 +11,7 @@ import {
   type Admission, allow, awaitWithContext, bool, constant, contribute, type Ctx, deny, type EpochMs, type FacetHost, PersonId, type PiRoamPrincipal,
   type Reference, type RequestId,  SessionId, until,
 } from '@earendil-works/pi-roam/v1';
-import { givesTo, ServerRuntime } from '@earendil-works/pi-roam/v1/server';
+import { givesTo, ServerRuntime, Things } from '@earendil-works/pi-roam/v1/server';
 import { kitPlugin } from '../../../plugin.ts';
 import { ALLOWED_MAX, type Allowance, type Cover, type CoveredCall, covers, SessionAllowances } from './contract.ts';
 import { lastArchive } from './pi-roam-store.ts';
@@ -35,7 +35,7 @@ export type Allowances = {
   readonly give: (given: { readonly session: SessionId; readonly request: RequestId; readonly person: PersonId; readonly by: string; readonly at: EpochMs }, ctx: Ctx<PiRoamPrincipal>) => Promise<'given' | 'ended' | 'full'>;
 };
 
-type Needs = { readonly questions: Reference<typeof QuestionStore>; readonly runtime: { readonly value: ServerRuntime } };
+type Needs = { readonly questions: Reference<typeof QuestionStore>; readonly runtime: { readonly value: ServerRuntime }; readonly things: Reference<typeof Things> };
 
 /** Answers with what looks up allowances, for an object that has these references. */
 export function serveAllowances(host: FacetHost<PiRoamPrincipal>): (needs: Needs) => Allowances {
@@ -47,7 +47,7 @@ export function serveAllowances(host: FacetHost<PiRoamPrincipal>): (needs: Needs
       Object.hasOwn(answers, session) && answers[session]!.ticks.includes(EDITORS)),
   }));
 
-  const allowances = ({ questions, runtime }: Needs): Allowances => {
+  const allowances = ({ questions, runtime, things }: Needs): Allowances => {
     const givenIn = async (session: SessionId, ctx: Ctx<PiRoamPrincipal>) => {
       await awaitWithContext(started.promise, ctx);
       return questions.givenIn({ session }, ctx);
@@ -59,11 +59,12 @@ export function serveAllowances(host: FacetHost<PiRoamPrincipal>): (needs: Needs
       for (const { person } of given) {
         if (!may.has(person)) may.set(person, await runtime.value.host.root(async (root) => until((await root.get(MayAnswer, { session, person })).may, () => true, root), ctx));
       }
+      const owner = given.some(({ cover }) => coverOf(cover).ownerOnly === true) ? await things.owner({}, ctx) : undefined;
       // Read last, so an archive that came meanwhile is seen.
       const archivedAt = (await lastArchive(runtime.value.store, ctx)) ?? Number.POSITIVE_INFINITY;
       const still: StoredAllowance[] = [];
       for (const one of given) {
-        if (one.at > archivedAt && may.get(one.person) === true) still.push(one);
+        if (one.at > archivedAt && may.get(one.person) === true && (coverOf(one.cover).ownerOnly !== true || one.person === owner)) still.push(one);
         else await questions.endAllowance({ request: one.request, session }, ctx);
       }
       return still;
@@ -106,7 +107,7 @@ export function serveAllowances(host: FacetHost<PiRoamPrincipal>): (needs: Needs
 
   host.serve(SessionAllowances, ({ session }, _principal, _admitted, self) => {
     const questions = self.get(QuestionStore, {});
-    const { holding } = allowances({ questions, runtime: self.registry(ServerRuntime) });
+    const { holding } = allowances({ questions, runtime: self.registry(ServerRuntime), things: self.get(Things, {}) });
     // The rows say when one is given or taken back. The rest shows once somebody looks: here, and with `look`.
     self.onLive(async (ctx) => {
       await holding(session, ctx);
