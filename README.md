@@ -225,7 +225,7 @@ perhaps (`if`, `&&`, a loop, a function) or in another way (`read`, `eval`, `exp
 
 These do not ask either: the name `pi-roam` as a search word, a package name or an argument of `which`;
 `GH_TOKEN=$(gh auth token) gh …` in front of the commands of `gh` that only ask the server, such as `repo view` or `api`, but not
-in front of those that start another program (an extension, `gh pr checkout`, `--web`); `ssh -T git@github.com` and the same for GitLab, Bitbucket and Codeberg, with
+in front of an extension, `gh pr checkout` or `--web` (the Git and the pager that `gh` starts by itself count as `gh`); `ssh -T git@github.com` and the same for GitLab, Bitbucket and Codeberg, with
 whatever your own SSH settings add; and reading in a skills folder with the usual programs, `sed` and `awk` only in their plain form.
 
 `pip install` and `uv pip install` are for the owner, unless the command itself names a place in the project:
