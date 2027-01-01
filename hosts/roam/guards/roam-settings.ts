@@ -355,8 +355,15 @@ function onlyReads({ program, words, variables }: Run, keepers = false): boolean
   return options === null || options === undefined || !words.some((word) => options.test(word));
 }
 
-/** As `onlyReads`, and for the programs whose words the kit's rules look at closely, such as `sed -n`. A loop says nothing of what runs in it. */
-const readsFiles = (run: Run) => onlyReads(run) || (run.program !== 'for' && !isByPath(run.words) && run.variables.length === 0 && isReader(run.words.map((text) => ({ text, quoted: false }))));
+/** As `onlyReads`, and for `sed` and `awk` in their plain form: known words, and no option that could hold or name a script. */
+function readsFiles(run: Run): boolean {
+  if (onlyReads(run)) return true;
+  const { program, words, variables } = run;
+  const plain = program === 'sed' ? /^-[nErsu]+$/ : program === 'awk' ? /^-F/ : undefined;
+  return plain !== undefined && !isByPath(words) && variables.length === 0
+    && words.every((word) => !word.includes(COMPUTED) && (!word.startsWith('-') || plain.test(word)))
+    && isReader(words.map((text) => ({ text, quoted: false })));
+}
 
 /** What these do with a package or a word they are given, they never run it. */
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
@@ -439,8 +446,8 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
   /** What only sets variables does nothing with the value; each place that uses it is looked at with the value in it. */
   const isSeenLater = ({ program, variables }: Run) => program === '' && !executes && variables.every((variable) => {
     const [name] = /^\w*/.exec(variable)!;
-    // Some change what programs do by their name alone.
-    return !open.has(name) && textFinding(name) === undefined;
+    // Some change what programs do by their name alone, and every program gets those that were there before.
+    return !open.has(name) && textFinding(name) === undefined && process.env[name] === undefined;
   });
   /** Whether a word names a file `pi.json`, wherever it is: into which folder it goes another word says. */
   let copies = false;

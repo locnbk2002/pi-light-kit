@@ -42,10 +42,9 @@ export const onlySets = ({ words, redirects, inside, assignments }: { readonly [
 /** The names whose one value holds from where it is set to the end. `text` is what was read as `steps`. */
 export function namesSetOnce(steps: readonly Step[], text: string): ReadonlySet<string> {
   const none = new Set<string>();
-  // The shell joins lines before it looks for signs.
-  const joined = text.replaceAll('\\\n', '');
-  if (SETS_SILENTLY.test(joined)) return none;
-  for (const { index } of joined.matchAll(/\$\{/g)) if (!ONLY_USES.test(joined.slice(index))) return none;
+  // The shell joins lines before it looks for names and signs, so a name or a sign may stand on two of them.
+  if (/\S\\\n/.test(text) || SETS_SILENTLY.test(text)) return none;
+  for (const { index } of text.matchAll(/\$\{/g)) if (!ONLY_USES.test(text.slice(index))) return none;
 
   /** How often each is set, wherever that is. */
   const times = new Map<string, number>();
@@ -74,13 +73,26 @@ export function namesSetOnce(steps: readonly Step[], text: string): ReadonlySet<
   }));
 }
 
+/** Whether none of `steps` may run a text, or a file, as commands of this same shell. */
+export const runsNoTexts = (steps: readonly Step[]): boolean => commandsIn(steps).every(({ words }) => runsNoText(words));
+
+function runsNoText(words: readonly Word[]): boolean {
+  const [program] = behindFront(words);
+  // Also as a later word: a program nobody listed may run it in this shell.
+  return program === undefined || (!isComputed(program) && program.text !== '.' && !words.some(({ text }) => CHANGERS.has(text)));
+}
+
+/** `words` without `command` and its like, and their options. */
+function behindFront(words: readonly Word[]): readonly Word[] {
+  const start = words.findIndex(({ text }, index) => !IN_FRONT.has(text) && (index === 0 || !text.startsWith('-')));
+  return start < 0 ? [] : words.slice(start);
+}
+
 /** Whether it is known which variables a command with these words can set. */
 function isFollowed(words: readonly Word[]): boolean {
-  const start = words.findIndex(({ text }, index) => !IN_FRONT.has(text) && (index === 0 || !text.startsWith('-')));
-  const [program, ...args] = start < 0 ? [] : words.slice(start);
+  const [program, ...args] = behindFront(words);
   if (program === undefined) return true;
-  // Also as a later word: a program nobody listed may run it in this shell.
-  if (isComputed(program) || program.text === '.' || words.some(({ text }) => CHANGERS.has(text))) return false;
+  if (!runsNoText(words)) return false;
   if (program.text === 'printf') return !isComputed(args[0]) && args[0]?.text.startsWith('-') !== true;
   // `read -ra name` and `read -aname` set a name in their options.
   const setter = words.findIndex(({ text }) => SETTERS.has(text));
