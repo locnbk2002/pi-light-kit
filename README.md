@@ -385,13 +385,13 @@ prints the line to add to `scripts/web-search/vetted-codex-versions.json`.
 ## Tests
 
 `pnpm run typecheck` and `pnpm test`. The tests run in `scripts/test-sandbox.sh`, where they cannot change a file of this
-machine, have an empty home folder and no network. What this does not do:
+machine, have an empty home folder and no network. No test starts a Pi Roam server: the plugin is checked in a running one
+([AGENTS.md](AGENTS.md)). What the sandbox does not do:
 
 - It protects files, not secrets: a test can read everything you can read, your home folder too.
 - Programs on this machine that listen on a socket file outside `/run` and `/tmp` can still be reached, for example one in
   your home folder.
 - It takes only a few harmless variables of your shell along, such as `PATH` and the language.
-- The tests of `test:policy` run outside it, in a small system of their own where files really belong to root.
 
 It needs Linux with bubblewrap. **On macOS** `pnpm test` runs nothing. Run `pnpm run typecheck` and `pnpm run test:rules`
 there; the second judges commands and files but never runs one. Run the full tests on Linux, for example in a virtual
