@@ -427,7 +427,8 @@ class Check {
       }
       if (inner.length > 0) {
         const wasBehind = this.#behindOther;
-        this.#behindOther ||= name !== 'timeout';
+        // Only by its bare name: `./timeout` is a program of the project, which may run anything.
+        this.#behindOther ||= program.text !== 'timeout';
         const after = this.#words(inner, input, from, depth + 1);
         this.#behindOther = wasBehind;
         // The others start a process of their own.
