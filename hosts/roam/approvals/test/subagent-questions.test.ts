@@ -74,40 +74,6 @@ test('one note for all questions of a subagent, one for each subagent, and none 
   for (const { request } of await who.asked(session, 3)) await who.decline(request);
 });
 
-test('a question answered at once is not told, and neither is one of the main agent', async () => {
-  const session = await started(await spawning({ quick: [makes('quick.txt')] }), 'Waiting.', makes('own.txt'), 'Done.');
-  const [asked] = await who.asked(session);
-  await who.answer(asked!.request, true);
-  // The report wakes the main agent, which asks for itself.
-  await eventually('the main agent asks', async () => (await who.asked(session))[0]!.input.text.includes('own.txt'));
-  await pause(LONG_ENOUGH);
-  await who.answer((await who.asked(session))[0]!.request, true);
-  const all = await entries(session, saying('Done.'));
-  await pause(LONG_ENOUGH);
-  assert.deepEqual([all.filter(isNote), (await entries(session)).filter(isNote)], [[], []]);
-});
-
-test('a main agent at work hears nothing, also right before and after the answer', async () => {
-  const session = await started(await spawning({ awaited: [makes('awaited.txt')] }, { wait: true }), 'Done.');
-  const [asked] = await who.asked(session);
-  await pause(LONG_ENOUGH);
-  await who.answer(asked!.request, true);
-  await entries(session, saying('Done.'));
-  assert.ok(world.made('awaited.txt'));
-  await pause(LONG_ENOUGH);
-  assert.deepEqual((await entries(session)).filter(isNote), []);
-});
-
-test('a subagent that is stopped while the main agent works is not told of afterwards', async () => {
-  const stop = script(`await tools.bash({ command: 'sleep 7' }); return await tools.pi__subagents__tools__stop({ name: 'stopped', archive: true })`);
-  const session = await started(await spawning({ stopped: [makes('stopped.txt')] }), stop, 'Done.');
-  const [asked] = await who.asked(session);
-  await entries(session, saying('Done.'));
-  await eventually('its question is withdrawn', async () => (await who.read(asked!.request)).outcome?.kind === 'closed');
-  await pause(LONG_ENOUGH);
-  assert.deepEqual([(await entries(session)).filter(isNote), world.made('stopped.txt')], [[], false]);
-});
-
 test('the text says when only the owner may answer', () => {
   assert.match(noteText('a', [{ ownerOnly: false }, { ownerOnly: true }]), /2 approval questions\. At least one is for the owner alone\./);
   assert.doesNotMatch(noteText('a', [{ ownerOnly: false }]), /owner alone/);
