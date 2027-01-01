@@ -130,8 +130,9 @@ const END_MS = 5_000;
 /**
  * The approvals of session `session`: requests to people, in the conversation of the call and in the Inbox. `leftovers`
  * withdraws the questions of the session that no call waits for; the call of task `ended` waits for none any more.
+ * `waits` hears of every call that waits for an answer, each time it is looked at.
  */
-export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: WorkerCtx) => Promise<void>): Approvals {
+export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: WorkerCtx) => Promise<void>, waits: () => void = () => {}): Approvals {
   /** How often a call looked again in this worker. */
   const looked = new Map<TaskId, number>();
   const again = (task: TaskId): number => {
@@ -199,6 +200,7 @@ export function askPeople(session: SessionId, leftovers: (ended: TaskId, ctx: Wo
     switch (answer.kind) {
       case 'open': {
         if (api.now() >= deadline) return refused(question, 'Nobody answered within a day.');
+        waits();
         // A signal wakes a call only once. When it came although the question is still open, only looking again helps, at
         // most until the question expires. A timed sleep keeps the session's worker running, and takes no signal of its
         // key after its time: so nothing but the end of the question is a time to sleep until here.

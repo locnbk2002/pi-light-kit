@@ -50,6 +50,18 @@ export function asksFor(words: string, { tool, arguments: args, path, target }: 
   return merged === number && (by === 'merge' ? undefined : by) === how?.toLowerCase();
 }
 
+/** Whether `words` ask for some push, merge or file in the ways above. */
+export function asksInWords(words: string): boolean {
+  const said = plain(words);
+  return said !== undefined && [PUSH, MERGE, READ].some((form) => form.test(said));
+}
+
+/** The command `words` are, if they are one: typed out, perhaps after "run". */
+export const typedCommand = (words: string): string | undefined => {
+  const said = plain(words);
+  return said === undefined ? undefined : unquoted(said.replace(/^run /i, ''));
+};
+
 const LONGEST = 500;
 
 /** One line without the politeness around it; `undefined` for a question, more lines or a long text. */

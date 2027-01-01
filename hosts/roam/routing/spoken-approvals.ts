@@ -3,13 +3,10 @@
 import type { Context } from '@earendil-works/pi-roam/v1';
 import type { Tx } from '@earendil-works/pi-roam/v1/worker';
 import type { Approvals, Question } from '../guards/approvals.ts';
-import { RISKS } from '../guards/rules/risks.ts';
 import { isGuarded } from '../guards/tool-rules.ts';
 import { useIn, type Words, wordsIn } from './authority.ts';
+import { NAMEABLE } from './nameable.ts';
 import { asksFor } from './plain-request.ts';
-
-/** What words can allow. Changes to Pi Roam, access, whole machines and unknown programs ask every time. */
-const NAMEABLE: ReadonlySet<string> = new Set([RISKS.push, RISKS.merge, RISKS.release, RISKS.publish, RISKS.deploy, RISKS.credentials]);
 
 const canBeNamed = ({ call, risks, basis, code }: Question) =>
   isGuarded(call.name) && risks.length > 0 && risks.every((risk) => NAMEABLE.has(risk)) && basis === undefined && code === undefined;

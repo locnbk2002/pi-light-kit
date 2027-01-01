@@ -7,6 +7,7 @@ import { type OpenHarness, SessionHarness } from '@earendil-works/pi-roam/v1/wor
 import { kitPlugin } from '../../../plugin.ts';
 import { isUnrecorded, settle, withdraw } from '../guards/approvals.ts';
 import { Answers, QUESTIONS, WaitingCalls } from './contract.ts';
+import { pause } from './pause.ts';
 
 /** How long the server waits for the calls to end once their questions are gone. */
 const WITHDRAW_MS = 30_000;
@@ -63,18 +64,6 @@ export function serveWaitingCalls(host: FacetHost<PiRoamPrincipal>): void {
     };
   }, { admit: (_params, principal) => constant(principal.kind === 'server' ? allow({}) : deny('locbt.kit: only the server asks this')) });
 }
-
-/** Waits `ms`, or until `context` is stopped. */
-const pause = (ms: number, { abortSignal }: Context): Promise<void> => new Promise((resolve) => {
-  const done = () => {
-    clearTimeout(timer);
-    abortSignal?.removeEventListener('abort', done);
-    resolve();
-  };
-  const timer = setTimeout(done, ms);
-  abortSignal?.addEventListener('abort', done, { once: true });
-  if (abortSignal?.aborted === true) done();
-});
 
 /**
  * Sends the calls whose questions are settled the signal of that once more; one that had it takes no second one. It only

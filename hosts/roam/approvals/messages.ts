@@ -53,6 +53,12 @@ export const messages = kitPlugin.messages({
     youAllowed: 'You allowed it.',
     youRefused: 'You refused it.',
     failed: 'Your answer did not arrive. Try again.',
+    // Below the message field of a main conversation, and above each card there.
+    subagentWaits: (name: string, count: number) => (count === 1 ? `${name} waits for your approval` : `${name} waits for ${count} approvals`),
+    subagentsWait: (agents: number, count: number) => `${agents} subagents wait for ${count} approvals`,
+    aSubagent: 'A subagent',
+    subagentQuestions: 'Questions of subagents',
+    fromSubagent: (name: string) => `From the subagent ${name}`,
     // The view of a session with both lists.
     approvals: 'Approvals',
     automaticHere: 'Approve automatically in this session',

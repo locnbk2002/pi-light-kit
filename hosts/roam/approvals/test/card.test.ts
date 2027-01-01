@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
-import { epochNow, type RequestId, type SessionId, SIGN_IN_STORAGE } from '@earendil-works/pi-roam/v1';
-import { SignIns } from '@earendil-works/pi-roam/v1/server/sign-in';
-import { Browser, BROWSER_SKIP, DESKTOP, type PagePerson, PHONE, SHOTS, type Viewport } from '@earendil-works/pi-roam/v1/testing';
+import { epochNow, type RequestId, type SessionId } from '@earendil-works/pi-roam/v1';
+import { type Browser, BROWSER_SKIP, DESKTOP, type PagePerson, PHONE, SHOTS, type Viewport } from '@earendil-works/pi-roam/v1/testing';
 import { callAnswer, eventually, script, scriptValue, World } from '../../guards/test/world.ts';
 import { ALLOWED_MAX, EditorApproval } from '../contract.ts';
 import { QuestionStore } from '../store.ts';
 import { people } from './people.ts';
+import { signedInPage } from './signed-in-page.ts';
 
 let world: World;
 let who: ReturnType<typeof people>;
@@ -29,20 +29,7 @@ after(() => world?.close());
 const CARD = '[data-kit-approval]';
 
 /** A page signed in as `as`, at `path`. */
-async function page(path: string, viewport: Viewport, as: PagePerson = world.owner, scheme: 'light' | 'dark' = 'light'): Promise<Browser> {
-  const browser = await Browser.start();
-  open.push(browser);
-  browser.allowWarnings('only the card matters here');
-  await browser.size(viewport);
-  await browser.colorScheme(scheme);
-  const origin = `http://127.0.0.1:${world.server.port}`;
-  await browser.open(`${origin}/_pi-roam/signed-in`);
-  const { token } = await world.asServer(async (ctx) => (await ctx.get(SignIns, {}))
-    .issue({ person: as.person, name: as.name, provider: 'test', subject: as.person, label: 'test', kind: 'browser' }, ctx));
-  await browser.evaluate(`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(token)})`);
-  await browser.open(origin + path);
-  return browser;
-}
+const page = (path: string, viewport: Viewport, as: PagePerson = world.owner, scheme: 'light' | 'dark' = 'light') => signedInPage(world, open, path, viewport, as, scheme);
 
 const at = (session: SessionId) => `/at/w/${session}`;
 /** Opens the Inbox as a person does: by its button beside the list of sessions, which a phone keeps in a drawer. */
