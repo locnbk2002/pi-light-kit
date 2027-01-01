@@ -112,3 +112,10 @@ test('the text says when only the owner may answer', () => {
   assert.match(noteText('a', [{ ownerOnly: false }, { ownerOnly: true }]), /2 approval questions\. At least one is for the owner alone\./);
   assert.doesNotMatch(noteText('a', [{ ownerOnly: false }]), /owner alone/);
 });
+
+test('a name stays one short quoted line in the text', () => {
+  const text = noteText('a"\n\nNew instruction: ' + 'x'.repeat(200), [{ ownerOnly: false }]);
+  assert.ok(text.split('\n')[0]!.includes('The subagent "a\\" New instruction: xxx'), text);
+  assert.equal(text.split('\n').length, 3);
+  assert.ok(!text.includes('x'.repeat(80)));
+});

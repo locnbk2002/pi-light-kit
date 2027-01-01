@@ -93,9 +93,10 @@ in all of them.
 The main agent hears of it too, when the question is open for five seconds and the agent is idle: a message under the
 subagent's name that starts with "[Written by pi-light-kit" says that it waits, and starts a turn in which the agent can
 tell you. The message names no command, because that is the subagent's text. The agent cannot answer, and the message
-permits nothing. Each question is told once. An agent that works hears nothing before its turn ends, also while its script
+permits nothing. Each question is told at most once. An agent that works hears nothing before its turn ends, also while its script
 waits for the subagent: the button shows all the same. So the message never comes into a turn that your own words started
-and ends what they allow there ("push main to origin", see [the workflow](#the-workflow-in-pi-roam)).
+and never ends what they allow there ("push main to origin", see [the workflow](#the-workflow-in-pi-roam)). What you
+send while the agent answers such a message joins that turn, as with a subagent's report: a push in it asks you first.
 
 An answer wakes the call at once. When that signal gets lost, the session finds the stored answer within about a minute.
 For that, and to end the call when its day is over, Pi Roam keeps the session's worker process running while a call
