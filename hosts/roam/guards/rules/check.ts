@@ -9,8 +9,9 @@ import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { isInKitSkills, placeSeen } from '../roam-settings.ts';
 import type { GuardedTool } from '../tool-rules.ts';
-import { checkCommand, type Finding, glob, type Local, namesRisk, type Touch } from './check-command.ts';
+import { checkCommand, type Finding, glob, type Local, type Touch } from './check-command.ts';
 import { DEVICES, OPEN_FOLDERS, SECRET_FILES, SECRET_FOLDERS } from './command-rules.ts';
+import { namesOnceOnly } from './once-only.ts';
 import { DOTENV, KEY_FOLDER, MAY_MATCH_SECRETS, RISKS } from './risks.ts';
 
 /** `reasons` complete "because …"; `risks` are the texts of what makes it high-risk. */
@@ -61,7 +62,7 @@ export async function checkRules({ tool, arguments: args, path, env, home, kit, 
   const used = await inTurn(touches, async (touch) =>
     (touch.script === true && touch.writes && kit !== undefined && (await isInKitSkills(touch.named, kit, context)) ? { ...touch, writes: false } : touch));
   const all = ruled(tool, [...findings, ...(await localFindings(locals, work, env, context)), ...(await fileFindings(used, mayWrite, env, home, context))]);
-  return all.risks.includes(RISKS.unclear) && namesRisk(String(args.command)) ? { ...all, kinds: undefined } : all;
+  return all.risks.includes(RISKS.unclear) && namesOnceOnly(String(args.command)) ? { ...all, kinds: undefined } : all;
 }
 
 /** Folders that are not in the working folder, as the command says: what is installed there is for more than this project. */

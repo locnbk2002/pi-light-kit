@@ -10,6 +10,8 @@ import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { covers } from '../../approvals/contract.ts';
 import { type Places, realPlace } from '../roam-settings.ts';
 import { checkRules } from '../rules/check.ts';
+import { COMMAND_RULES, SECRET_FILES, SECRET_FOLDERS } from '../rules/command-rules.ts';
+import { namesOnceOnly } from '../rules/once-only.ts';
 import { onlyUnclear } from '../rules/unclear.ts';
 import { mayCover, sessionCover } from '../session-cover.ts';
 import type { GuardedTool } from '../tool-rules.ts';
@@ -135,6 +137,35 @@ test('a command that is the owner\'s only because nobody can tell what it does m
     // Known well, and never for a whole session.
     'ssh host ls', 'cd $1 && ssh host ls', 'X=ssh; $X host ls', 'gh api -X PUT repos/a/b/pulls/3/merge', 'gh extension install a/b', 'npm install -g x', 'cd $1 && brew install x', 'node vet-codex.mjs', 'cd $1 && gh repo delete a/b',
   ]) assert.ok(!(await mayLast(command)), command);
+});
+
+test('every rule with a risk and every secret file counts where nobody can read the command or knows its folder', async () => {
+  const env = new NodeExecutionEnv({ cwd: work });
+  const mayLast = async (command: string) => {
+    const { verdict, risks, kinds } = await checkRules({ tool: 'bash', arguments: { command }, path: undefined, env, home }, context);
+    return verdict !== 'deny' && onlyUnclear(risks) && kinds !== undefined;
+  };
+  for (const { run, with: [option] = [] } of COMMAND_RULES.filter(({ risk }) => risk !== undefined)) {
+    const command = [run, option ?? ''].join(' ').replaceAll('*', 'x').trim();
+    const quoted = command.replace(/^(.)/, "'$1'");
+    for (const text of [`case $x in a) ${command} y;; esac`, `case $x in a) ${quoted} y;; esac`, `cd $1 && ${command} y`, `case $x in a) ${command.replace(' ', ' --some option ')} y;; esac`]) {
+      assert.ok(!(await mayLast(text)), text);
+    }
+  }
+  const secrets = [...SECRET_FILES.map(({ path }) => path), ...SECRET_FOLDERS].map((path) => path.replace(/^~\//, '').replaceAll('*', 'x').replace(/^x\./, '.'));
+  for (const path of secrets) {
+    const parts = path.split('/');
+    // Of a folder full of secrets the folder has to be named: a file in it may be called anything.
+    const last = path.endsWith('/x') ? 2 : 1;
+    for (let from = 0; from <= parts.length - last; from++) {
+      const end = parts.slice(from).join('/');
+      for (const text of [`cd $1 && cat "${end}"`, `cd $(pwd) && cp './${end}' y`, `case $x in a) cat "${end}";; esac`]) assert.ok(!(await mayLast(text)), text);
+    }
+  }
+  // A part the shell fills in, and the same said in another way.
+  for (const text of ['cd $1 && cat hosts.*', 'cd $1 && cat host?.yml', 'cd $1 && cat hosts.{yml,bak}', 'cd $1 && cat id_$KIND', 'cd $1 && cat .e*', 'cd $1 && cat ho""sts.yml', 'cd $1 && cat HOSTS.YML', 'cd $1 && cat hos\\\nts.yml',
+    'case $x in a) pip install y;; esac', 'case $x in a) PIP_TARGET=/opt/x make;; esac', 'case $x in a) node vet-codex.mjs;; esac']) assert.ok(namesOnceOnly(text), text);
+  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b']) assert.ok(!namesOnceOnly(text), text);
 });
 
 test('what the owner allowed covers the same command as long as it is no more than that; what an Editor allowed never covers an owner\'s question', async () => {

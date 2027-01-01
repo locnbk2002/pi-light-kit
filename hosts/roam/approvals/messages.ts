@@ -51,6 +51,7 @@ export const messages = kitPlugin.messages({
     onceTool: 'There is no “Allow in this session”: that is only for commands and files.',
     onceFile: 'There is no “Allow in this session”, because this folder may not be allowed as a whole: it belongs to the system or to Pi, or it holds secrets or settings of the guards.',
     onceUnclear: 'There is no “Allow in this session”: nobody can tell what the command does, and it names something that is asked about every time, such as a push or a sign-in, or more than this card can show.',
+    onceNotHere: 'There is no “Allow in this session” now: what is allowed in this session cannot be read, or you may not change it.',
     oncePlaces: 'There is no “Allow in this session”, because the command writes to more places, or for more reasons, than this card can show.',
     long: (lines: number, characters: number) => `Long text: ${lines.toLocaleString('en')} lines, ${characters.toLocaleString('en')} characters.`,
     escaped: 'Characters that a page does not show are written as \\u{…}. Where the call has such text itself, its backslash is doubled.',
