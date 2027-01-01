@@ -199,6 +199,12 @@ export const FILE_WRITERS: ReadonlySet<string> = new Set([
   'rm', 'rmdir', 'unlink', 'mv', 'cp', 'install', 'ln', 'touch', 'mkdir', 'mkfifo', 'mknod', 'truncate', 'tee', 'chmod', 'chown', 'chgrp',
 ]);
 
+/** Programs that only print: their words are text, and never a file they write. */
+export const TEXT_PROGRAMS: ReadonlySet<string> = new Set(['printf', 'tr']);
+
+/** Git servers whose `ssh` runs nothing but Git. */
+export const GIT_HOSTS: ReadonlySet<string> = new Set(['git@github.com', 'git@gitlab.com', 'git@bitbucket.org', 'git@codeberg.org']);
+
 /** Folders outside the working folder where anybody may write. */
 export const OPEN_FOLDERS = ['/tmp', '/private/tmp'] as const;
 export const DEVICES: ReadonlySet<string> = new Set(['/dev/null', '/dev/stdin', '/dev/stdout', '/dev/stderr', '/dev/tty']);

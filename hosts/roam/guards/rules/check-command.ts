@@ -11,7 +11,7 @@
 
 import { posix } from 'node:path';
 import {
-  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, WGET_HOSTS,
+  COMMAND_RULES, type CommandRule, CURL_DETOURS, CURL_HOSTS, FILE_WRITERS, GIT_HOSTS, KIT_SCRIPTS, READERS, SCRIPT_RUNNERS, TEXT_PROGRAMS, WGET_HOSTS,
 } from './command-rules.ts';
 import { inputOf, linesIn, namesIn, readsAnything } from './operands.ts';
 import type { Risk } from './risks.ts';
@@ -208,7 +208,7 @@ class Check {
       this.#tooDeep(text, from);
       return same(from);
     }
-    const { steps, unclear } = parseShell(text, this.#home);
+    const { steps, unclear } = parseShell(text, this.#home, depth === 0);
     const after = this.#steps(steps, from, depth);
     if (unclear !== undefined) {
       const reason = `cannot be read for sure, because ${unclear}`;
@@ -334,13 +334,34 @@ class Check {
 
   #command(command: Command, from: Places, depth: number, before?: Command): After {
     this.#commands++;
-    for (const steps of command.inside) this.#steps(steps, from, depth);
+    command.inside.forEach((steps, index) => {
+      const wasKept = this.#tokenIsKept;
+      this.#tokenIsKept = this.#givesTokenToGh(command, steps, index);
+      this.#steps(steps, from, depth);
+      this.#tokenIsKept = wasKept;
+    });
     for (const { operator, target } of command.redirects) this.#touch(target.text, from, { writes: !/^<&?$/.test(operator), sure: true, contents: true });
     this.#variables(command.assignments);
     const targets = command.redirects.filter(({ operator }) => !/^<&?$/.test(operator)).map(({ target }) => target);
     const assignments = command.words.length === 0 ? command.assignments : [];
     if (targets.length + assignments.length > 0) this.#run([], { assignments }, from, { targets });
     return this.#words(command.words, { ...command, fed: inputOf(command, before) }, from, depth);
+  }
+
+  /** The sign-in that `gh auth token` prints here goes to `gh` alone, which has it anyway. */
+  #tokenIsKept = false;
+
+  /** Whether `steps` are the substitution in `GH_TOKEN=$(gh auth token) gh …`, and nothing else gets or shows what it prints. */
+  #givesTokenToGh({ assignments, words }: Command, steps: readonly Step[], index: number): boolean {
+    // With other variables, another PATH or a function, `gh` may be something else.
+    if (words[0]?.text !== 'gh' || this.#functions.has('gh') || this.#given.has('PATH')) return false;
+    if (follow(words, 1, ['auth'], VALUED.gh!) !== undefined || !assignments.every(({ text }) => /^(?:GH_TOKEN|GITHUB_TOKEN)=/.test(text))) return false;
+    if (!assignments.some(({ printedBy }) => printedBy === index)) return false;
+    const [step, ...others] = steps;
+    const [part, ...more] = step?.parts ?? [];
+    if (others.length + more.length > 0 || part?.kind !== 'command' || part.assignments.length + part.inside.length > 0) return false;
+    return part.redirects.every(({ operator, target }) => operator === '>' && target.text === '/dev/null')
+      && /^gh auth token(?: (?:-u|--user|-h|--hostname)[ =][\w.-]+)*$/.test(part.words.map(({ text }) => text).join(' '));
   }
 
   /** What `NAME=value` sets: some variables make another program run, or move the folders that names stand for. */
@@ -425,7 +446,7 @@ class Check {
     if (name === 'rm') this.#rm(words, both);
     if (name === 'curl') this.#curl(words, input);
     if (name === 'wget') this.#wget(words);
-    if (name === 'ssh') this.#ask('runs something on another machine (ssh)', 'unknown');
+    if (name === 'ssh' && !onlyGreets(words)) this.#ask('runs something on another machine (ssh)', 'unknown');
     if (name === 'rsync' && words.slice(1).some(({ text }) => text.includes(':'))) this.#ask('copies files to or from another machine (rsync)');
     this.#files(name, words, both);
     if (name === 'cd' || name === 'pushd' || name === 'popd') return this.#cd(name, words, from);
@@ -587,6 +608,7 @@ class Check {
         this.findings.push(doubt);
         return;
       }
+      if (rule.run === 'gh auth token' && this.#tokenIsKept) continue;
       if (rule.except?.some((except) => except.split(' ').every((word, index) => glob(word).test(words[after + index]?.text ?? '')))) continue;
       const found = rule.with === undefined ? 'yes' : withOption(rule.with, words.slice(1));
       if (found === undefined) continue;
@@ -784,7 +806,7 @@ class Check {
 
   /** The files the words name. */
   #files(name: string, words: readonly Word[], from: Places): void {
-    const writes = !isReader(words);
+    const writes = !isReader(words) && !TEXT_PROGRAMS.has(name);
     const files = FILE_WRITERS.has(name);
     const contents = !NAMERS.has(name);
     const script = this.#behindOther ? undefined : scriptAt(words);
@@ -830,6 +852,13 @@ function inFull(text: string, from: Places): readonly string[] {
   if (/^~[\w.-]/.test(text)) return [`/${text}`];
   if (posix.isAbsolute(text)) return [text];
   return [...from].filter((folder) => folder !== MORE).map((folder) => joined(folder, text));
+}
+
+/** `ssh -T git@github.com`: the host of a Git server says who signed in, and runs nothing. */
+function onlyGreets([, ...args]: readonly Word[]): boolean {
+  const host = args.at(-1)?.text ?? '';
+  const options = args.slice(0, -1).map(({ text }) => text);
+  return GIT_HOSTS.has(host) && options.includes('-T') && /^(?:-T|-q|-v+|-o ?(?:BatchMode=(?:yes|no)|ConnectTimeout=\d+)| )*$/.test(options.join(' '));
 }
 
 /** What the last of `assignments` gives the variable `name`. */

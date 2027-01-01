@@ -13,7 +13,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { commandChangesKit, commandRunsPlugins, namesKit, ONLY_A_PERSON, textsIn } from './kit-itself.ts';
 import { piJsonChange, textAfter } from './pi-json.ts';
 import { readsWhileRunning } from './plugin-code.ts';
-import { checkCommand, INTERPRETERS, type Run } from './rules/check-command.ts';
+import { checkCommand, INTERPRETERS, isReader, type Run } from './rules/check-command.ts';
 import { COMPUTED } from './rules/shell.ts';
 
 /**
@@ -355,6 +355,25 @@ function onlyReads({ program, words, variables }: Run, keepers = false): boolean
   return options === null || options === undefined || !words.some((word) => options.test(word));
 }
 
+/** As `onlyReads`, and for the programs whose words the kit's rules look at closely, such as `sed -n`. A loop says nothing of what runs in it. */
+const readsFiles = (run: Run) => onlyReads(run) || (run.program !== 'for' && !isByPath(run.words) && run.variables.length === 0 && isReader(run.words.map((text) => ({ text, quoted: false }))));
+
+/** What these do with a package or a word they are given, they never run it. */
+const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const PACKAGE_COMMANDS = new Set(['search', 'view', 'info', 'show', 'pack', 'install', 'i', 'add', 'ls', 'list', 'outdated', 'why', 'explain']);
+const NAMING = new Set(['mkdir', 'curl']);
+/** They print the place of a program, which another one may run. */
+const FINDERS = new Set(['which', 'type', 'whereis']);
+
+/** Whether a name among the words of `run` is only a name there: what is searched for, looked up, or fetched. */
+function onlyNames({ program, words }: Run, executes: boolean): boolean {
+  if (isByPath(words)) return false;
+  const command = words[1] ?? '';
+  if (PACKAGE_MANAGERS.has(program)) return PACKAGE_COMMANDS.has(command);
+  if (program === 'gh') return /^(?:search|repo|issue|pr|release|browse)$/.test(command);
+  return NAMING.has(program) || (!executes && FINDERS.has(program)) || (program === 'git' && command === 'clone');
+}
+
 /** Whether a program is started by a path of its own, such as a script. */
 const isByPath = (words: readonly string[]) => /\//.test(words[0]?.replace(/^(?:\/usr)?\/bin\//, '') ?? '');
 
@@ -415,6 +434,14 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
   const executes = runs.some(({ program }) => EXECUTORS.has(program));
   /** Whether a text that a reading program gets may run after it. */
   const runsTexts = executes || runs.some(({ words }) => isByPath(words));
+  /** Variables that stand somewhere as what only the shell knows. */
+  const open = new Set(runs.flatMap(({ uses }) => uses));
+  /** What only sets variables does nothing with the value; each place that uses it is looked at with the value in it. */
+  const isSeenLater = ({ program, variables }: Run) => program === '' && !executes && variables.every((variable) => {
+    const [name] = /^\w*/.exec(variable)!;
+    // Some change what programs do by their name alone.
+    return !open.has(name) && textFinding(name) === undefined;
+  });
   /** Whether a word names a file `pi.json`, wherever it is: into which folder it goes another word says. */
   let copies = false;
   let intoPi = false;
@@ -434,14 +461,15 @@ export async function settingsCommand(env: ExecutionEnv, command: string, places
     const look = async (names: readonly string[], script?: string, last?: string): Promise<void> => {
       copies ||= names.some((name) => /(?:^|\/)pi\.json$/.test(fold(name)));
       for (const name of names) {
-        if (isPiRoam(name)) {
+        if (isPiRoam(name) && !onlyNames(run, executes) && !isSeenLater(run)) {
           const refused = commandChangesKit(names, { folder: places.kit, requires: places.requires }) ? ONLY_A_PERSON : commandRunsPlugins(names) ? USE_TOOLS : undefined;
           findings.push({ what: 'names the pi-roam command, which can change plugins, settings and who may sign in', ...(refused === undefined ? {} : { refused }) });
           continue;
         }
         for (const named of await namesOf(name, folders, program === 'rm' || program === 'rmdir' || (program === 'mv' && name !== last))) {
           intoPi ||= named.hasPiJson === true;
-          if (named === IN_SKILLS && (name === script || (worksInSkill && !name.includes('/')) || onlyReads(run))) continue;
+          if (named === IN_SKILLS && (name === script || (worksInSkill && !name.includes('/')) || readsFiles(run))) continue;
+          if (named.refused === undefined && named.plugin === undefined && isSeenLater(run)) continue;
           note((what) => `names ${what} in a command that may change it`, named);
         }
       }
