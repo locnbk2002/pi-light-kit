@@ -1,7 +1,7 @@
 {
   "name": "pi-light-kit",
   "private": true,
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Checks every tool call of the agents: runs the kit's privacy, scout, destructive-command and context guards, and stops what has no reviewed rule. Gives them the kit's workflow.",
   "license": "UNLICENSED",
   "type": "module",
