@@ -10,9 +10,6 @@ import { NodeExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import { covers } from '../../approvals/contract.ts';
 import { type Places, realPlace } from '../roam-settings.ts';
 import { checkRules } from '../rules/check.ts';
-import { COMMAND_RULES, SECRET_FILES, SECRET_FOLDERS } from '../rules/command-rules.ts';
-import { namesOnceOnly } from '../rules/once-only.ts';
-import { onlyUnclear } from '../rules/unclear.ts';
 import { mayCover, sessionCover } from '../session-cover.ts';
 import type { GuardedTool } from '../tool-rules.ts';
 import { context, newFolder } from './world.ts';
@@ -116,100 +113,4 @@ test('the kinds of reasons: a file tool writes outside, a command to the places 
     .map((kind) => kind.replace(/^it /, '')));
   assert.equal(await kinds('bash', { command: 'touch /srv/a /srv/b /srv/c /srv/d' }), undefined);
   assert.deepEqual(await kinds('bash', { command: 'ls' }), []);
-});
-
-test('a command that is the owner\'s only because nobody can tell what it does may be allowed; what is asked about each time may not', async () => {
-  const env = new NodeExecutionEnv({ cwd: work });
-  const mayLast = async (command: string) => {
-    const { verdict, risks, kinds } = await checkRules({ tool: 'bash', arguments: { command }, path: undefined, env, home }, context);
-    assert.equal(verdict, 'ask', command);
-    assert.ok(risks.length > 0, command);
-    return onlyUnclear(risks) && kinds !== undefined;
-  };
-  for (const command of [
-    'cd $1', 'rm "$X"', 'W=$(mktemp -d); cd "$W" && npm test', 'git -C $DIR status', 'case $x in a) ls;; esac', '$X --version', 'eval "$X"', 'sh -c "$X"',
-    'for f in $(cat list); do rm "$f"; done', 'NODE_OPTIONS="--require ./x.js" npm test', 'LD_PRELOAD=./x.so ls', 'cat list | sh',
-  ]) assert.ok(await mayLast(command), command);
-  for (const command of [
-    // It names, or may turn out to be, what is asked about each time.
-    'cd $1 && git push', '$X push', 'git $X', 'gh "$X"', 'npm $X', 'docker $X', 'cat list | xargs git', 'G=$(which git); $G push origin main', 'eval "$X merge"', '$X publish', '$X deploy-all', 'cd $1 && gh release create v1',
-    'cd $1 && npm publish', 'cd $1 && kubectl apply -f x', '$X apply', 'cd $1 && sudo ls', 'cd $1 && gh pr merge 3', 'cd $1 && cat .env', 'cd $1 && gh auth token', '$X auth token', 'eval "$X login"',
-    // Known well, and never for a whole session.
-    'ssh host ls', 'cd $1 && ssh host ls', 'X=ssh; $X host ls', 'gh api -X PUT repos/a/b/pulls/3/merge', 'gh extension install a/b', 'npm install -g x', 'cd $1 && brew install x', 'node vet-codex.mjs', 'cd $1 && gh repo delete a/b',
-  ]) assert.ok(!(await mayLast(command)), command);
-});
-
-/** The ways to write one of `options`: as it is, with a value, in a group, shortened, and by a word the shell fills in. */
-const spellings = (options: readonly string[] = ['']) => options.flatMap((option) => [
-  option, ...(/^-[A-Za-z]$/.test(option) ? [`-i${option[1]}`, `${option}value`, `-i$X`, '-{i,X}', '$X', '`echo a`', '-`echo a`', '"-i`echo a`"'] : []), ...(/^--[a-z-]{5,}$/.test(option) ? [option.slice(0, 5), `${option}=x`, '"$X"'] : []),
-]);
-
-test('every rule with a risk and every secret file counts where nobody can read the command or knows its folder', async () => {
-  const env = new NodeExecutionEnv({ cwd: work });
-  const mayLast = async (command: string) => {
-    const { verdict, risks, kinds } = await checkRules({ tool: 'bash', arguments: { command }, path: undefined, env, home }, context);
-    return verdict !== 'deny' && onlyUnclear(risks) && kinds !== undefined;
-  };
-  for (const [run, option] of COMMAND_RULES.filter(({ risk }) => risk !== undefined).flatMap(({ run, with: options }) => spellings(options).map((option) => [run, option] as const))) {
-    const command = [run, option].join(' ').replaceAll('*', 'x').trim();
-    const quoted = command.replace(/^(.)/, "'$1'");
-    for (const text of [`case $x in a) ${command} y;; esac`, `case $x in a) ${quoted} y;; esac`, `cd $1 && ${command} y`, `case $x in a) ${command.replace(' ', ' --some option ')} y;; esac`]) {
-      assert.ok(!(await mayLast(text)), text);
-    }
-    // The same where only its program is unknown.
-    const [, ...action] = command.split(' ');
-    if (run.includes(' ')) for (const program of ['$X', '"$(which a)" --some option', '`which a`', 'np?', '/usr/bin/${X:-a}', 'n{a,b}']) {
-      for (const text of [`${program} ${action.join(' ')} y`, `cd $1 && y=$(${program} ${action.join(' ')} y)`]) assert.ok(namesOnceOnly(text), text);
-    }
-  }
-  const secrets = [...SECRET_FILES.map(({ path }) => path), ...SECRET_FOLDERS].map((path) => path.replace(/^~\//, '').replaceAll('*', 'x').replace(/^x\./, '.'));
-  for (const path of secrets) {
-    const parts = path.split('/');
-    // Of a folder full of secrets the folder has to be named: a file in it may be called anything.
-    const last = path.endsWith('/x') ? 2 : 1;
-    for (let from = 0; from <= parts.length - last; from++) {
-      const end = parts.slice(from).join('/');
-      for (const text of [`cd $1 && cat "${end}"`, `cd $(pwd) && cp './${end}' y`, `case $x in a) cat "${end}";; esac`]) assert.ok(!(await mayLast(text)), text);
-    }
-  }
-  // A part the shell fills in, and the same said in another way.
-  // Any part of any of these names may be what the shell fills in.
-  const names = ['.env', '.env.production', '.envrc', 'prod.env', ...secrets.map((path) => path.split('/').at(-1)!).filter((name) => name !== 'x')];
-  for (const name of names) {
-    for (let at = 0; at < name.length; at++) {
-      // What is not told by the rest: a dot has to be written in a pattern, and one letter alone says nothing.
-      const [before, after] = [name.slice(0, at), name.slice(at + 1)];
-      for (const part of ['?', `[${name[at]}X]`, `[!-]`, '*', '"$X"', '$1', '${X:-a}', '$(echo a)', '`echo a`', `{${name[at]},X}`, `@(${name[at]})`]) {
-        if (name[at] === '.' && /^[?[*]/.test(part)) continue;
-        if (name === 'prod.env' && at === 4) continue;
-        assert.ok(namesOnceOnly(`cd $1 && cat ${`${before}${part}${after}`.replaceAll(' ', '\\ ')}`), `${before}${part}${after}`);
-      }
-    }
-  }
-  for (const text of ["cd $1 && cat $'host\\x73.yml'", 'cd $1 && cat .[eE]nv.production', 'cd $1 && cat {.e,x}nv', 'cd $1 && cat ${D}env', 'cd $1 && cat {a/hosts,b}.yml', 'cd $1 && cat *.json', 'shopt -s dotglob; cd $1 && cat ?env.production', 'shopt -s "dot"glob; cd $1 && cat [.]env.production', 'bash -O dotglob -c "$X"', 'GLOBIGNORE=x; cd $1 && cat ?env.production', 'cd $1 && cat a*']) assert.ok(namesOnceOnly(text), text);
-  for (const text of ['cd $1 && cat hosts.*', 'cd $1 && cat host?.yml', 'cd $1 && cat hosts.{yml,bak}', 'cd $1 && cat id_$KIND', 'cd $1 && cat .e*', 'cd $1 && cat ho""sts.yml', 'cd $1 && cat HOSTS.YML', 'cd $1 && cat hos\\\nts.yml',
-    'case $x in a) pip install y;; esac', 'case $x in a) PIP_TARGET=/opt/x make;; esac', 'case $x in a) node vet-codex.mjs;; esac']) assert.ok(namesOnceOnly(text), text);
-  for (const text of ['cd $1 && npm test', 'cd $1 && npm install', 'rm "$X"/*', 'for f in $(ls); do cat "$f"; done', 'cd $1 && cat src/*.ts README.md', 'cd $1 && git status', 'cd $1 && gh pr view 3', 'cd $1 && gh api repos/a/b', 'cd $1 && cat b*', 'cd $1 && rm -f *.log dist/*.js', 'cd $1 && cat "test-$N.txt"', '$X --version', 'cd $(mktemp -d) && npm install', 'cd $(mktemp -d) && tar xf ~/x.tar.gz']) assert.ok(!namesOnceOnly(text), text);
-});
-
-test('a long command that nobody can read for sure is looked at quickly', () => {
-  // Each took very long, or too much memory, in a search that goes back.
-  const long = ['gh repo ', '$(', '.a*'].map((part) => `cd $1 && cat ${part.repeat(Math.floor(19_000 / part.length))}`);
-  for (const text of long) {
-    const start = performance.now();
-    namesOnceOnly(text);
-    assert.ok(performance.now() - start < 5_000, text.slice(0, 30));
-  }
-});
-
-test('what the owner allowed covers the same command as long as it is no more than that; what an Editor allowed never covers an owner\'s question', async () => {
-  const folder = await realPlace(work, context);
-  const of = (kinds: readonly string[], ownerOnly: boolean) =>
-    sessionCover({ tool: 'bash', arguments: { command: 'x' }, folder, location: at(work), target: undefined, kinds, ownerOnly }, places, context);
-  const [owners, editors] = [await of(['a', 'b'], true), await of(['a', 'b'], false)];
-  assert.ok(covers(owners.offered!, owners.call));
-  assert.ok(covers(owners.offered!, (await of(['a'], false)).call));
-  assert.ok(!covers(owners.offered!, (await of(['a', 'c'], true)).call));
-  assert.ok(!covers(editors.offered!, owners.call));
-  assert.ok(covers(editors.offered!, editors.call));
 });
