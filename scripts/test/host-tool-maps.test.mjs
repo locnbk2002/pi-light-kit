@@ -155,6 +155,15 @@ test('the Pi Roam text names no model: people choose theirs in the model list', 
   assert.equal('Claude Code, Codex'.match(MODEL_NAME), null);
 });
 
+test('the thinking level is left to the effort judge where there is one, else to the list, else to the rules', () => {
+  // The plugins that name themselves so are in the repository pi-light-roam.
+  const start = roamMap.indexOf('- **Thinking level:**');
+  const point = roamMap.slice(start, roamMap.indexOf('\n- **', start + 1));
+  const [judge, list, rules] = ['`<effort-judge>`', 'Without that section the list\'s level stands, unless its line says that none is set', 'judge how open the problem is'].map((text) => point.indexOf(text));
+  assert.ok(judge > 0 && judge < list && list < rules, point);
+  for (const level of ['low', 'medium', 'high', 'xhigh']) assert.ok(point.includes(`\n  - \`${level}\`:`), level);
+});
+
 test('roamPromptText fills the kit folder, appends the shared rules and refuses what it cannot fill', () => {
   const rules = listFiles(path.join(ROOT, 'rules')).map((file) => read(`rules/${file}`));
   const text = roamPromptText({ toolMap: roamMap, rules, kitDir: '/opt/the $& kit/' });
