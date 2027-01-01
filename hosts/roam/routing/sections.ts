@@ -3,7 +3,7 @@
 // one alone and the provider's prompt cache keeps the others.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Extension, PromptSection } from '@earendil-works/pi-roam/v1/worker';
+import { CODEMODE_TOOL_NAME, type Extension, type PromptSection } from '@earendil-works/pi-roam/v1/worker';
 import type { OpenHarness } from '@earendil-works/pi-roam/v1/worker/harness';
 import { noRequestText, requestText, workflowText } from '../../../core/routing/texts.ts';
 import { WEB_SEARCH } from '../guards/tool-rules.ts';
@@ -39,8 +39,10 @@ Name a plan's folder \`plans/{time}-{slug}/\` and a report \`plans/reports/{type
 export function routingSections(kit: string, harness: () => OpenHarness | undefined): NonNullable<Extension['sections']> {
   const texts = kitTexts(kit);
   const has = ({ agent }: Parameters<PromptSection['render']>[0], tool: string) => agent.callable.some(({ name }) => name === tool);
+  // Only scripts call the search, and with code mode off it is still among the callable tools.
+  const canSearch = (input: Parameters<PromptSection['render']>[0]) => has(input, WEB_SEARCH) && input.agent.tools.some(({ name }) => name === CODEMODE_TOOL_NAME);
   return [
-    { key: 'locbt-kit', render: (input) => (has(input, WEB_SEARCH) ? texts.tools : texts.toolsWithoutSearch) },
+    { key: 'locbt-kit', render: (input) => (canSearch(input) ? texts.tools : texts.toolsWithoutSearch) },
     { key: 'locbt-session', render: (input) => (input.env === undefined ? undefined : sessionText(input.env.cwd, new Date())) },
     // Without the tool nothing can be routed, so nothing says that it has to be.
     { key: 'locbt-workflow', render: (input) => (has(input, ROUTE_TOOL) ? texts.workflow : undefined) },

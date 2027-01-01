@@ -7,12 +7,17 @@ import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { type SessionId, until, withAbortSignal, withTicks } from '@earendil-works/pi-roam/v1';
+import { CodemodeKind, type ConversationKey } from '@earendil-works/pi-roam/v1/harness';
+import { AgentConversation } from '@earendil-works/pi-roam/v1/sessions';
+import { ids } from '@earendil-works/pi-roam/v1/testing';
+import { Project } from '@earendil-works/pi-roam/v1/coding';
+import { makeThing, makeWorkspace, Things } from '@earendil-works/pi-roam/v1/server';
 import { ControlPlugins } from '@earendil-works/pi-roam/v1/control';
 import { people } from '../../approvals/test/people.ts';
 import { questionCheck, searchProblem } from '../question-check.ts';
 import { PROBE } from '../self-check.ts';
 import { WEB_SEARCH } from '../tool-rules.ts';
-import { callAnswer, context, KIT, script, scriptValue, World } from './world.ts';
+import { callAnswer, context, eventually, KIT, script, scriptValue, World } from './world.ts';
 
 const PLUGIN = fileURLToPath(new URL('./web-search', import.meta.url));
 const SECRET = `sk-${'a1B2c3D4'.repeat(6)}`;
@@ -52,7 +57,8 @@ test('the question is checked as the search script checks it, and only a questio
     assert.ok(!problem.includes(SECRET));
   }
   // Without a kit there is no check, and one that fails lets nothing through.
-  for (const broken of [questionCheck('/nowhere'), () => { throw new Error(SECRET); }]) {
+  const answers = [undefined, false, true, '', {}, { code: 'refused' }, { message: '' }, { message: 1 }, { message: undefined }, []];
+  for (const broken of [questionCheck('/nowhere'), () => { throw new Error(SECRET); }, ...answers.map((answer) => () => answer as never)]) {
     assert.match(searchProblem({ question: 'q' }, broken)!, /^The check for secrets did not run, so nothing was sent\. Do not try again\./);
   }
 });
@@ -96,9 +102,9 @@ test('the name the search had in the kit is a tool that nobody reviewed', async 
   assert.deepEqual((scriptValue(offered!) as string[]).sort(), ['locbt__kit__routing__route', WEB_SEARCH]);
 });
 
-/** The kit's section in the prompt of `session`, as its agent read it last. */
-const kitText = (session: SessionId) => world.asOwner(async (ctx) => {
-  const read = withTicks(await world.main(session, ctx), 'read')!;
+/** The kit's section in the prompt of `session`, as its agent read it last; `subagent`: as that one did. */
+const kitText = (session: SessionId, subagent?: ConversationKey) => world.asOwner(async (ctx) => {
+  const read = withTicks(await (subagent === undefined ? world.main(session, ctx) : ctx.get(AgentConversation, { session, conversation: subagent })), 'read')!;
   type Entry = { readonly model?: readonly { readonly sections?: Readonly<Record<string, string>> }[] };
   const { entries } = (await until(read.view, (view) => view !== null, withAbortSignal(AbortSignal.timeout(10_000), ctx))) as unknown as { readonly entries: readonly Entry[] };
   return entries.flatMap(({ model }) => model?.[0]?.sections?.['locbt-kit'] ?? []).at(-1)!;
@@ -122,10 +128,45 @@ test('agents are sent to the search only while it is there, and the gate works t
     // Named in the call, in the tools for a subagent, and nowhere when it is off.
     assert.equal(text.match(/locbt__web_search\b/g)?.length ?? 0, on ? 1 : 0);
     assert.equal(text.includes(WEB_SEARCH), on);
-    assert.equal(text.includes('You have no tool for "WebSearch" or "search the web"'), !on);
+    assert.equal(text.includes(NO_SEARCH), !on);
     assert.equal(/Found\./.test(search!), on, search);
   }
   assert.equal(questions().length, 2);
+});
+
+const NO_SEARCH = 'You have no tool for "WebSearch" or "search the web"';
+
+test('a subagent with the namespace the search had in the kit reads that it has none, and works on', async () => {
+  const spawn = { name: 'older', task: 'Go.', model: await world.model([callAnswer('bash', { command: 'echo ran > by-older.txt' }), 'Report.']), tools: ['read', 'bash', 'locbt__kit'] };
+  const session = await world.session([script(`await tools.pi__subagents__tools__spawn(${JSON.stringify(spawn)}); return await tools.pi__subagents__tools__list({})`), 'Started.', 'Done.']);
+  await world.send(session);
+  const [started] = await world.finished(session);
+  const { agents } = scriptValue(started!) as { agents: readonly { conversation: ConversationKey }[] };
+  const text = await kitText(session, agents[0]!.conversation);
+  assert.ok(text.includes(NO_SEARCH) && !text.includes('locbt__web_search'), text);
+  await eventually('it worked on', () => world.made('by-older.txt'));
+});
+
+test('with code mode off, which the search needs, agents read that they have none', async () => {
+  const { project } = world;
+  world.project = await world.asServer(async (ctx) => {
+    const things = await ctx.get(Things, {});
+    const input = { folder: ids.folder(world.folder) };
+    const { workspace } = await makeWorkspace(things, Project, { workspace: await things.pi({}, ctx), name: 'No code mode', input, by: world.by }, ctx);
+    await makeThing(things, CodemodeKind, { workspace, name: 'Code mode', input: { enabled: false }, by: world.by }, ctx);
+    return workspace;
+  });
+  try {
+    const session = await world.session([callAnswer('bash', { command: 'echo works' }), searches({ question: 'What is new?' }), 'Done.']);
+    await world.send(session);
+    const [result] = await world.finished(session);
+    assert.match(result!.text, /works/);
+    const text = await kitText(session);
+    assert.ok(text.includes(NO_SEARCH) && !text.includes('locbt__web_search'), text);
+    assert.deepEqual(questions(), []);
+  } finally {
+    world.project = project;
+  }
 });
 
 test('a kit whose check for secrets is broken lets no search through', async () => {

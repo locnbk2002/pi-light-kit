@@ -71,7 +71,8 @@ Two things differ from the Pi CLI. `PI_KIT_HOME` does not count: the guards alwa
 folder. And Pi Roam knows no trusted projects, so the guards treat every folder as one that is not trusted.
 
 Other plugins of this Pi are trusted. They are code the owner installed, they run in the same process as the kit, and Pi
-Roam cannot tell the kit from them. So review a plugin before you install it, and let no agent install one unasked.
+Roam cannot tell the kit from them. A plugin that Pi Roam loads before the kit can also wrap a tool inside the kit's lock,
+and change a call of `bash` or another tool after it was checked. The kit does not see that. So review a plugin before you install it, and let no agent install one unasked.
 
 ### Approvals
 
@@ -323,13 +324,18 @@ which model. The kit works without it: agents then read that they have no web se
 | 0.16.0 or newer | on | the plugin's search, `locbt__web_search__search` |
 
 **Update pi-light-roam first, and the kit after it.** Then the plugin's search takes over with the new kit, and at no moment
-are there two searches or none. In the other order there is none until pi-light-roam is updated too. To go back, take the
-old kit first.
+does a main agent have two searches or none. In the other order there is none until pi-light-roam is updated too. To go
+back, take the old kit first.
+
+**A subagent from before the update loses the search**, if it was given `locbt__kit`. It reads that it has none and works
+on. To search again it needs `locbt__web_search` from the main agent, or the main agent starts a new one. Going back it is
+the other way round.
 
 **The gate checks each question.** It looks for what seems to be a secret, and refuses such a question itself. That never
 becomes a question to a person, so "Approve automatically" cannot answer it with yes. Then it opens the tool for one run
 with exactly the question it checked. When the check does not run, nothing is sent. The plugin's tool can be used only
-through this lock, so without the kit nobody can search with it.
+through this lock, so without the kit nobody can search with it. The lock also gives the plugin the checked question, once,
+and the plugin sends no other. So nothing goes out when another plugin changes a question on its way or asks it twice.
 
 Why the check is here:
 
@@ -340,8 +346,9 @@ Why the check is here:
 What this does not protect:
 
 - **The plugin's code.** Code of a plugin runs in Pi Roam, reads the session and reaches the network without any tool call.
-  A changed `locbt.web-search`, or any other plugin, could send anything. The only thing in the way is the owner's question
-  before plugin code changes or runs, and **with automatic approvals nobody is asked**.
+  A changed `locbt.web-search`, or any other plugin, could send anything, also by pretending that its question was the
+  checked one. The only thing in the way is the owner's question before plugin code changes or runs, and **with automatic
+  approvals nobody is asked**.
 - **The kit's files from a script.** The gate refuses calls that name them, but does not see what a script does. Only a kit
   that belongs to root is safe from that.
 - **What does not look like a secret.** Private text without the form of a key, a token or a password passes.

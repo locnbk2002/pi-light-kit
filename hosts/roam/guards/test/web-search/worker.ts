@@ -19,7 +19,10 @@ export default defineFacet((host) => {
             description: 'Stands in for the web search.',
             parameters: obj({ question: str() }),
             structuredOutputSchema: str(),
-            execute: async ({ question }) => {
+            execute: async ({ question }, api) => {
+              // As the plugin: it sends only the question the gate gives it, which it gives once.
+              const { locbtCheckedQuestion: checked } = api as { readonly locbtCheckedQuestion?: () => unknown };
+              if (checked?.() !== question || checked() !== undefined) throw new Error('This question was not checked.');
               appendFileSync(process.env.LOCBT_KIT_TEST_SEARCHES!, `${JSON.stringify(question)}\n`);
               return { output: [{ type: 'text', text: 'Found.' }], structuredOutput: 'Found.' };
             },

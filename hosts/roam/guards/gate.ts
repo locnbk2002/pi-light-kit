@@ -47,7 +47,7 @@ import { type Installation, onThisMachine } from './installation.ts';
 import { type Kit, ONLY_A_PERSON, textsIn, toolChangesKit } from './kit-itself.ts';
 import { fullPath, openedPath } from './opened-path.ts';
 import { codeToRun, type ReadPluginList } from './plugin-code.ts';
-import { type QuestionCheck, searchProblem } from './question-check.ts';
+import { type QuestionCheck, searchProblem, withCheckedQuestion } from './question-check.ts';
 import { contentOf, isWithin, type Places, placeSeen, pluginFolders, realPlace, settingsCommand, settingsFile } from './roam-settings.ts';
 import { checkRules } from './rules/check.ts';
 import { DOTENV, namesSecretFile, RISKS, toolRisks } from './rules/risks.ts';
@@ -515,7 +515,7 @@ export function gateExtension(options: GateOptions): Extension {
               remark(open, [`${name} ran without a new question: ${covered.by || 'a person'} allowed it in this session on ${new Date(covered.at).toISOString()}.`]);
               void options.logEarlier(name);
             }
-            return tool.execute(plain(checked), place === undefined ? api : { ...api, env: opensOnly(place) }, context);
+            return tool.execute(plain(checked), name === WEB_SEARCH ? withCheckedQuestion(api, checked.question) : place === undefined ? api : { ...api, env: opensOnly(place) }, context);
           };
           // What was allowed for a file's content holds for that content alone: from the look at it until the end of the
           // change, no other such change of the same file runs.
