@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import List, Optional
 
 
+# Exact pin: the runner must not resolve a newer CLI on its own.
+SHADCN_CLI = "shadcn@4.24.1"
+
+
 class ShadcnInstaller:
     """Handle shadcn/ui component installation."""
 
@@ -83,7 +87,7 @@ class ShadcnInstaller:
         if not self.check_shadcn_config():
             return (
                 False,
-                "shadcn not initialized. Run 'npx shadcn@latest init' first",
+                f"shadcn not initialized. Run 'npx -y {SHADCN_CLI} init' first",
             )
 
         # Check which components already exist
@@ -98,7 +102,7 @@ class ShadcnInstaller:
             )
 
         # Build command
-        cmd = ["npx", "shadcn@latest", "add"] + components
+        cmd = ["npx", "-y", SHADCN_CLI, "add"] + components
 
         if overwrite:
             cmd.append("--overwrite")
@@ -141,10 +145,10 @@ class ShadcnInstaller:
         if not self.check_shadcn_config():
             return (
                 False,
-                "shadcn not initialized. Run 'npx shadcn@latest init' first",
+                f"shadcn not initialized. Run 'npx -y {SHADCN_CLI} init' first",
             )
 
-        cmd = ["npx", "shadcn@latest", "add", "--all"]
+        cmd = ["npx", "-y", SHADCN_CLI, "add", "--all"]
 
         if overwrite:
             cmd.append("--overwrite")
